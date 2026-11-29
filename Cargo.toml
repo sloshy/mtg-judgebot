@@ -64,7 +64,7 @@ url = "2"
 aws-config = "1"
 aws-sigv4 = "1"
 aws-credential-types = "1"
-gcp_auth = "0.12"
+gcp_auth = "0.13"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
