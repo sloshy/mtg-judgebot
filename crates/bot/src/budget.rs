@@ -895,19 +895,28 @@ mod tests {
     #[sqlx::test(migrations = "./migrations")]
     async fn a_warning_is_claimed_once_per_period_and_cap(pool: PgPool) -> anyhow::Result<()> {
         let (half, most) = (Percent::try_new(50)?, Percent::try_new(80)?);
+        // This month and the next, on the database's clock: a claim prunes
+        // rows 62 days old, so a fixed date would be pruned as it is claimed
+        // once the calendar passed it.
+        let (this, next): (String, String) = sqlx::query_as(
+            "SELECT to_char(m, 'YYYY-MM-DD'), to_char(m + interval '1 month', 'YYYY-MM-DD') \
+             FROM (SELECT date_trunc('month', now() AT TIME ZONE 'utc') AS m) AS t",
+        )
+        .fetch_one(&pool)
+        .await?;
         let claim = |period, day, cap, p| claim_warning(&pool, period, day, cap, p);
-        assert!(claim(Period::Month, "2026-10-01", 5_000_000, most).await?);
+        assert!(claim(Period::Month, &this, 5_000_000, most).await?);
         assert!(
-            !claim(Period::Month, "2026-10-01", 5_000_000, most).await?,
+            !claim(Period::Month, &this, 5_000_000, most).await?,
             "the second process"
         );
         assert!(
-            claim(Period::Month, "2026-10-01", 8_000_000, half).await?,
+            claim(Period::Month, &this, 8_000_000, half).await?,
             "half of a raised cap is its own warning, though it is the same amount"
         );
-        assert!(claim(Period::Month, "2026-11-01", 5_000_000, most).await?);
+        assert!(claim(Period::Month, &next, 5_000_000, most).await?);
         assert!(
-            claim(Period::Day, "2026-11-01", 5_000_000, most).await?,
+            claim(Period::Day, &next, 5_000_000, most).await?,
             "a day and a month starting together are different periods"
         );
         Ok(())
