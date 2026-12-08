@@ -173,9 +173,15 @@ impl ApiConfig {
         let rate_window = parse_min(var("API_RATE_WINDOW_SECS"), "API_RATE_WINDOW_SECS", 1u64)?
             .map_or(Self::DEFAULT_RATE_WINDOW, Duration::from_secs);
         let client_ip = ClientIpSource::parse(var(CLIENT_IP_ENV).as_deref())?;
+        // A token may be given as `<NAME>_FILE` (judge_llm::env).
+        let token = |k: &str| -> anyhow::Result<Option<String>> {
+            Ok(judge_llm::env::secret(k, &get)?
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty()))
+        };
         // Each token travels in an HTTP header: anything a client cannot
         // send would mount an endpoint that is 401 forever.
-        let mcp_token = match var(MCP_TOKEN_ENV) {
+        let mcp_token = match token(MCP_TOKEN_ENV)? {
             None => None,
             Some(t) => {
                 let key = bearer_token(MCP_TOKEN_ENV, &t)?;
@@ -183,7 +189,7 @@ impl ApiConfig {
                     MCP_TOKEN_ENV,
                     &t,
                     ADMIN_TOKEN_ENV,
-                    var(ADMIN_TOKEN_ENV).as_deref(),
+                    token(ADMIN_TOKEN_ENV)?.as_deref(),
                 )?;
                 Some(key)
             }

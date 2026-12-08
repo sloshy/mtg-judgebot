@@ -330,7 +330,7 @@ impl SpendMeter {
     /// # Errors
     /// `BadMaxSpend` when the variable is set but not a finite non-negative number.
     pub fn from_env() -> Result<Self, LlmError> {
-        Self::from_var(std::env::var("JUDGE_MAX_USD").ok().as_deref())
+        Self::from_var(crate::env::process("JUDGE_MAX_USD").as_deref())
     }
 
     /// [`Self::from_env`] over the variable's value as read by the caller

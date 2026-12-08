@@ -12,6 +12,7 @@
 //! * [`Metered`] — the spend cap around any backend: reserve a worst case
 //!   before sending, settle to the real usage after; [`SpendMeter`] is the
 //!   read handle the interfaces log from, [`Price`] what a model is billed at.
+//! * [`env`] — the process environment, and secrets given as `X_FILE`.
 //! * [`http`] — the retry loop every HTTP backend shares; [`ApiKey`] the
 //!   credential type whose `Debug` is redacted.
 //! * [`prompt`] — what an adapter adds to the *user turn* when the backend
@@ -25,6 +26,7 @@
 //! [`Capabilities`] says what a backend can enforce so the adapters can log
 //! what they rely on.
 
+pub mod env;
 pub mod error;
 pub mod http;
 pub mod prompt;

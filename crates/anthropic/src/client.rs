@@ -185,7 +185,7 @@ impl Endpoint {
     /// # Errors
     /// `MissingApiKey` when the key is unset or blank.
     pub fn from_env() -> Result<Self, LlmError> {
-        Self::from_vars(|k| std::env::var(k).ok())
+        Self::from_vars(judge_llm::env::process)
     }
 
     /// [`Self::from_env`] over any source of variables (tests pass a map).
@@ -194,9 +194,11 @@ impl Endpoint {
     /// `MissingApiKey` when the key is unset or blank.
     pub fn from_vars(get: impl Fn(&str) -> Option<String>) -> Result<Self, LlmError> {
         let set = |k: &str| get(k).filter(|v| !v.trim().is_empty());
-        let api_key = set("ANTHROPIC_API_KEY").ok_or(LlmError::MissingApiKey {
-            var: "ANTHROPIC_API_KEY",
-        })?;
+        let api_key = judge_llm::env::secret("ANTHROPIC_API_KEY", &get)?
+            .filter(|k| !k.trim().is_empty())
+            .ok_or(LlmError::MissingApiKey {
+                var: "ANTHROPIC_API_KEY",
+            })?;
         let base_url = set("ANTHROPIC_BASE_URL").unwrap_or_else(|| DEFAULT_BASE_URL.to_owned());
         Ok(Self::Direct {
             base_url,

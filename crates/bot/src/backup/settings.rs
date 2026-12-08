@@ -671,6 +671,17 @@ fn required(env: &impl Fn(&str) -> Option<String>, var: &str) -> Result<String, 
     get(env, var).ok_or_else(|| "is not set".to_owned())
 }
 
+/// The secret `var`: the variable, or the file its `_FILE` names
+/// ([`judge_llm::env`]). The error names the variables and the path, never
+/// the contents.
+fn secret(env: &impl Fn(&str) -> Option<String>, var: &str) -> Result<Option<String>, String> {
+    judge_llm::env::secret(var, env).map_err(|e| e.to_string())
+}
+
+fn required_secret(env: &impl Fn(&str) -> Option<String>, var: &str) -> Result<String, String> {
+    secret(env, var)?.ok_or_else(|| format!("is not set (nor {var}_FILE)"))
+}
+
 /// A problem for every [retired](RETIRED) name that is set, saying which
 /// line replaces it (or, when that is set too, to remove it), never its
 /// value. Returns the successors those problems already cover, whose own
@@ -681,11 +692,11 @@ fn retired(env: &impl Fn(&str) -> Option<String>, c: &mut Collect) -> Vec<&'stat
         if get(env, old).is_none() {
             continue;
         }
-        let expected = if get(env, new).is_some() {
-            format!("no longer read since 2.0.0, and {new} is set: remove the {old} line")
-        } else {
+        let expected = if matches!(secret(env, new), Ok(None)) {
             covered.push(new);
             format!("no longer read since 2.0.0: rename the line to {new}=, keeping its value")
+        } else {
+            format!("no longer read since 2.0.0, and {new} is set: remove the {old} line")
         };
         c.0.push(problem(old, expected));
     }
@@ -714,12 +725,12 @@ fn store_parts(env: &impl Fn(&str) -> Option<String>, c: &mut Collect) -> Option
     let key = c.take_or_quiet(
         ACCESS_KEY_ID_ENV,
         quiet(ACCESS_KEY_ID_ENV),
-        required(env, ACCESS_KEY_ID_ENV),
+        required_secret(env, ACCESS_KEY_ID_ENV),
     );
     let secret = c.take_or_quiet(
         SECRET_ACCESS_KEY_ENV,
         quiet(SECRET_ACCESS_KEY_ENV),
-        required(env, SECRET_ACCESS_KEY_ENV),
+        required_secret(env, SECRET_ACCESS_KEY_ENV),
     );
     let addressing = match (addressing, &endpoint, &bucket) {
         (Some(a), Some(e), Some(b)) => c.take(ADDRESSING_ENV, a.check(e, b).map(|()| a)),
@@ -742,7 +753,7 @@ fn store_parts(env: &impl Fn(&str) -> Option<String>, c: &mut Collect) -> Option
 /// webhook is `None` (that is one of the problems), and a malformed locale
 /// is the default.
 pub fn alert_from_env(env: impl Fn(&str) -> Option<String>) -> Option<AlertWebhook> {
-    let hook = AlertWebhook::parse(&get(&env, ALERT_WEBHOOK_ENV)?).ok()?;
+    let hook = AlertWebhook::parse(&secret(&env, ALERT_WEBHOOK_ENV).ok()??).ok()?;
     let locale = Locale::parse_setting(get(&env, LOCALE_ENV).as_deref()).unwrap_or_default();
     Some(hook.in_locale(locale))
 }
@@ -825,14 +836,13 @@ impl Settings {
         );
         let alert = c.take(
             ALERT_WEBHOOK_ENV,
-            get(&env, ALERT_WEBHOOK_ENV)
-                .map(|v| AlertWebhook::parse(&v))
-                .transpose(),
+            secret(&env, ALERT_WEBHOOK_ENV)
+                .and_then(|hook| hook.map(|v| AlertWebhook::parse(&v)).transpose()),
         );
         let alert = alert.map(|hook| hook.map(|h| h.in_locale(locale.unwrap_or_default())));
         let database = c.take(
             DATABASE_URL_ENV,
-            required(&env, DATABASE_URL_ENV).and_then(|v| Database::parse(&v)),
+            required_secret(&env, DATABASE_URL_ENV).and_then(|v| Database::parse(&v)),
         );
         let settings = (|| {
             Some(Self {
@@ -898,6 +908,40 @@ mod tests {
         let b = Settings::from_env(env(&blank))?;
         assert_eq!(b.store.prefix, s.store.prefix);
         assert_eq!(b.policy, s.policy);
+        Ok(())
+    }
+
+    /// The store's keys and the webhook may be given as `<NAME>_FILE`
+    /// (`judge_llm::env`); a file that cannot be read is a problem naming
+    /// the variable and the path.
+    #[test]
+    fn secrets_may_be_files() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("judge-backup-secrets-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let key = dir.join("key");
+        let secret = dir.join("secret");
+        std::fs::write(&key, "AKIDFROMFILE\n")?;
+        std::fs::write(&secret, "secret-from-file\n")?;
+        let (key, secret) = (key.to_string_lossy(), secret.to_string_lossy());
+        let mut vars: Vec<(&str, &str)> = FULL
+            .iter()
+            .filter(|(k, _)| ![ACCESS_KEY_ID_ENV, SECRET_ACCESS_KEY_ENV].contains(k))
+            .copied()
+            .collect();
+        vars.extend([
+            ("BACKUP_S3_ACCESS_KEY_ID_FILE", &*key),
+            ("BACKUP_S3_SECRET_ACCESS_KEY_FILE", &*secret),
+        ]);
+        let read = Settings::from_env(env(&vars));
+        vars.push(("JUDGE_ALERT_WEBHOOK_FILE", "/nonexistent/hook"));
+        let unreadable = Settings::from_env(env(&vars));
+        std::fs::remove_dir_all(&dir)?;
+        let read = read?;
+        assert_eq!(read.store.access_key_id.expose(), "AKIDFROMFILE");
+        assert_eq!(read.store.secret_access_key.expose(), "secret-from-file");
+        let problems = unreadable.err().ok_or("unreadable webhook file accepted")?;
+        assert_eq!(problems.vars(), [ALERT_WEBHOOK_ENV]);
+        assert!(problems.to_string().contains("/nonexistent/hook"));
         Ok(())
     }
 

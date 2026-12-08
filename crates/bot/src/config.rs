@@ -63,7 +63,7 @@ use judge_embed::{
 };
 use judge_llm::{
     ApiKey, Backend, Capabilities, ChatRequest, ChatResponse, Effort, LlmError, Price, Pricing,
-    SpendMeter, pricing_for,
+    SpendMeter, env::SecretError, pricing_for,
 };
 use judge_openai::{Auth, Dialect, MaxTokensParam, OpenAi, StructuredOutputMode};
 use nutype::nutype;
@@ -1184,6 +1184,10 @@ pub enum ConfigError {
     /// The spend cap, or a backend's HTTP client.
     #[error(transparent)]
     Llm(#[from] LlmError),
+    /// A secret given as `X_FILE` (or as both `X` and `X_FILE`) that cannot
+    /// be read.
+    #[error(transparent)]
+    Secret(#[from] SecretError),
 }
 
 /// Where a [`ConfigError`] points: the key to fix, for the config editor.
@@ -1261,6 +1265,7 @@ impl ConfigError {
             Self::Llm(LlmError::BadMaxSpend { setting, .. }) => env(setting),
             Self::Read { .. } => Location::Text { span: None },
             Self::Llm(_) => Location::Elsewhere,
+            Self::Secret(e) => env(e.var()),
         }
     }
 }
@@ -1660,6 +1665,17 @@ pub struct Config {
     public_stats: crate::db::stats::Disclosure,
 }
 
+/// The secret `var` from `env`, trimmed: the variable, or the file its
+/// `_FILE` names ([`judge_llm::env`]). Blank is unset.
+///
+/// # Errors
+/// [`ConfigError::Secret`].
+fn secret(var: &str, env: impl Fn(&str) -> Option<String>) -> Result<Option<String>, ConfigError> {
+    Ok(judge_llm::env::secret(var, env)?
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty()))
+}
+
 /// The budget settings from `env`, blank meaning unset.
 ///
 /// # Errors
@@ -1677,9 +1693,8 @@ pub fn budget(env: impl Fn(&str) -> Option<String>) -> Result<Budget, ConfigErro
         }
     })?;
     let locale = instance_locale(&env)?;
-    let alert = env(ALERT_WEBHOOK_ENV)
+    let alert = secret(ALERT_WEBHOOK_ENV, &env)?
         .map(|v| v.trim().to_owned())
-        .filter(|v| !v.is_empty())
         .map(|v| {
             AlertWebhook::parse(&v)
                 .map(|hook| hook.in_locale(locale))
@@ -1876,8 +1891,7 @@ impl Config {
     /// # Errors
     /// See [`ConfigError`].
     pub fn load_from(path: Option<&Path>) -> Result<Self, ConfigError> {
-        let env_path = std::env::var(CONFIG_ENV)
-            .ok()
+        let env_path = judge_llm::env::process(CONFIG_ENV)
             .map(|v| v.trim().to_owned())
             .filter(|v| !v.is_empty())
             .map(PathBuf::from);
@@ -1892,7 +1906,7 @@ impl Config {
             path: path.clone(),
             cause,
         })?;
-        Self::from_toml(&text, &path, |k| std::env::var(k).ok())
+        Self::from_toml(&text, &path, judge_llm::env::process)
     }
 
     /// Parse and resolve `text` (the contents of `path`, named in errors),
@@ -1955,7 +1969,7 @@ impl Config {
     /// # Errors
     /// A bad `JUDGE_MAX_USD` or `VOYAGE_DIMENSIONS`.
     pub fn from_env() -> Result<Self, ConfigError> {
-        Self::from_vars(|k| std::env::var(k).ok())
+        Self::from_vars(judge_llm::env::process)
     }
 
     /// [`Self::from_env`] over a variable lookup (tests). Nothing here reads
@@ -1969,7 +1983,7 @@ impl Config {
                 .map(|v| v.trim().to_owned())
                 .filter(|v| !v.is_empty())
         };
-        let chat = set(ANTHROPIC_KEY_ENV)
+        let chat = secret(ANTHROPIC_KEY_ENV, &env)?
             .map(|key| {
                 let endpoint = Endpoint::Direct {
                     base_url: set("ANTHROPIC_BASE_URL")
@@ -2016,7 +2030,7 @@ impl Config {
                 })
             })
             .transpose()?;
-        let embed = set(VOYAGE_KEY_ENV)
+        let embed = secret(VOYAGE_KEY_ENV, &env)?
             .map(|key| {
                 let dimensions = match set("VOYAGE_DIMENSIONS") {
                     Some(s) => s
@@ -2333,9 +2347,7 @@ struct Resolver<'a, E: Fn(&str) -> Option<String>> {
 
 impl<'a, E: Fn(&str) -> Option<String>> Resolver<'a, E> {
     fn secret(&self, provider: &str, var: &str) -> Result<ApiKey, ConfigError> {
-        (self.env)(var)
-            .map(|v| v.trim().to_owned())
-            .filter(|v| !v.is_empty())
+        secret(var, self.env)?
             .map(ApiKey::from)
             .ok_or_else(|| ConfigError::MissingEnv {
                 provider: provider.to_owned(),
@@ -3066,6 +3078,32 @@ model = "claude-opus-5-5"
                 var: "ANTHROPIC_API_KEY".to_owned()
             })
         );
+        Ok(())
+    }
+
+    /// Any `api_key_env` may be given as `<NAME>_FILE` (`judge_llm::env`):
+    /// read from the file, refused set both ways or unreadable, the error
+    /// located at the provider's variable.
+    #[test]
+    fn an_api_key_env_may_be_a_file() -> R {
+        let text = MINIMAL.replace("ANTHROPIC_API_KEY", "PROVIDER_KEY");
+        let path = std::env::temp_dir().join(format!("judge-config-key-{}", std::process::id()));
+        std::fs::write(&path, "sk-from-file\n")?;
+        let file = path.to_string_lossy().into_owned();
+        let loaded = load(&text, &[("PROVIDER_KEY_FILE", &file)]);
+        let both = load(
+            &text,
+            &[("PROVIDER_KEY_FILE", &file), ("PROVIDER_KEY", "k")],
+        );
+        std::fs::remove_file(&path)?;
+        assert!(loaded.is_ok(), "{loaded:?}");
+        let at = Location::Env {
+            var: "PROVIDER_KEY".to_owned(),
+        };
+        assert!(matches!(&both, Err(e @ ConfigError::Secret(_)) if e.location() == at));
+        let gone = load(&text, &[("PROVIDER_KEY_FILE", "/nonexistent/judge-key")]);
+        assert!(matches!(&gone, Err(e) if e.location() == at
+            && e.to_string().contains("/nonexistent/judge-key")));
         Ok(())
     }
 

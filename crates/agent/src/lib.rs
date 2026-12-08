@@ -342,8 +342,9 @@ impl Toolbox {
             Ok(_) | Err(dotenvy::Error::Io(_)) => {}
             Err(e) => return Err(anyhow::Error::from(e).context("load .env")),
         }
-        let set = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
-        let database_url = set("DATABASE_URL").context("DATABASE_URL is not set")?;
+        let set = |k: &str| judge_llm::env::process(k).filter(|v| !v.trim().is_empty());
+        let database_url = judge_llm::env::secret("DATABASE_URL", judge_llm::env::process)?
+            .context("DATABASE_URL is not set")?;
         let pool = sqlx::postgres::PgPoolOptions::new()
             .max_connections(4)
             .connect(&database_url)

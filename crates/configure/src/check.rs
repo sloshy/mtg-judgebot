@@ -366,6 +366,15 @@ fn names(message: &str, var: &str) -> Option<usize> {
 }
 
 fn database(m: &Messages, env: &dyn Fn(&str) -> Option<String>) -> Outcome {
+    // The compose file sets the containers' DATABASE_URL, so a file form
+    // here is set both ways in every container that reads it.
+    let file = judge_llm::env::file_var(crate::env::DATABASE_URL);
+    if set_var(env, &file).is_some() {
+        return Outcome::Error {
+            message: m.database_url_file.to_owned(),
+            location: Location::Env { var: file },
+        };
+    }
     if let Some(port) = set_var(env, "DB_PORT")
         && !port.parse::<u16>().is_ok_and(|p| p > 0)
     {
@@ -685,6 +694,85 @@ mod tests {
             compose.contains("entrypoint: [\"sh\", \"/etc/caddy/edge-entrypoint.sh\"]"),
             "the edge service no longer runs its guard"
         );
+    }
+
+    /// Every secret, every role on: each with its own value.
+    const SECRETS: &[(&str, &str)] = &[
+        ("DATABASE_URL", "postgres://localhost/j"),
+        ("ANTHROPIC_API_KEY", "k"),
+        ("VOYAGE_API_KEY", "v"),
+        ("DISCORD_TOKEN", "t"),
+        ("JUDGE_ALERT_WEBHOOK", "https://hooks.example/h"),
+        ("MCP_TOKEN", "0123456789abcdef0123456789abcdef"),
+        ("MCP_ADMIN_TOKEN", "1123456789abcdef0123456789abcdef"),
+        ("ADMIN_TOKEN", "2123456789abcdef0123456789abcdef"),
+        ("JUDGE_OPERATOR_DISCORD", "somejudge"),
+        ("JUDGE_OPERATOR_EMAIL", "judge@example.org"),
+        ("JUDGE_ROLES", "--discord --api --web --mcp --admin --jobs"),
+    ];
+
+    fn owned_checks(vars: &[(String, String)]) -> String {
+        let pairs: Vec<(&str, &str)> = vars.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let mut c: Vec<String> = checks(None, &pairs)
+            .into_iter()
+            .map(|(s, o)| format!("{s:?}: {o:?}"))
+            .collect();
+        c.sort();
+        c.join("\n")
+    }
+
+    /// Every secret the registry lists reads the same given as `X_FILE`
+    /// (`judge_llm::env`): a loader reading one as a plain variable would
+    /// find it unset here, and the outcome would differ. A secret added to
+    /// the registry must be added to [`SECRETS`] too.
+    #[test]
+    fn every_secret_reads_the_same_from_a_file() -> Result<(), Box<dyn std::error::Error>> {
+        let all: Vec<(String, String)> = SECRETS
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        let want = owned_checks(&all);
+        assert!(!want.contains("Error"), "{want}");
+        let dir = std::env::temp_dir().join(format!("judge-config-secrets-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+            for var in VARS.iter().filter(|v| v.kind == crate::env::Kind::Secret) {
+                let value = SECRETS
+                    .iter()
+                    .find(|(k, _)| *k == var.name)
+                    .map(|(_, v)| *v)
+                    .ok_or_else(|| format!("{} is not in SECRETS", var.name))?;
+                let path = dir.join(var.name);
+                std::fs::write(&path, format!("{value}\n"))?;
+                let mut with: Vec<(String, String)> =
+                    all.iter().filter(|(k, _)| k != var.name).cloned().collect();
+                with.push((
+                    judge_llm::env::file_var(var.name),
+                    path.to_string_lossy().into_owned(),
+                ));
+                let got = owned_checks(&with);
+                if var.name == crate::env::DATABASE_URL {
+                    // Compose sets the containers' own: set both ways there.
+                    assert!(
+                        got.contains("Database: Error") && got.contains("DATABASE_URL_FILE"),
+                        "{got}"
+                    );
+                    continue;
+                }
+                assert_eq!(got, want, "{} given as a file", var.name);
+                // Given both ways, the check refuses, as the process would,
+                // wherever the secret is read.
+                with.push((var.name.to_owned(), value.to_owned()));
+                let both = owned_checks(&with);
+                assert!(
+                    both.contains(&format!("{} and {}_FILE are both set", var.name, var.name)),
+                    "{both}"
+                );
+            }
+            Ok(())
+        })();
+        std::fs::remove_dir_all(&dir)?;
+        result
     }
 
     /// `--admin` is checked when the roles run it: its own token, distinct

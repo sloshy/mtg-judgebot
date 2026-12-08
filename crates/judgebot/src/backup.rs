@@ -121,7 +121,7 @@ pub fn setup() -> Result<()> {
 /// Unusable settings, a failed backup (non-zero exit, as the script), or a
 /// failed listing or download.
 pub async fn run(cmd: Command) -> Result<()> {
-    let env = |k: &str| std::env::var(k).ok();
+    let env = judge_llm::env::process;
     match cmd {
         Command::List => {
             let store = Store::from_env(env)?;

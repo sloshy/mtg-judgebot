@@ -20,3 +20,5 @@ eval/runs/
 .playwright-cli/
 # Pinned linter binaries (scripts/tools.sh).
 .tools
+# Secret files for Compose's `secrets:` (docs/DEPLOYMENT.md §4, Secret files).
+/secrets/

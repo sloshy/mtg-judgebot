@@ -160,7 +160,8 @@ async fn run() -> anyhow::Result<bool> {
 
 /// A pool with room for `concurrency` questions in flight at once.
 pub(crate) async fn connect(concurrency: usize) -> anyhow::Result<sqlx::PgPool> {
-    let database_url = std::env::var("DATABASE_URL").context("DATABASE_URL is not set")?;
+    let database_url = judge_llm::env::secret("DATABASE_URL", judge_llm::env::process)?
+        .context("DATABASE_URL is not set")?;
     // Retrieval runs several queries at once per question; the long acquire
     // timeout lets a busy pool queue them rather than fail a question.
     let size = u32::try_from(concurrency.saturating_mul(2).saturating_add(3)).unwrap_or(u32::MAX);

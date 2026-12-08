@@ -16,6 +16,12 @@ loaders. Editing `.env` by hand works too, starting from the annotated `.env.exa
 - A [`judge.toml`](../models/) chooses providers and models. It names environment variables
   for its secrets and never holds one.
 - The config editor never shows a secret, and can replace one with a value you type.
+- Any secret can be a file instead: `NAME_FILE` is a path whose contents are the value,
+  such as `/run/secrets/discord_token` from Compose's `secrets:`, with `NAME` left blank.
+  Both set is refused at startup. These are `DATABASE_URL`, `ANTHROPIC_API_KEY`,
+  `VOYAGE_API_KEY`, every `api_key_env`, `DISCORD_TOKEN`, `JUDGE_ALERT_WEBHOOK`,
+  `MCP_TOKEN`, `MCP_ADMIN_TOKEN`, `ADMIN_TOKEN`, `TUNNEL_TOKEN` and the backup's two
+  keys. [Secret files](../deployment/#secret-files) has the setup.
 
 In the tables, `judgebot` is the long-running process whatever its roles, and a role flag
 (`--discord`) means a variable only that role reads.

@@ -33,6 +33,10 @@ editing them by hand remains possible.
     An `api_key_env` that `.env` does not assign is offered there already.
   - A `judge.toml` provider's `api_key_env` gets a "set in .env" or "not set in .env"
     badge.
+  - A secret given as a file (`NAME_FILE`, [Secret files](../deployment/#secret-files))
+    counts as set. Its path is the container's, so the editor cannot read it: the checks
+    take it as well formed, and the warnings list it as not checked. Set both ways, it
+    is refused as the process would refuse it.
 
 ## Running it
 

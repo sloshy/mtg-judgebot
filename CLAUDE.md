@@ -70,7 +70,7 @@ short versions of the model, web and API material and links to those pages.
 `npm --prefix site run build` runs the sync first. `publish-docs.yml` deploys `site/dist`
 to GitHub Pages on pushes touching the sources.
 
-`docs/` holds five files: `ARCHITECTURE.md` (what exists), `DECISIONS.md` (why, D1–D46),
+`docs/` holds five files: `ARCHITECTURE.md` (what exists), `DECISIONS.md` (why, D1–D47),
 `PROVIDERS.md` (the model-provider reference), `DEPLOYMENT.md`, `EXPLAINER.md`. Retired
 proposals live in git history only.
 
@@ -1035,6 +1035,15 @@ Key cross-file facts that aren't obvious from any one file:
     run file.
 
 ## Environment
+
+Every variable is read through `judge_llm::env` (`clippy.toml` disallows
+`std::env::var` and its siblings elsewhere): `process` for a setting, `secret` for a
+credential, which also takes `NAME_FILE`, a path whose contents are the value (Compose's
+`secrets:`, D47; both set is refused, blank is unset). A loader reads secrets through its
+lookup with `secret(name, &lookup)`, so `judge-config`'s
+`every_secret_reads_the_same_from_a_file` fails a secret read plainly; a new secret goes
+in `env::VARS` as `secret(...)` and in that test's `SECRETS`. The editor's checks read a
+`NAME_FILE` secret as a stand-in (`DotEnv::check_lookup`): its path is the container's.
 
 `.env` is gitignored, with a template in `.env.example`. It holds:
 

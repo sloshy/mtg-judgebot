@@ -2312,3 +2312,52 @@ so neither changed. `build.rs` requires a name, one line, unique, at most 40 cha
   number is another section.
 - *Bare rule titles* (`Lifelink` alone). Rule headings repeat across sections, and a
   prose rule's heading falls back to its section's title.
+
+## D47. Secrets from files
+
+*Decided 2026-12-07.*
+
+Every credential was an environment variable, loaded into the containers from `.env`
+and `.env.deploy`. Anything that prints a container's environment printed the
+credentials with it: `docker compose config`, `docker inspect`, `env` inside the
+container, a crash report. Compose's `secrets:` mounts a file at `/run/secrets/<name>`
+instead, and the environment then holds a path.
+
+- **`NAME_FILE` beside every secret.** A path whose contents are the value, one trailing
+  line break dropped. The plain variable keeps working, so an existing instance changes
+  nothing, and the documented setup keeps it: an operator opts in with an override
+  file, never by editing the tracked compose file.
+- **One reader.** `judge_llm::env::secret` reads `NAME` or `NAME_FILE` through the
+  variable lookup the loaders already take, so a loader tested over a map reads the file
+  form from that map. Both set is refused naming both, and an unreadable or empty file
+  naming the variable and the path, never the contents. Blank counts as unset, as
+  everywhere else, so `NAME=` can stay beside `NAME_FILE=`.
+- **Nothing reads the environment around it.** `clippy.toml` disallows `std::env::var`
+  and its siblings outside `judge_llm::env`, whose `process` is the one raw read.
+  judge-config's test gives every secret in its registry as a file and expects the same
+  verdicts as given plainly, so a loader that reads a secret as a plain variable fails
+  it.
+- **The config editor cannot see the files.** The path is the container's. Its checks
+  read a secret given as a file as a well-formed stand-in, distinct per name, list it as
+  not checked, and still refuse one set both ways. The process checks it at startup.
+- **cloudflared reads `TUNNEL_TOKEN_FILE` itself** (2026.11.1, also with a blank
+  `TUNNEL_TOKEN`). The cloud endpoints' `AWS_*` and `GOOGLE_APPLICATION_CREDENTIALS`
+  already come from files through the platform chains.
+
+Rejected:
+
+- *Every variable takes `_FILE`, read eagerly at startup.* Scanning the environment for
+  `*_FILE` reads unrelated variables (`SSL_CERT_FILE`, `AWS_SHARED_CREDENTIALS_FILE`)
+  and would fail a start on one that names a file not there.
+- *Setting the resolved values back into the environment.* `unsafe_code` is forbidden,
+  and `set_var` is unsafe in a multi-threaded process.
+- *`environment:`-sourced Compose secrets.* The value still sits in the host's
+  environment or an interpolation file, and if that file is `.env`, the `env_file` puts
+  it back in the container. Nothing prevents it, since the process sees a path either
+  way, but the documentation does not offer it.
+- *Secret files as the default setup.* The config editor writes `.env`, and would have
+  to write files with an owner the containers can read. The option is the same code,
+  and the default can move later.
+
+What it does not change: the files are as readable on the host as the dotenv files were,
+and a process inside a container can still read `/run/secrets/`.

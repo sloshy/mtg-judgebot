@@ -230,7 +230,7 @@ impl PgDump {
             .envs(
                 INHERITED
                     .iter()
-                    .filter_map(|k| std::env::var_os(k).map(|v| (*k, v))),
+                    .filter_map(|k| judge_llm::env::process_os(k).map(|v| (*k, v))),
             )
             .envs(db.pg_env())
             .stdin(Stdio::null())

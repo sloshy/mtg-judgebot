@@ -65,9 +65,9 @@ async fn main() -> Result<()> {
     // not need a database, a key or a working directory to answer.
     // Help is read before `.env` is: the process environment's language.
     let text = || {
-        catalog::messages(judge_core::Locale::for_command_line(|k| {
-            std::env::var(k).ok()
-        }))
+        catalog::messages(judge_core::Locale::for_command_line(
+            judge_llm::env::process,
+        ))
     };
     match cli::parse(std::env::args_os().skip(1))? {
         Invocation::Help => {
@@ -97,12 +97,12 @@ async fn main() -> Result<()> {
         },
         Invocation::Serve { roles } => {
             setup()?;
-            let judge_roles = std::env::var(ROLES_ENV).ok();
+            let judge_roles = judge_llm::env::process(ROLES_ENV);
             // A 1.x `.env` may still choose interfaces through API_INTERFACES,
             // which the compose file no longer reads: starting without the
             // roles it named (--mcp, say) would drop them silently.
             roles::refuse_api_interfaces(
-                std::env::var(roles::API_INTERFACES_ENV).ok().as_deref(),
+                judge_llm::env::process(roles::API_INTERFACES_ENV).as_deref(),
                 judge_roles.as_deref(),
                 roles.is_some(),
             )?;
@@ -146,10 +146,10 @@ async fn serve(roles: &Roles) -> Result<()> {
     // Every role's requirements, the models included, before anything
     // connects or binds: a role the environment cannot satisfy fails here,
     // not as a 404, an open endpoint or a bot that never logs in.
-    let plan = roles::plan(roles, &judge, &|k| std::env::var(k).ok())?;
+    let plan = roles::plan(roles, &judge, &judge_llm::env::process)?;
     log_plan(&plan);
-    let database_url =
-        std::env::var("DATABASE_URL").map_err(|_| anyhow::anyhow!("DATABASE_URL is not set"))?;
+    let database_url = judge_llm::env::secret("DATABASE_URL", judge_llm::env::process)?
+        .ok_or_else(|| anyhow::anyhow!("DATABASE_URL is not set"))?;
     let pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(plan.pool_size())
         .connect(&database_url)

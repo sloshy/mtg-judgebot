@@ -275,7 +275,11 @@ async fn state(
     let vars: Vec<Json> = VARS
         .iter()
         .map(|v| {
-            let set = is_set(v.name);
+            // A secret given as `X_FILE` is set, as the process reads it.
+            let set = is_set(v.name)
+                || dotenv
+                    .as_ref()
+                    .is_some_and(|d| matches!(v.kind, Kind::Secret) && d.from_file(v.name));
             let mut entry = serde_json::Map::new();
             entry.insert("name".to_owned(), json!(v.name));
             entry.insert("group".to_owned(), json!(v.group));
@@ -302,12 +306,23 @@ async fn state(
             Json::Object(entry)
         })
         .collect();
-    let others: Vec<Json> = dotenv
+    let mut others: Vec<Json> = dotenv
         .iter()
         .flat_map(DotEnv::names)
         .filter(|n| env::var(n).is_none())
         .map(|n| json!({ "name": n, "set": is_set(n) }))
         .collect();
+    // An `api_key_env` given only as `NAME_FILE` is set, as the process
+    // reads it: listed, so the page neither badges it unset nor offers it
+    // as a key waiting for a value (which would set it both ways).
+    let secrets = env::file_secrets(toml_text.as_deref());
+    if let Some(d) = &dotenv {
+        for name in d.secret_files(&secrets) {
+            if env::var(name).is_none() && !d.names().any(|n| n == name) {
+                others.push(json!({ "name": name, "set": true }));
+            }
+        }
+    }
     let (toml_json, toml_error) = match toml_text.as_deref().map(toml_doc::parse) {
         Some(Ok(doc)) => (Some(toml_doc::to_json(&doc)), None),
         Some(Err(e)) => (None, Some(e.to_string())),
@@ -518,12 +533,18 @@ fn warnings(editor: &Editor, r: &Rendered, m: &Messages) -> Vec<String> {
         out.push((m.db_port_mismatch)(&published, url.port().unwrap_or(5432)));
     }
     out.extend(check::exposure_warnings(m, &lookup));
+    let secrets = env::file_secrets(r.toml_new.as_deref());
+    let files = r.env.secret_files(&secrets);
+    if !files.is_empty() {
+        out.push((m.secret_files)(&files));
+    }
     out
 }
 
 fn report(editor: &Editor, r: &Rendered, locale: Locale) -> Json {
     let m = catalog::messages(locale);
-    let checks = check::run(locale, r.toml_new.as_deref(), &r.env.lookup());
+    let secrets = env::file_secrets(r.toml_new.as_deref());
+    let checks = check::run(locale, r.toml_new.as_deref(), &r.env.check_lookup(&secrets));
     let mut out = json!({
         "toml": { "old": r.toml_old, "new": r.toml_new },
         "env": { "changed": r.env_old.as_deref() != Some(r.env_new.as_str()) },

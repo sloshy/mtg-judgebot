@@ -42,8 +42,7 @@ const MAX_BATCH: usize = 128;
 /// Free-tier Voyage allows only 10K tokens/request-minute; `VOYAGE_MAX_BATCH`
 /// lets an ingest run shrink batches to fit (default: [`MAX_BATCH`]).
 fn max_batch() -> usize {
-    std::env::var("VOYAGE_MAX_BATCH")
-        .ok()
+    judge_llm::env::process("VOYAGE_MAX_BATCH")
         .and_then(|v| v.parse().ok())
         .filter(|n| *n > 0)
         .unwrap_or(MAX_BATCH)

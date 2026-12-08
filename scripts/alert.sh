@@ -9,26 +9,50 @@
 # scheduled refresh to: a Discord or Slack-style incoming webhook. It is read
 # from the environment, else .env.deploy, else .env, by name only: neither
 # file is sourced here, since .env holds values (JUDGE_ROLES) that are not
-# shell syntax.
+# shell syntax. In each place, when the plain variable is blank,
+# JUDGE_ALERT_WEBHOOK_FILE (a path whose contents are the URL, as Compose's
+# secrets give it, docs/DEPLOYMENT.md §4) is read, the path on this host.
 #
 # The URL is a credential (whoever holds it can post to the channel), so it goes
 # to curl or (GNU) wget on stdin and never into argv, where `ps` would show it.
 # Nothing here can fail the caller: an alert that cannot be sent is logged.
+
+# The value on the last `$2=` line of the file $1, quotes removed.
+alert_line() {
+  local line
+  line="$(grep -E "^$2=" "$1" | tail -n 1)" || return 0
+  line="${line#"$2"=}"
+  line="${line%\"}"; line="${line#\"}"
+  line="${line%\'}"; line="${line#\'}"
+  printf '%s' "$line"
+}
+
+# The contents of the file at $1 (blank: nothing), said when unreadable.
+alert_file() {
+  [ -n "$1" ] || return 0
+  if [ -r "$1" ]; then
+    tr -d '\r' < "$1"
+  else
+    echo "alert: JUDGE_ALERT_WEBHOOK_FILE names $1, which cannot be read on this host" >&2
+  fi
+}
 
 alert_webhook() {
   if [ -n "${JUDGE_ALERT_WEBHOOK:-}" ]; then
     printf '%s' "$JUDGE_ALERT_WEBHOOK"
     return
   fi
-  local f line
+  if [ -n "${JUDGE_ALERT_WEBHOOK_FILE:-}" ]; then
+    alert_file "$JUDGE_ALERT_WEBHOOK_FILE"
+    return
+  fi
+  local f value
   for f in .env.deploy .env; do
     [ -f "$f" ] || continue
-    line="$(grep -E '^JUDGE_ALERT_WEBHOOK=' "$f" | tail -n 1)" || continue
-    line="${line#JUDGE_ALERT_WEBHOOK=}"
-    line="${line%\"}"; line="${line#\"}"
-    line="${line%\'}"; line="${line#\'}"
-    if [ -n "$line" ]; then
-      printf '%s' "$line"
+    value="$(alert_line "$f" JUDGE_ALERT_WEBHOOK)"
+    [ -n "$value" ] || value="$(alert_file "$(alert_line "$f" JUDGE_ALERT_WEBHOOK_FILE)")"
+    if [ -n "$value" ]; then
+      printf '%s' "$value"
       return
     fi
   done

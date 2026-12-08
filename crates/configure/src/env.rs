@@ -42,6 +42,7 @@ use judge_core::{
     operator::{OPERATOR_DISCORD_ENV, OPERATOR_EMAIL_ENV},
     source::SOURCE_URL_ENV,
 };
+use judge_llm::env::{FILE_SUFFIX, file_var};
 use judgebot::roles::{API_INTERFACES_ENV, ROLES_ENV};
 use serde::Serialize;
 
@@ -151,7 +152,7 @@ pub const RETIRED: &[&str] = &[API_INTERFACES_ENV];
 
 /// Every variable `.env.example` carries, in its order.
 pub const VARS: &[Var] = &[
-    secret("DATABASE_URL", Group::Database),
+    secret(DATABASE_URL, Group::Database),
     setting("DB_PORT", Group::Database, int(1)),
     setting(ROLES_ENV, Group::Roles, TEXT),
     secret(ANTHROPIC_KEY_ENV, Group::Models),
@@ -288,6 +289,47 @@ fn expands(line: &str) -> bool {
     };
     let value = value.trim();
     !(value.starts_with('\'') && value.ends_with('\'')) && value.contains('$')
+}
+
+/// The secrets the checks read as stand-ins when given as files: the
+/// registry's, and every `api_key_env` the `judge.toml` draft `toml` names.
+/// Not `DATABASE_URL`: the compose file sets the containers' own, so a
+/// `DATABASE_URL_FILE` in the dotenv file is set both ways there, which the
+/// database check reports.
+#[must_use]
+pub fn file_secrets(toml: Option<&str>) -> Vec<String> {
+    let mut names: Vec<String> = VARS
+        .iter()
+        .filter(|v| v.kind == Kind::Secret && v.name != DATABASE_URL)
+        .map(|v| v.name.to_owned())
+        .collect();
+    let doc = toml.and_then(|t| crate::toml_doc::parse(t).ok());
+    let providers = doc
+        .as_ref()
+        .and_then(|d| d.get("providers"))
+        .and_then(toml_edit::Item::as_table_like);
+    for (_, provider) in providers.into_iter().flat_map(|p| p.iter()) {
+        if let Some(var) = provider
+            .as_table_like()
+            .and_then(|t| t.get("api_key_env"))
+            .and_then(toml_edit::Item::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty() && !names.iter().any(|n| n == v))
+        {
+            names.push(var.to_owned());
+        }
+    }
+    names
+}
+
+/// `DATABASE_URL`, which the compose file sets in the containers.
+pub const DATABASE_URL: &str = "DATABASE_URL";
+
+/// What a variable given as a file reads as in the checks: an `https` URL
+/// (the webhook's shape), printable ASCII over 24 bytes (a bearer token's),
+/// and unique to `name` (the tokens must differ).
+fn stand_in(name: &str) -> String {
+    format!("https://judge-config.invalid/secret-file/{name}")
 }
 
 /// Whether `value` is a URL carrying a user name or password.
@@ -584,6 +626,51 @@ impl DotEnv {
         |k| self.get(k).map(str::to_owned)
     }
 
+    /// Whether `name` is given as a file: `name_FILE` set to a path (it has
+    /// a `/`) and `name` blank (`judge_llm::env`). A `_FILE` holding no path
+    /// is not: the loaders then refuse it, as the process would.
+    #[must_use]
+    pub fn from_file(&self, name: &str) -> bool {
+        self.get(&file_var(name))
+            .is_some_and(|p| p.trim().contains('/'))
+            && !self.is_set(name)
+    }
+
+    /// The secrets in `secrets` given as a file ([`Self::from_file`]). Other
+    /// `*_FILE` variables (`AWS_SHARED_CREDENTIALS_FILE`) are not secrets
+    /// given as files, and are left alone.
+    #[must_use]
+    pub fn secret_files<'a>(&'a self, secrets: &'a [String]) -> Vec<&'a str> {
+        secrets
+            .iter()
+            .map(String::as_str)
+            .filter(|n| self.from_file(n))
+            .collect()
+    }
+
+    /// [`Self::lookup`] for the loaders run on this machine. The path in a
+    /// variable given as a file is where the container sees it
+    /// (`/run/secrets/…`), not a file here, so such a variable reads as a
+    /// stand-in that every loader takes as well formed, distinct per name,
+    /// and its `_FILE` reads as unset. Given both ways, both are read as
+    /// they are, and the loaders refuse it as the process would.
+    /// Only the names in `secrets` ([`file_secrets`]) are read so.
+    pub fn check_lookup<'a>(
+        &'a self,
+        secrets: &'a [String],
+    ) -> impl Fn(&str) -> Option<String> + 'a {
+        let given = |n: &str| secrets.iter().any(|s| s == n) && self.from_file(n);
+        move |k| {
+            if k.strip_suffix(FILE_SUFFIX).is_some_and(given) {
+                None
+            } else if given(k) {
+                Some(stand_in(k))
+            } else {
+                self.get(k).map(str::to_owned)
+            }
+        }
+    }
+
     /// Every assigned name.
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.values.keys().map(String::as_str)
@@ -683,6 +770,53 @@ mod tests {
             .map(|m| m.name())
             .collect();
         assert_eq!(CLIENT_IP_VALUES, modes.as_slice());
+    }
+
+    /// A secret given as a file reads as a distinct, well-formed stand-in
+    /// in the checks, its `_FILE` as unset; given both ways, both are read.
+    #[test]
+    fn a_secret_given_as_a_file_reads_as_a_stand_in() -> R {
+        let env = DotEnv::parse(
+            "DISCORD_TOKEN=\nDISCORD_TOKEN_FILE=/run/secrets/discord_token\n\
+             MCP_TOKEN_FILE=/run/secrets/mcp_token\nADMIN_TOKEN=a\nADMIN_TOKEN_FILE=/x\n",
+        )?;
+        let secrets = file_secrets(None);
+        let look = env.check_lookup(&secrets);
+        assert_eq!(env.secret_files(&secrets), ["DISCORD_TOKEN", "MCP_TOKEN"]);
+        assert_eq!(look("DISCORD_TOKEN_FILE"), None);
+        let discord = look("DISCORD_TOKEN").ok_or("stand-in")?;
+        let mcp = look("MCP_TOKEN").ok_or("stand-in")?;
+        assert_ne!(discord, mcp);
+        assert!(judge_bot::alert::AlertWebhook::parse(&mcp).is_ok());
+        assert!(judge_bot::admin::bearer_token("MCP_TOKEN", &mcp).is_ok());
+        assert_eq!(look("ADMIN_TOKEN").as_deref(), Some("a"));
+        assert_eq!(look("ADMIN_TOKEN_FILE").as_deref(), Some("/x"));
+        assert!(!env.from_file("ADMIN_TOKEN"));
+        Ok(())
+    }
+
+    /// Only secrets are read as files: the registry's (not `DATABASE_URL`,
+    /// which compose sets) and the draft's `api_key_env`. Another `*_FILE`
+    /// variable is read as it is.
+    #[test]
+    fn only_secrets_are_read_as_files() -> R {
+        let toml = "[providers.gw]\nkind = \"openai\"\napi_key_env = \"GW_KEY\"\n";
+        let secrets = file_secrets(Some(toml));
+        assert!(secrets.iter().any(|s| s == "GW_KEY"));
+        assert!(!secrets.iter().any(|s| s == DATABASE_URL));
+        let env = DotEnv::parse(
+            "GW_KEY_FILE=/run/secrets/gw\nAWS_SHARED_CREDENTIALS_FILE=/etc/aws/credentials\n",
+        )?;
+        assert_eq!(env.secret_files(&secrets), ["GW_KEY"]);
+        let look = env.check_lookup(&secrets);
+        assert!(look("GW_KEY").is_some_and(|k| k.contains("GW_KEY")));
+        assert_eq!(look("GW_KEY_FILE"), None);
+        assert_eq!(
+            look("AWS_SHARED_CREDENTIALS_FILE").as_deref(),
+            Some("/etc/aws/credentials")
+        );
+        assert_eq!(look("AWS_SHARED_CREDENTIALS"), None);
+        Ok(())
     }
 
     #[test]

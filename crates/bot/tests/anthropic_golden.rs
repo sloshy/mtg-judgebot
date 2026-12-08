@@ -116,7 +116,8 @@ fn headers(r: &wiremock::Request) -> String {
 
 /// `UPDATE_GOLDEN=1`: write what was sent as the new fixtures instead of comparing.
 fn updating() -> bool {
-    std::env::var("UPDATE_GOLDEN").is_ok_and(|v| !v.trim().is_empty() && v.trim() != "0")
+    judge_llm::env::process("UPDATE_GOLDEN")
+        .is_some_and(|v| !v.trim().is_empty() && v.trim() != "0")
 }
 
 fn assert_golden(name: &str, r: &wiremock::Request) -> R {

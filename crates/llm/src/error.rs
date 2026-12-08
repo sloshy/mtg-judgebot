@@ -49,6 +49,9 @@ pub enum LlmError {
         /// The variable.
         var: &'static str,
     },
+    /// A credential given as `X_FILE` that cannot be read, or set both ways.
+    #[error(transparent)]
+    Secret(#[from] crate::env::SecretError),
     /// A cloud endpoint could not obtain its credentials (the platform's
     /// credential chain found none, or refused) or could not sign the
     /// request with them. `endpoint` names the endpoint for the log line.
@@ -106,6 +109,7 @@ impl LlmError {
             | LlmError::Request(_)
             | LlmError::ForeignTurn { .. }
             | LlmError::MissingApiKey { .. }
+            | LlmError::Secret(_)
             | LlmError::Auth { .. }
             | LlmError::SpendCapExceeded { .. }
             | LlmError::Abandoned

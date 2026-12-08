@@ -1,0 +1,9 @@
+# Every variable is read through judge_llm::env: `process` for a setting,
+# `secret` for a credential, which also accepts `X_FILE` (Docker secrets).
+# A raw read here would skip the file form.
+disallowed-methods = [
+  { path = "std::env::var", reason = "read through judge_llm::env (process, or secret for a credential)" },
+  { path = "std::env::var_os", reason = "read through judge_llm::env (process, or secret for a credential)" },
+  { path = "std::env::vars", reason = "read through judge_llm::env" },
+  { path = "std::env::vars_os", reason = "read through judge_llm::env" },
+]

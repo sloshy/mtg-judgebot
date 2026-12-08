@@ -836,6 +836,108 @@ only. The bot compares them when it starts and logs an ERROR (and posts to
 `JUDGE_ALERT_WEBHOOK`) if they differ, but keeps running. To go back, clear the URL
 in the portal, set `DISCORD_INTERACTIONS=gateway` and deploy.
 
+### Secret files
+
+This step is optional. Any credential can be given as a file instead of a variable:
+`NAME_FILE` holds a path, and the file's contents are the value. With Compose's
+`secrets:`, each file is mounted into the container at `/run/secrets/<name>`, so the
+container's environment holds only the path. `docker compose config`, `docker inspect`,
+`env` inside the container and a crash report then show no credential.
+
+These accept the file form:
+
+- In `.env`: `DATABASE_URL`, `ANTHROPIC_API_KEY`, `VOYAGE_API_KEY`, every `api_key_env`
+  a `judge.toml` names, `DISCORD_TOKEN`, `JUDGE_ALERT_WEBHOOK`, `MCP_TOKEN`,
+  `MCP_ADMIN_TOKEN` and `ADMIN_TOKEN`.
+- In `.env.deploy`: `TUNNEL_TOKEN` (cloudflared reads `TUNNEL_TOKEN_FILE` itself),
+  `BACKUP_S3_ACCESS_KEY_ID`, `BACKUP_S3_SECRET_ACCESS_KEY` and `JUDGE_ALERT_WEBHOOK`.
+
+How each is read:
+
+- A blank `NAME` counts as unset, so `NAME=` can stay beside `NAME_FILE=`.
+- `NAME` and `NAME_FILE` both set is refused at startup, naming both.
+- A file that cannot be read, or holds only whitespace, is refused, naming the variable
+  and the path. No message quotes the contents.
+- A `NAME_FILE` with no `/` in it is refused without being quoted, since it is most
+  likely the value itself in the wrong variable. Write `./name` for a file in the
+  working directory.
+- One trailing line break is dropped.
+
+Leave `DATABASE_URL` as it is under Compose. The compose file sets the containers' own
+`DATABASE_URL` (`db:5432`), so a `DATABASE_URL_FILE` in `.env` would be refused as set
+both ways. The cloud endpoints' credentials already come from files through the
+platform chains (§4, Other model providers).
+
+1. Put each secret in a file of its own beside `docker-compose.yml`, in a `secrets/`
+   directory (gitignored), written with an editor so the value stays out of your shell
+   history.
+2. Let the containers read the files. Outside Swarm, Compose mounts a file as it is on
+   the host, with its owner and mode unchanged. `judgebot`, `refresh` and `backup` run
+   as `nobody` (uid and gid 65534) and `cloudflared` as uid 65532, so a file only your
+   account can read (`chmod 600`) stops the container at startup, naming the file. Give
+   each file to the group that reads it:
+
+   ```sh
+   sudo chgrp 65534 secrets/discord_token secrets/anthropic_api_key
+   sudo chgrp 65532 secrets/tunnel_token
+   chmod 640 secrets/*
+   ```
+
+3. Mount them, in `docker-compose.override.yml` (gitignored; Compose merges it in by
+   itself). `refresh` reads `.env` as `judgebot` does, and its `embed` and `emoji` steps
+   read the keys and the token, so it gets the same files:
+
+   ```yaml
+   secrets:
+     discord_token: {file: ./secrets/discord_token}
+     anthropic_api_key: {file: ./secrets/anthropic_api_key}
+     tunnel_token: {file: ./secrets/tunnel_token}
+   services:
+     judgebot:
+       secrets: [discord_token, anthropic_api_key]
+     refresh:
+       secrets: [discord_token, anthropic_api_key]
+     cloudflared:
+       secrets: [tunnel_token]
+   ```
+
+   A container whose service names a secret with no file does not start (`bind source
+   path does not exist`), so name only the files you made. The backup service takes
+   `secrets:` the same way.
+
+4. In `.env` (and `.env.deploy` for the tunnel and the backup), blank each value and
+   name its file:
+
+   ```ini
+   DISCORD_TOKEN=
+   DISCORD_TOKEN_FILE=/run/secrets/discord_token
+   ANTHROPIC_API_KEY=
+   ANTHROPIC_API_KEY_FILE=/run/secrets/anthropic_api_key
+   ```
+
+5. Run `scripts/deploy.sh`, then check what the environment shows:
+   `docker compose config judgebot` lists the paths and no values.
+
+The config editor counts a secret given as a file as set. It cannot read the file,
+because the path is the container's, so it lists those names as not checked, and the
+process checks them when it starts.
+
+Whatever runs on the host reads a `_FILE` path there, and a `/run/secrets/…` path exists
+only inside the containers:
+
+- `scripts/backup-db.sh` refuses, naming the variable.
+- The alerts from `scripts/deploy.sh`, `refresh-data.sh` and `backup-db.sh` are not
+  sent, and they log that.
+- `judge-cli`, `judge-mcp`, `judge-eval` and `cargo run` refuse to start, the
+  model-free commands too, since each loads the configuration first.
+
+Give those a path that exists on the host, or keep the plain variables in the `.env`
+they read. A development checkout has its own `.env`, apart from the deployment's.
+
+This keeps credentials out of the environment, not off the machine. The files are as
+readable on the host as `.env` was, and a process inside a container can still read
+`/run/secrets/`.
+
 ## 5. Spend protection
 
 The model bill is most of what an instance costs, and `/api/judge` is anonymous. What

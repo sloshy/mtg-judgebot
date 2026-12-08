@@ -83,7 +83,7 @@ pub const DEFAULT_CACHE_DIR: &str = ".cache";
 /// The download cache: `INGEST_CACHE_DIR`, else [`DEFAULT_CACHE_DIR`].
 #[must_use]
 pub fn cache_dir() -> PathBuf {
-    std::env::var_os("INGEST_CACHE_DIR")
+    judge_llm::env::process_os("INGEST_CACHE_DIR")
         .map_or_else(|| PathBuf::from(DEFAULT_CACHE_DIR), PathBuf::from)
 }
 
@@ -92,7 +92,8 @@ pub fn cache_dir() -> PathBuf {
 /// # Errors
 /// When `DATABASE_URL` is unset or the database cannot be reached.
 pub async fn connect() -> Result<PgPool> {
-    let url = std::env::var("DATABASE_URL").context("DATABASE_URL is not set")?;
+    let url = judge_llm::env::secret("DATABASE_URL", judge_llm::env::process)?
+        .context("DATABASE_URL is not set")?;
     sqlx::postgres::PgPoolOptions::new()
         .max_connections(4)
         .connect(&url)
@@ -429,9 +430,13 @@ pub async fn retire(lease: &mut RefreshLease) -> Result<RetireSummary> {
 }
 
 /// Whether `DISCORD_TOKEN` is set, so the emoji step has an application to
-/// upload to.
+/// upload to. A `DISCORD_TOKEN_FILE` that cannot be read counts as set: the
+/// step runs and fails naming it, rather than being skipped in silence.
 fn has_discord_token() -> bool {
-    std::env::var("DISCORD_TOKEN").is_ok_and(|t| !t.trim().is_empty())
+    !matches!(
+        judge_llm::env::secret("DISCORD_TOKEN", judge_llm::env::process),
+        Ok(None)
+    )
 }
 
 /// Every scheduled step ([`Step::ALL`]), in dependency order: cards and rules

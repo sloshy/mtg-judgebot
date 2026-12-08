@@ -727,7 +727,7 @@ fn explain(e: MigrateError) -> Error {
 /// # Errors
 /// [`Error::BadFlag`] for anything that is not a boolean spelling.
 pub fn auto_migrate_enabled() -> Result<bool, Error> {
-    parse_flag(std::env::var(AUTO_MIGRATE_ENV).ok().as_deref())
+    parse_flag(judge_llm::env::process(AUTO_MIGRATE_ENV).as_deref())
 }
 
 /// `JUDGE_AUTO_MIGRATE`'s value: unset or blank is on.

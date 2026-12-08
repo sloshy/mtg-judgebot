@@ -81,7 +81,7 @@ impl IpDays {
     /// that did not load a `Config` is told, and gets the default.
     #[must_use]
     pub fn from_env() -> Self {
-        Self::parse(std::env::var(IP_DAYS_ENV).ok().as_deref()).unwrap_or_else(|value| {
+        Self::parse(judge_llm::env::process(IP_DAYS_ENV).as_deref()).unwrap_or_else(|value| {
             tracing::warn!(
                 %value,
                 "{IP_DAYS_ENV} is not a whole number of days from 1 to {MAX_IP_DAYS}; using {DEFAULT_IP_DAYS}"

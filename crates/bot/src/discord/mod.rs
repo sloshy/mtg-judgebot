@@ -233,7 +233,8 @@ impl Config {
                 .map(|v| v.trim().to_owned())
                 .filter(|v| !v.is_empty())
         };
-        let token = var("DISCORD_TOKEN")
+        // The token may be given as `DISCORD_TOKEN_FILE` (judge_llm::env).
+        let token = judge_llm::env::secret("DISCORD_TOKEN", &get)?
             .map(|t| wire::bare_token(&t).to_owned())
             .filter(|t| !t.is_empty())
             .map(ApiKey::from)

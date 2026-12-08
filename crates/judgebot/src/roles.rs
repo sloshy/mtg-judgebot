@@ -577,7 +577,7 @@ fn discord_role(
     // No token at all is most often a deployment that never meant to run the
     // bot: the compose service's default roles include --discord, so an
     // upgrade from the two-service file lands here. Say how to leave it out.
-    let no_token = vars("DISCORD_TOKEN").is_none_or(|t| t.trim().is_empty());
+    let no_token = matches!(judge_llm::env::secret("DISCORD_TOKEN", vars), Ok(None));
     let hint = no_token.then(|| {
         format!(
             "to run without Discord, leave --discord out of the roles: \

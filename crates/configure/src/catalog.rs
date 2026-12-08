@@ -105,6 +105,12 @@ pub struct Messages {
     /// `DB_PORT` and `DATABASE_URL`'s port disagree: the published port and
     /// the URL's.
     pub db_port_mismatch: fn(&str, u16) -> String,
+    /// Secrets given as `X_FILE`, by name (`X`): read at startup, from a
+    /// path this editor does not read.
+    pub secret_files: fn(&[&str]) -> String,
+    /// `DATABASE_URL_FILE` is set, which Compose's own `DATABASE_URL` makes
+    /// a secret set both ways.
+    pub database_url_file: &'static str,
 
     // ---- the checks' own lines ----
     /// The roles the compose service runs, and where they come from.
@@ -253,6 +259,16 @@ whether each is set, and can replace one with a value you type.
              change the port in DATABASE_URL too (this editor does not write it)."
         )
     },
+    database_url_file: "DATABASE_URL_FILE is set, but the compose file sets the containers' \
+        DATABASE_URL, so they would refuse to start with it set both ways. Leave DATABASE_URL \
+        as it is under Compose.",
+    secret_files: |names| {
+        format!(
+            "Read from a file at startup, so not checked here: {}. The checks passed them as \
+             set; the process names any file it cannot read.",
+            names.join(", ")
+        )
+    },
 
     roles_from: |flags, origin| {
         let from = match origin {
@@ -357,6 +373,8 @@ pub const STUB: Messages = Messages {
     judge_config_blank: |path, spelled| format!("⟦judge_config_blank {path} {spelled}⟧"),
     judge_config_other: |set, spelled| format!("⟦judge_config_other {set} {spelled}⟧"),
     db_port_mismatch: |published, url| format!("⟦db_port_mismatch {published} {url}⟧"),
+    secret_files: |names| format!("⟦secret_files {}⟧", names.join(" ")),
+    database_url_file: "⟦database_url_file⟧",
 
     roles_from: |flags, origin| format!("⟦roles_from {flags} {origin:?}⟧"),
     admin_listens: |container, published| format!("⟦admin_listens {container} {published}⟧"),
@@ -436,6 +454,8 @@ mod tests {
                 (m.judge_config_blank)("/a/judge.toml", "./judge.toml"),
                 (m.judge_config_other)("./x.toml", "./judge.toml"),
                 (m.db_port_mismatch)("5433", 5432),
+                (m.secret_files)(&["DISCORD_TOKEN"]),
+                m.database_url_file.to_owned(),
                 (m.roles_from)("--api", ComposeOrigin::Roles),
                 (m.roles_from)("--api", ComposeOrigin::Default),
                 (m.admin_listens)("0.0.0.0:8789", "127.0.0.1:8789"),

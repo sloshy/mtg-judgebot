@@ -82,7 +82,7 @@ impl Retention {
     /// # Errors
     /// A value [`Self::parse`] refuses, naming the variable.
     pub fn from_env() -> Result<Self> {
-        Self::parse(std::env::var(RETENTION_ENV).ok().as_deref()).map_err(|value| {
+        Self::parse(judge_llm::env::process(RETENTION_ENV).as_deref()).map_err(|value| {
             anyhow::anyhow!(
                 "{RETENTION_ENV}={value:?} is not a whole number of days from 0 to {MAX_RETENTION_DAYS}"
             )

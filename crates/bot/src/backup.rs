@@ -591,7 +591,8 @@ mod tests {
         sqlx::query("INSERT INTO rules (id, subsection, body, cr_version) VALUES ('100.1', '100', 'a rule', '20260101')")
             .execute(&pool)
             .await?;
-        let base = std::env::var("DATABASE_URL")?;
+        let base = judge_llm::env::process("DATABASE_URL")
+            .ok_or_else(|| anyhow::anyhow!("DATABASE_URL is not set"))?;
         let mut url = url::Url::parse(&base)?;
         url.set_path(pool.connect_options().get_database().unwrap_or_default());
         let db = settings::Database::parse(url.as_str()).map_err(anyhow::Error::msg)?;

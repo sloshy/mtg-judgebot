@@ -276,7 +276,7 @@ pub async fn run(cmd: Command) -> Result<()> {
 /// and warnings (`JUDGE_SPEND_WARN_AT`). The command fails at the cap itself,
 /// naming it; the questions alert counts chat refusals, which it never has.
 fn budget() -> Result<Budget> {
-    Ok(judge_bot::config::budget(|k| std::env::var(k).ok())?)
+    Ok(judge_bot::config::budget(judge_llm::env::process)?)
 }
 
 /// A meter from `JUDGE_MAX_USD` with the spend ledger running on it.

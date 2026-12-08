@@ -22,6 +22,17 @@ instead.
 
 ### Added
 
+- **Secrets from files.** Every credential can be given as `NAME_FILE`, a path whose
+  contents are the value, as Compose's `secrets:` mounts it at `/run/secrets/<name>`:
+  `DATABASE_URL`, the model keys and every `api_key_env`, `DISCORD_TOKEN`,
+  `JUDGE_ALERT_WEBHOOK`, `MCP_TOKEN`, `MCP_ADMIN_TOKEN`, `ADMIN_TOKEN`, the backup's
+  store keys, and the tunnel's token (cloudflared reads `TUNNEL_TOKEN_FILE` itself). The
+  container's environment then holds a path, not the credential. Setting both forms is
+  refused at startup. The plain variables keep working, so nothing changes until an
+  instance opts in (`docs/DEPLOYMENT.md` §4, Secret files). The config editor counts a
+  secret given as a file as set and lists it as not checked, since the path is the
+  container's.
+
 - **Format legality answers.** "Is this legal in Modern?" and "is this banned in
   Commander?" are answered from Scryfall's per-format legality, which the cards step
   already stores, and cited like any other source: the citation quotes the card's entry,

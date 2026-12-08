@@ -23,6 +23,10 @@
 //! local build is therefore what the tree looked like at the last of those,
 //! not at every edit — the image build, where it matters, always passes the
 //! variables explicitly.
+#![expect(
+    clippy::disallowed_methods,
+    reason = "a build script reads Cargo's own variables, never a secret"
+)]
 
 use std::{path::Path, process::Command};
 

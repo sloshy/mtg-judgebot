@@ -119,12 +119,13 @@ impl McpAdminToken {
     /// # Errors
     /// A malformed token, or one equal to `MCP_TOKEN` or `ADMIN_TOKEN`.
     pub fn from_vars(get: impl Fn(&str) -> Option<String>) -> anyhow::Result<Option<Self>> {
-        let var = |k: &str| {
-            get(k)
+        // A token may be given as `<NAME>_FILE` (judge_llm::env).
+        let token = |k: &str| -> anyhow::Result<Option<String>> {
+            Ok(judge_llm::env::secret(k, &get)?
                 .map(|v| v.trim().to_owned())
-                .filter(|v| !v.is_empty())
+                .filter(|v| !v.is_empty()))
         };
-        let Some(t) = var(MCP_ADMIN_TOKEN_ENV) else {
+        let Some(t) = token(MCP_ADMIN_TOKEN_ENV)? else {
             return Ok(None);
         };
         let key = bearer_token(MCP_ADMIN_TOKEN_ENV, &t)?;
@@ -132,13 +133,13 @@ impl McpAdminToken {
             MCP_ADMIN_TOKEN_ENV,
             &t,
             MCP_TOKEN_ENV,
-            var(MCP_TOKEN_ENV).as_deref(),
+            token(MCP_TOKEN_ENV)?.as_deref(),
         )?;
         distinct(
             MCP_ADMIN_TOKEN_ENV,
             &t,
             ADMIN_TOKEN_ENV,
-            var(ADMIN_TOKEN_ENV).as_deref(),
+            token(ADMIN_TOKEN_ENV)?.as_deref(),
         )?;
         Ok(Some(Self(key)))
     }
@@ -173,6 +174,12 @@ impl AdminSettings {
                 .map(|v| v.trim().to_owned())
                 .filter(|v| !v.is_empty())
         };
+        // A token may be given as `<NAME>_FILE` (judge_llm::env).
+        let token = |k: &str| -> anyhow::Result<Option<String>> {
+            Ok(judge_llm::env::secret(k, &get)?
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty()))
+        };
         let addr = var(ADMIN_ADDR_ENV)
             .unwrap_or_else(|| DEFAULT_ADDR.to_owned())
             .parse::<SocketAddr>()
@@ -187,7 +194,7 @@ impl AdminSettings {
                     .with_context(|| format!("{ADMIN_PORT_ENV} must be a port number 1..=65535"))
             })
             .transpose()?;
-        let token = match var(ADMIN_TOKEN_ENV) {
+        let admin = match token(ADMIN_TOKEN_ENV)? {
             None => None,
             Some(t) => {
                 let key = bearer_token(ADMIN_TOKEN_ENV, &t)?;
@@ -195,20 +202,20 @@ impl AdminSettings {
                     ADMIN_TOKEN_ENV,
                     &t,
                     MCP_TOKEN_ENV,
-                    var(MCP_TOKEN_ENV).as_deref(),
+                    token(MCP_TOKEN_ENV)?.as_deref(),
                 )?;
                 distinct(
                     ADMIN_TOKEN_ENV,
                     &t,
                     MCP_ADMIN_TOKEN_ENV,
-                    var(MCP_ADMIN_TOKEN_ENV).as_deref(),
+                    token(MCP_ADMIN_TOKEN_ENV)?.as_deref(),
                 )?;
                 Some(AdminToken(key))
             }
         };
         Ok(Self {
             addr,
-            token,
+            token: admin,
             published,
         })
     }

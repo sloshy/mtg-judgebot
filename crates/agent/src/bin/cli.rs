@@ -705,7 +705,7 @@ fn admin_url() -> Result<()> {
     struct Url {
         url: String,
     }
-    let settings = AdminSettings::from_vars(|k| std::env::var(k).ok())?;
+    let settings = AdminSettings::from_vars(judge_llm::env::process)?;
     let token = settings.token.as_ref().ok_or_else(|| {
         anyhow::anyhow!(
             "ADMIN_TOKEN is not set: set it in .env (`openssl rand -base64 32`, at least {} \
@@ -723,10 +723,14 @@ fn admin_url() -> Result<()> {
 /// answer within [`runs::FRESHNESS_TIMEOUT`], and `about` prints the offer
 /// regardless, as it did before it read anything.
 async fn about_freshness() -> Option<judge_core::Freshness> {
-    let Some(url) = std::env::var("DATABASE_URL")
-        .ok()
-        .filter(|v| !v.trim().is_empty())
-    else {
+    let url = match judge_llm::env::secret("DATABASE_URL", judge_llm::env::process) {
+        Ok(url) => url,
+        Err(e) => {
+            tracing::warn!("{e}: the data's freshness is unknown");
+            return None;
+        }
+    };
+    let Some(url) = url else {
         tracing::warn!("DATABASE_URL is not set: the data's freshness is unknown");
         return None;
     };
@@ -767,7 +771,7 @@ async fn main() -> ExitCode {
         .is_some_and(|a| ["--help", "-h", "help"].contains(&a.as_str()))
     {
         // Plain text on purpose: a person asked; every other output is JSON.
-        let locale = judge_core::Locale::for_command_line(|k| std::env::var(k).ok());
+        let locale = judge_core::Locale::for_command_line(judge_llm::env::process);
         println!("{}", judge_agent::catalog::messages(locale).usage);
         return ExitCode::SUCCESS;
     }

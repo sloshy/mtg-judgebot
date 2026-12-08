@@ -137,7 +137,7 @@ async fn main() -> ExitCode {
 fn terminal_locale(env: &Path) -> Locale {
     let text = std::fs::read_to_string(env).ok();
     Locale::for_terminal(
-        |k| std::env::var(k).ok(),
+        judge_llm::env::process,
         server::instance_locale(text.as_deref()),
     )
 }
@@ -165,9 +165,8 @@ async fn run() -> Result<()> {
     let addr = listener.local_addr()?;
     // In a container the listener is 0.0.0.0 by necessity; the compose
     // service says where the port is really published.
-    let published = std::env::var(PUBLISHED_ENV)
-        .ok()
-        .and_then(|v| v.trim().parse::<SocketAddr>().ok());
+    let published =
+        judge_llm::env::process(PUBLISHED_ENV).and_then(|v| v.trim().parse::<SocketAddr>().ok());
     let reachable = published.unwrap_or(addr);
     if !reachable.ip().is_loopback() {
         eprintln!("{}", (m.not_loopback)(&addr.to_string(), addr.port()));

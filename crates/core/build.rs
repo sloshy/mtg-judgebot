@@ -1,5 +1,9 @@
 //! Generates `Category` from `data/categories.yaml` (workspace root).
 //! The YAML is the single source of truth; the enum is exhaustive by construction.
+#![expect(
+    clippy::disallowed_methods,
+    reason = "a build script reads Cargo's own variables, never a secret"
+)]
 
 use std::{collections::HashSet, env, error::Error, fmt::Write as _, fs, path::PathBuf};
 

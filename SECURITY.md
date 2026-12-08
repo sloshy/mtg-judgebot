@@ -75,6 +75,10 @@ Operators should know these properties. The reasoning behind each is in
   credentials that only `cloudflared`, the `backup` service and the backup script read;
   the `backup` service reads nothing of `.env`. Every credential type
   in the code redacts itself in `Debug`.
+- **Any credential can be a file instead** (`NAME_FILE`, D47), mounted with Compose's
+  `secrets:`, so `docker inspect` and `docker compose config` show a path rather than
+  the value (`docs/DEPLOYMENT.md` §4, Secret files). The files are as readable on the
+  host as `.env` is.
 - **Postgres, the API and the admin interface bind to loopback** in `docker-compose.yml`. The compose
   database uses a default password (`judgebot`), which is fine only while that binding
   holds. Change it if you publish the port. The `public` profile's `edge` service is the

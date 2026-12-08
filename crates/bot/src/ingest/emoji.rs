@@ -207,8 +207,7 @@ async fn discord(token: &str) -> Result<Rest> {
 /// the run carries on; the summary is logged either way, so a failure never
 /// hides the emoji that were already created.
 pub async fn run(cache_dir: &Path) -> Result<Summary> {
-    let token = std::env::var("DISCORD_TOKEN")
-        .ok()
+    let token = judge_llm::env::secret("DISCORD_TOKEN", judge_llm::env::process)?
         .map(|t| crate::discord::wire::bare_token(&t).to_owned())
         .filter(|t| !t.is_empty())
         .context("DISCORD_TOKEN is not set: the emoji belong to the bot's own application")?;
