@@ -2340,6 +2340,12 @@ instead, and the environment then holds a path.
 - **The config editor cannot see the files.** The path is the container's. Its checks
   read a secret given as a file as a well-formed stand-in, distinct per name, list it as
   not checked, and still refuse one set both ways. The process checks it at startup.
+- **The host scripts follow a convention.** `/run/secrets/<name>` exists only in the
+  containers, so a script on the host that finds no such file reads `secrets/<name>` in
+  the checkout, where the documented override keeps the files. One line then serves the
+  container and the script. Asking Compose for the mounts' sources was rejected:
+  `docker compose config` also resolves the env files, values included, to read one
+  path.
 - **cloudflared reads `TUNNEL_TOKEN_FILE` itself** (2026.11.1, also with a blank
   `TUNNEL_TOKEN`). The cloud endpoints' `AWS_*` and `GOOGLE_APPLICATION_CREDENTIALS`
   already come from files through the platform chains.

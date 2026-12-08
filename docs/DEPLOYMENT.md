@@ -871,17 +871,21 @@ platform chains (§4, Other model providers).
 1. Put each secret in a file of its own beside `docker-compose.yml`, in a `secrets/`
    directory (gitignored), written with an editor so the value stays out of your shell
    history.
-2. Let the containers read the files. Outside Swarm, Compose mounts a file as it is on
-   the host, with its owner and mode unchanged. `judgebot`, `refresh` and `backup` run
-   as `nobody` (uid and gid 65534) and `cloudflared` as uid 65532, so a file only your
-   account can read (`chmod 600`) stops the container at startup, naming the file. Give
-   each file to the group that reads it:
+2. Let the containers read the files. On Linux, Compose outside Swarm mounts a file as
+   it is on the host, with its owner and mode unchanged. `judgebot`, `refresh` and
+   `backup` run as `nobody` (uid and gid 65534) and `cloudflared` as uid 65532, so a file
+   only your account can read (`chmod 600`) stops the container at startup, naming the
+   file. Give each file to the group that reads it:
 
    ```sh
    sudo chgrp 65534 secrets/discord_token secrets/anthropic_api_key
    sudo chgrp 65532 secrets/tunnel_token
    chmod 640 secrets/*
    ```
+
+   On macOS (Docker Desktop, Colima) the containers see a mounted file as readable
+   whatever its mode on the host, so `chmod 600` files work as they are, and macOS has no
+   group 65534 to give them to.
 
 3. Mount them, in `docker-compose.override.yml` (gitignored; Compose merges it in by
    itself). `refresh` reads `.env` as `judgebot` does, and its `embed` and `emoji` steps
@@ -922,17 +926,18 @@ The config editor counts a secret given as a file as set. It cannot read the fil
 because the path is the container's, so it lists those names as not checked, and the
 process checks them when it starts.
 
-Whatever runs on the host reads a `_FILE` path there, and a `/run/secrets/…` path exists
-only inside the containers:
+A `/run/secrets/…` path exists only inside the containers. What runs on the host reads it
+in one of two ways:
 
-- `scripts/backup-db.sh` refuses, naming the variable.
-- The alerts from `scripts/deploy.sh`, `refresh-data.sh` and `backup-db.sh` are not
-  sent, and they log that.
-- `judge-cli`, `judge-mcp`, `judge-eval` and `cargo run` refuse to start, the
-  model-free commands too, since each loads the configuration first.
-
-Give those a path that exists on the host, or keep the plain variables in the `.env`
-they read. A development checkout has its own `.env`, apart from the deployment's.
+- **The scripts read `secrets/<name>` in the checkout instead** when
+  `/run/secrets/<name>` is not there: the alerts from `scripts/deploy.sh`,
+  `refresh-data.sh` and `backup-db.sh`, and `backup-db.sh`'s store keys. Keep the files
+  at `secrets/<name>` beside `docker-compose.yml`, as above, and the same lines serve
+  both. Any other path is read as it is.
+- **The binaries do not.** `judge-cli`, `judge-mcp`, `judge-eval` and `cargo run` refuse
+  to start, the model-free commands too, since each loads the configuration first. Keep
+  the plain variables in the `.env` they read: a development checkout has its own,
+  apart from the deployment's.
 
 This keeps credentials out of the environment, not off the machine. The files are as
 readable on the host as `.env` was, and a process inside a container can still read

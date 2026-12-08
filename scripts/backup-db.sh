@@ -59,17 +59,19 @@ set +a
 
 # A key may be given as NAME_FILE instead, a path whose contents are the value:
 # the form the backup service reads from Compose's secrets (docs/DEPLOYMENT.md
-# §4, Secret files). This script reads the path on this host and never prints
+# §4, Secret files). This script reads it on this host (host_secret_path in
+# scripts/alert.sh: /run/secrets/<name> is secrets/<name> here) and never prints
 # the contents. Trailing line breaks are dropped.
 from_file() {
-  local var="$1" file_var="$1_FILE" value path
+  local var="$1" file_var="$1_FILE" value path here
   value="${!var:-}" path="${!file_var:-}"
   path="${path#"${path%%[![:space:]]*}"}" path="${path%"${path##*[![:space:]]}"}"
   [ -n "$path" ] || return 0
   [ -z "${value//[[:space:]]/}" ] || die "$var and $file_var are both set: keep one"
   [[ "$path" == */* ]] || die "$file_var must be a path with a / in it; its value is not shown, in case it is the secret itself"
-  [ -r "$path" ] || die "$file_var names $path, which cannot be read on this host"
-  value="$(tr -d '\r' < "$path")"
+  here="$(host_secret_path "$path")"
+  [ -r "$here" ] || die "$file_var names $path, which cannot be read on this host (as $here)"
+  value="$(tr -d '\r' < "$here")"
   [ -n "${value//[[:space:]]/}" ] || die "$file_var names $path, which is empty"
   printf -v "$var" '%s' "$value"
   export "${var?}"

@@ -11,7 +11,7 @@
 # file is sourced here, since .env holds values (JUDGE_ROLES) that are not
 # shell syntax. In each place, when the plain variable is blank,
 # JUDGE_ALERT_WEBHOOK_FILE (a path whose contents are the URL, as Compose's
-# secrets give it, docs/DEPLOYMENT.md §4) is read, the path on this host.
+# secrets give it, docs/DEPLOYMENT.md §4) is read through host_secret_path.
 #
 # The URL is a credential (whoever holds it can post to the channel), so it goes
 # to curl or (GNU) wget on stdin and never into argv, where `ps` would show it.
@@ -27,13 +27,29 @@ alert_line() {
   printf '%s' "$line"
 }
 
-# The contents of the file at $1 (blank: nothing), said when unreadable.
+# Where a script on this host reads the file a NAME_FILE path names. A
+# /run/secrets/<name> path exists only inside the containers, so when it is not
+# here it is read from secrets/<name> in the checkout, the file Compose mounts
+# there (docs/DEPLOYMENT.md §4, Secret files). The scripts run from the
+# checkout's root. Any other path is read as it is.
+host_secret_path() {
+  local path="$1"
+  case "$path" in
+    /run/secrets/*) [ -e "$path" ] || path="secrets/${path#/run/secrets/}" ;;
+  esac
+  printf '%s' "$path"
+}
+
+# The contents of the file NAME_FILE value $1 names (blank: nothing), said
+# when unreadable.
 alert_file() {
   [ -n "$1" ] || return 0
-  if [ -r "$1" ]; then
-    tr -d '\r' < "$1"
+  local path
+  path="$(host_secret_path "$1")"
+  if [ -r "$path" ]; then
+    tr -d '\r' < "$path"
   else
-    echo "alert: JUDGE_ALERT_WEBHOOK_FILE names $1, which cannot be read on this host" >&2
+    echo "alert: JUDGE_ALERT_WEBHOOK_FILE names $1, which cannot be read on this host (as $path)" >&2
   fi
 }
 

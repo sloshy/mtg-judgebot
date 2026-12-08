@@ -12,3 +12,6 @@ site
 .env
 .env.*
 !.env.example
+# Secret files for Compose's secrets: (docs/DEPLOYMENT.md §4), with any copies
+# of the env files kept beside them.
+secrets
