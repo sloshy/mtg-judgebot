@@ -15,6 +15,11 @@ updates:
     groups:
       web-dependencies:
         patterns: ["*"]
+    ignore:
+      # Solid 2 needs a migration, not a bump: a new Vite plugin package
+      # (@solidjs/vite-plugin) and API changes (#59). Drop this when it lands.
+      - dependency-name: solid-js
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: npm
     directory: /site
     schedule: { interval: weekly }
