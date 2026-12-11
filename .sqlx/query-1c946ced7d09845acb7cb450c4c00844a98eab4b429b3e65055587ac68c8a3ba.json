@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT count(*) AS \"n!\" FROM calls c\n        WHERE c.id = ANY($2) AND publicly_visible(c.private, coalesce(c.conversation_at, c.created_at), $1)\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "n!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "1c946ced7d09845acb7cb450c4c00844a98eab4b429b3e65055587ac68c8a3ba"
+}

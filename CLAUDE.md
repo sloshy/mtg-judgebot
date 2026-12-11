@@ -70,7 +70,7 @@ short versions of the model, web and API material and links to those pages.
 `npm --prefix site run build` runs the sync first. `publish-docs.yml` deploys `site/dist`
 to GitHub Pages on pushes touching the sources.
 
-`docs/` holds five files: `ARCHITECTURE.md` (what exists), `DECISIONS.md` (why, D1–D47),
+`docs/` holds five files: `ARCHITECTURE.md` (what exists), `DECISIONS.md` (why, D1–D48),
 `PROVIDERS.md` (the model-provider reference), `DEPLOYMENT.md`, `EXPLAINER.md`. Retired
 proposals live in git history only.
 
@@ -182,7 +182,8 @@ REST calls over the workspace's reqwest: interaction routes send no bot token, a
 waited out (`MAX_RETRY_WAIT` 10 s, `patient()` 90 s for the emoji upload) and nothing
 else is retried, errors are `without_url` and redirects are off, and the bot routes
 learn the application id (`ensure_application_id`). `discord::shard::run` is the
-gateway connection: zero intents, `READY` and `INTERACTION_CREATE` only, heartbeat with
+gateway connection: the `Intents` its caller names (none, or `GUILD_MESSAGES` with
+replies on, below), `READY`, `INTERACTION_CREATE` and then `MESSAGE_CREATE` only, heartbeat with
 jitter (a missed ACK closes 4000 and resumes), resume on `resume_gateway_url`, op 9 /
 4007 / 4009 re-identify, 4004 and 4010–4014 fatal, the session-start limit waited out,
 rustls 0.23 with an explicit `aws-lc-rs` provider and webpki roots (two providers are in the
@@ -242,7 +243,8 @@ deletes the caller's ratings with their reasons and feedback-queue items (`feedb
   category in `ids::FormId`. Every initial response goes through `respond` or
   `Reply` (`ack.sent()`).
 - **Interactions over HTTP** (`DISCORD_INTERACTIONS=http`, `discord::Delivery`, D30):
-  no gateway, no lease. `serve` reads the application (`GET /applications/@me`,
+  no gateway for interactions, no lease (with replies on, a message-only connection:
+  Replies, below). `serve` reads the application (`GET /applications/@me`,
   retried) for its id and `verify_key`, registers, starts `symbols::watch` and opens
   `endpoint::Interactions`, served at `endpoint::PATH` by `judge_api::discord` (on the
   network roles' listener, or `Listening::interactions_only` on `API_ADDR` when
@@ -852,6 +854,48 @@ Key cross-file facts that aren't obvious from any one file:
   - It never guesses: ambiguous or reworded rules are left to the retirement pass.
   - The CR loader and the retirement pass take the same advisory lock
     (`CALLS_REWRITE_LOCK`).
+- **Replies** (D48, `judge_core::reply`): a question asked as a reply to a stored call,
+  where `JUDGE_REPLY_DEPTH` (1 = off, the default; at most 10) allows that many calls in
+  one conversation.
+  - `CallStore::chain` reads the conversation a call ends; `ReplyDepth::admit` (through
+    `judge_bot::reply::admit` on every interface) makes the `ReplyTo` that
+    `Preceding::Reply` holds. A private call is replied to only privately in its own
+    thread (`Chain::open_to`), checked again in `run::judge_and_store` and by the INSERT
+    (no depth is read for a row that breaks it, so `calls_reply_depth` fails).
+  - `judge()` takes `&Preceding` (`Thread(history)` | `Reply(to)`). For a reply:
+    `with_chain_cards` (at most `MAX_CHAIN_CARDS`), `continue_chain` (the whole rules the
+    conversation cited lead `ctx.rules`, at most `MAX_CHAIN_RULES`; the conversation's
+    calls leave `ctx.prior`; `ctx.reply` is set, history cleared). The session machine
+    calls the same two.
+  - `Verdict::validate`: a reply cites like any answer. `Context::inherited` (the
+    conversation's citations the material still supports) only covers prose rule
+    numbers and drops a citation that `Citation::restates` one. The verdict is stamped
+    `in_reply_to()` and `rests_on()` (the calls it leaned on, stored as
+    `context_ids.rests_on`; the retirement pass retires a reply with any of them).
+  - The reply rules are user-turn text (`synth::REPLY_RULES`, `render_conversation`,
+    `extract::REPLY_NOTE`): the system prompts and the pinned digest do not change.
+    Conversation questions go through `extract::one_line` and answers through
+    `extract::quoted`, so neither can open a prompt section.
+  - A reply is never rated (`PgCallStore::write` refuses, `feed::rateable` is false),
+    never embedded, never a prior call, left out of `CallStore::history`, and deleted
+    with its parent (FK cascade). `calls.conversation_at` is the first question's
+    time: every public read judges a reply's age by it.
+  - Web: `App::with_replies(depth, shown)` takes the visibility check with the depth
+    (`Rateable::visible`: every call of the conversation is on the public pages).
+  - Discord: `message::hear` reads a `MESSAGE_CREATE` as a reply to the bot's own
+    message (`Data::me`, from `READY`). The call it shows is `discord_messages`
+    (`Data::remember`, written after each public answer is sent) or the message's
+    rating buttons. `reply_claims` makes each reply answered once, which is what lets
+    `http` mode run a message-only gateway connection per process with no lease
+    (`discord::messages`, ready or `MESSAGES_WAIT` before the endpoint opens).
+    `DISCORD_MESSAGE_CONTENT=true` adds the privileged intent only when the
+    application's flags carry it (`gateway_intents`, an ERROR otherwise: an intent
+    Discord has not granted closes the connection for good, 4014). `on_message` checks
+    availability before any table (a closed process leaves the reply to an open one),
+    claims, then triggers typing: a 403 there ends it unrun. The answer is posted with
+    `Rest::create_message` (bot token, channel permissions, enforced nonce; unthreaded
+    when replying is refused), no rating buttons. Notices (`Outgoing::text`) are
+    limited per member (`NOTICE_LIMIT`) and remembered as showing the call replied to.
 - **Agent sessions are the pipeline in pull mode, with the same validation.**
   - `judge_bot::session` (`Session`/`Stage` machine, `Sessions` over `PgSessionStore`,
     table `agent_sessions`) hands an outside agent the extraction prompt, then the
@@ -1078,6 +1122,8 @@ in `env::VARS` as `secret(...)` and in that test's `SECRETS`. The editor's check
   for real.
 - `JUDGE_BUDGET_PERIOD`, `JUDGE_ALERT_WEBHOOK` (D19; the webhook also hears the
   scheduled refresh).
+- `JUDGE_REPLY_DEPTH` (unset/`1` = replies off, `1..=10`, validated at `Config` load;
+  D48) and, read only with it, `DISCORD_MESSAGE_CONTENT` (default false).
 - `JUDGE_FEED` (default on), `JUDGE_FEED_DAYS` (unset/`0` = no window, `1..=3650`),
   validated at `Config` load (D36).
 - `JUDGE_CALL_RETENTION_DAYS` (unset/`0` = keep, `1..=3650`, validated at `Config`

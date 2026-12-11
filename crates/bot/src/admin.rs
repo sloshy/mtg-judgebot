@@ -431,6 +431,8 @@ pub struct CallDetail {
     pub locale: String,
     /// The agent session that stored it, if one did.
     pub session: Option<Uuid>,
+    /// The call it replies to, for a reply (D48).
+    pub reply_to: Option<Uuid>,
     /// The question, verbatim.
     pub question: String,
     /// The answer, verbatim.
@@ -594,7 +596,7 @@ pub async fn call(pool: &PgPool, id: CallId) -> Result<Option<(CallDetail, Names
                c.interface, c.asker_id, c.asker_name, c.private, c.thread_id, c.locale,
                c.session_id, c.question, c.answer, c.confidence, c.source, c.category,
                c.cr_version, c.citations, coalesce(c.context_ids->'cards', '[]') AS "cards!",
-               c.unreleased_cards, c.retired_reason
+               c.unreleased_cards, c.retired_reason, c.reply_to
         FROM calls c WHERE c.id = $1
         "#,
         id.into_inner(),
@@ -705,6 +707,7 @@ pub async fn call(pool: &PgPool, id: CallId) -> Result<Option<(CallDetail, Names
             thread: r.thread_id,
             locale: r.locale,
             session: r.session_id,
+            reply_to: r.reply_to,
             question: r.question,
             answer: r.answer,
             confidence,

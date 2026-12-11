@@ -140,6 +140,44 @@ current rules, rulings, Oracle text or format legality (a new CR release, an err
 banned-list change). It comes back if
 the text is restored.
 
+## Replies
+
+Where the operator has turned replies on (`JUDGE_REPLY_DEPTH`), reply to one of the bot's
+answers the way you reply to any message, and the bot answers the reply under it.
+
+- **Anyone can reply**, to their own question or to someone else's.
+- **Leave the mention on.** Discord shows the bot a reply's text only when the reply
+  mentions it, which it does unless you switch **@ON** off. A reply sent without it gets
+  a note saying so, unless the operator has enabled Message Content. Replying to that
+  note, with the mention on, asks the reply.
+- **Write the reply in words.** An image or a sticker alone has nothing to answer.
+- **The reply is read with its conversation**: the question, the answer and every reply
+  between them, with the rules and card text they cited. Other questions in the channel
+  are not part of it.
+- **The rules decide.** A reply that says the answer is wrong is checked against the
+  rules, not agreed with. If the answer holds, the bot says so and why. If it was wrong,
+  the bot says that, gives the ruling the rules support, and asks you to rate the
+  original answer as incorrect.
+- **Citations are not repeated.** A reply's citations are the ones it adds. What the
+  earlier answers cited is still above it.
+- **No rating buttons.** A reply is not rated. To report a wrong answer, rate the
+  original.
+- **A conversation has a length limit**, set by the operator. Past it the bot says so,
+  and `/judge` starts a new question.
+- **Notes are limited.** The bot's notes about replies it did not answer (no text, too
+  long, the conversation full, busy, your allowance used up) are ordinary messages in the
+  channel. You get three a minute, and nothing past that.
+- **It is stored like a question.** A reply is kept with your username and may be listed
+  on the public feed, like a `/judge` question.
+- **It counts as a question** against your `/judge` allowance, and waits for a free slot
+  like one.
+
+A card name the bot cannot place is listed with its candidates, without buttons: reply
+again with the card written as `[[Full Card Name]]`.
+
+`/judge-private` answers cannot be replied to. Only you see them, and Discord offers no
+reply to such a message.
+
 ## `/help`
 
 Two replies, both ephemeral, so only you see them:

@@ -116,7 +116,11 @@ Operators should know these properties. The reasoning behind each is in
   and failed calls. A private call loses its question, answer, citations and card ids too,
   and a failed one its text. A public call keeps its text, which the channel saw.
 
-  The bot requests no gateway intents, so it never receives message content beyond the
-  slash-command input. Process logs at `info` record each rating with the user id and its
+  By default the bot requests no gateway intents, so it never receives message content
+  beyond the slash-command input. With replies on (`JUDGE_REPLY_DEPTH` above 1) it asks
+  for the server's messages: Discord then sends it every message of the channels it can
+  see, with the text of those that mention it (of all of them with
+  `DISCORD_MESSAGE_CONTENT=true`). It reads a message only when it is a reply to one of
+  its own answers, and stores that reply as a question. Process logs at `info` record each rating with the user id and its
   reason's category (never the reason's text). The compose file rotates them at 30 MB per
   container. Shipping or dropping them is up to the operator.

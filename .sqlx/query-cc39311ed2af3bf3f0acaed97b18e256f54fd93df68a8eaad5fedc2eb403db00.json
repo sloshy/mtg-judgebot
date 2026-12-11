@@ -1,0 +1,73 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            WITH RECURSIVE up AS (\n                SELECT c.id, c.reply_to, c.depth, c.question, c.answer, c.citations,\n                       c.private, c.thread_id,\n                       coalesce(c.context_ids -> 'cards', '[]'::jsonb) AS cards, 1 AS hops\n                FROM calls c WHERE c.id = $1\n                UNION ALL\n                SELECT c.id, c.reply_to, c.depth, c.question, c.answer, c.citations,\n                       c.private, c.thread_id,\n                       coalesce(c.context_ids -> 'cards', '[]'::jsonb), up.hops + 1\n                FROM calls c JOIN up ON c.id = up.reply_to\n                WHERE up.hops < $2\n            )\n            SELECT id AS \"id!\", depth AS \"depth!\", question AS \"question!\", answer AS \"answer!\",\n                   citations AS \"citations!\", private AS \"private!\", thread_id AS \"thread_id!\",\n                   cards AS \"cards!\"\n            FROM up\n            ORDER BY hops DESC\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "depth!",
+        "type_info": "Int2",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "question!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "answer!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "citations!",
+        "type_info": "Jsonb",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "private!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "thread_id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "cards!",
+        "type_info": "Jsonb",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "cc39311ed2af3bf3f0acaed97b18e256f54fd93df68a8eaad5fedc2eb403db00"
+}

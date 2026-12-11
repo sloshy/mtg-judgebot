@@ -11,7 +11,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use async_trait::async_trait;
 use judge_bot::{DepsConfig, Models, db::Vectors};
-use judge_core::{Deps, Extraction, Extractor, JudgeError, Qa, Question};
+use judge_core::{Deps, Extraction, Extractor, JudgeError, Question};
 use sqlx::PgPool;
 
 use crate::{fixtures::Fixtures, gold::Gold};
@@ -58,7 +58,7 @@ impl Extractor for GoldExtractor {
     async fn extract(
         &self,
         q: &Question,
-        _history: &[Qa],
+        _preceding: &judge_core::Preceding,
         _tally: &judge_core::Tally,
     ) -> Result<Extraction, JudgeError> {
         self.by_id

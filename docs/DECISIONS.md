@@ -2367,3 +2367,122 @@ Rejected:
 
 What it does not change: the files are as readable on the host as the dotenv files were,
 and a process inside a container can still read `/run/secrets/`.
+
+## D48. Replies
+
+*Decided 2026-12-11.*
+
+A follow-up question was only ever read against its thread's last few calls, whoever asked
+them. On Discord a thread is a channel, so "are you sure?" was read against whatever five
+questions came before it, and an answer could be disputed only by asking again from
+nothing. A question can now be asked as a reply to a stored call. It is judged from the
+conversation that call ends, on every interface, where the operator allows it.
+
+- **`JUDGE_REPLY_DEPTH` is how many calls a conversation may hold**, the first question
+  counted. The default, 1, is a question alone, so replies are off. With 3, a question can
+  be replied to, and that reply can be replied to. The bound is on length, not on how many
+  replies one call gets. Each call stores what it was (`calls.depth`), so lowering the
+  setting changes nothing stored.
+- **A reply is a call.** It has `reply_to`, runs the same pipeline and is billed, rate
+  limited and stored like a question. Its conversation (`judge_core::Chain`, read by
+  `CallStore::chain`) is its context in place of the thread's history, with the cards the
+  call replied to was answered from. Replies are left out of a thread's history: without
+  the conversation, "are you sure?" says nothing to the next question.
+- **Only an admitted conversation reaches the pipeline.** `Preceding::Reply` holds a
+  `ReplyTo`, and `ReplyDepth::admit` is the one way to make it. A public call can be
+  replied to from any interface. A private one only by a private question in its own
+  thread, on an interface whose threads belong to one caller, since a reply restates what
+  it replies to. `run::run` asks the same rule of the origin it runs under, and the
+  INSERT refuses a row that breaks it, so an interface that admits for one asker and runs
+  for another is refused twice.
+- **A reply cites, like any answer.** Each citation it makes is validated as before. The
+  citations its conversation was admitted with, where today's material still supports
+  them, are *inherited*, which does two things: one covers a rule number the reply's prose
+  names, and a citation of the reply's that restates one is not stored or shown a second
+  time. So a reply that rests on what was already cited cites it again and ends up holding
+  no citation of its own. A reply that adds a rule holds that rule.
+- **Inheriting is decided from today's material.** The conversation's cited rules are
+  loaded into the reply's material first (at most `MAX_CHAIN_RULES`, the nearest calls'
+  first), and a citation whose rule was reworded since is neither listed to the model nor
+  inherited.
+- **The reply rules are in the user turn.** The synthesis system prompt and its pinned
+  digest are unchanged, so every other question's request is what it was. A reply's
+  material shows the conversation with an "Already cited" list under each answer, and a
+  "Replying" section sits above the question (`synth::REPLY_RULES`). It says three things:
+  what the reply claims is checked against the material and contradicted plainly when the
+  material says otherwise, whoever insists; an earlier answer is checked the same way and
+  corrected when it was wrong; and when the first answer was the wrong one, the reply asks
+  the reader to rate that answer as incorrect.
+- **A reply is not rated.** A rating says whether an answer to a question was right, and
+  ratings choose the examples later answers see. No interface offers to rate a reply, the
+  store refuses one, and a reply is never a prior-call example or embedded. Every
+  interface says so under a reply and points at the original answer.
+- **Retirement follows what a reply rests on.** A reply's verdict records the calls whose
+  citations it restated or whose rule its prose names (`Verdict::rests_on`,
+  `context_ids.rests_on`). It is retired when one of those calls is. A reply that rests on
+  none is judged on its own citations, so the correction of a retired answer stays live.
+- **A reply is as old as its conversation.** `calls.conversation_at` is when the first
+  question was asked. The public pages show a call by its age (`JUDGE_FEED_DAYS`), and a
+  reply leaves them with the question it hangs under. A reply is deleted with the call it
+  replies to, the retention's prune included.
+- **On Discord a reply is a reply.** Replying to one of the bot's answers asks the
+  question, and the answer is posted in reply to that message. Discord delivers a message
+  only over the gateway, so with replies on the connection identifies with
+  `GUILD_MESSAGES`, and with `DISCORD_INTERACTIONS=http` each process opens a gateway
+  connection for message events alone. That connection takes no lease: during a deploy the
+  old and the new process both receive each message, and the first to insert its row in
+  `reply_claims` answers. Commands, buttons and forms stay on the endpoint.
+- **Which call a message shows is recorded** (`discord_messages`) when the bot posts an
+  answer. An answer posted before the table existed is found by its rating buttons, which
+  name its call and arrive with the message replied to.
+- **Message text needs a mention or the privileged intent.** Without Message Content,
+  Discord sends a message's text only when it mentions the bot, which a reply does unless
+  the replier switches the mention off. A reply that arrives empty is told to leave the
+  mention on. `DISCORD_MESSAGE_CONTENT=true` asks for the intent, for an operator who has
+  enabled it in the Developer Portal. The bot reads the application's flags before it
+  identifies and leaves the intent out, with an ERROR, when they do not carry it: Discord
+  closes a connection that asks for an intent it has not granted, for good, and in
+  `gateway` mode that would end the role after its deploy had passed.
+- **Nothing is run that cannot be posted.** The answer is a channel message, which needs
+  permissions an interaction's response does not. Before the run the bot shows its typing
+  indicator, which needs the same permission as sending, and a refusal ends there with a
+  WARN. An answer refused as a reply (no Read Message History) is posted on its own. The
+  message carries a nonce Discord enforces, so a send that got no answer is sent again
+  without making a second message.
+- **Notices are limited, and can be replied to.** A reply that is not answered (no text,
+  too long, the conversation full, busy, the allowance used up) gets a note, which on a
+  message can only be public. A member is sent three a minute and none past that. The
+  note is recorded as showing the call the refused reply aimed at, so replying to it asks
+  the reply.
+- **A process closed for an upgrade leaves replies alone.** It reads and claims nothing,
+  so a process of the older release that is still open answers them.
+- **A reply an agent session stored is not listed under the call it replies to.** Its
+  answer is an outside agent's text, admitted on its citations. It has its own feed
+  entry and page, and names what it replies to.
+
+What it does not do: an ambiguous card in a Discord reply is listed without buttons (a
+pick is an interaction on the bot's message, and would ask the question again as a
+question); a reply to a `/judge-private` answer is not possible, since Discord offers no
+reply to a message only its asker sees; and the web shows no conversation that a call's
+page cannot (a call older than the feed's window cannot be replied to there).
+
+**Rejected:**
+
+- *Letting a reply cite nothing when its conversation cites something.* Validation would
+  accept any text under a conversation with one live citation. Citing an already-shown
+  line again costs the model one entry and keeps the check that the answer quotes a
+  source.
+- *Showing every citation on every reply.* The reader has the earlier answers' citations
+  above the reply, on each interface.
+- *Rating replies.* A reply's question is a remark about an answer, and its rating would
+  feed the examples as if it were an answer to a rules question.
+- *A message context-menu command for Discord in `http` mode.* It needs no gateway, but
+  it is not replying. The connection for messages costs one more socket per process and
+  no change to how interactions are delivered.
+- *The gateway lease for the message connection.* One holder at a time leaves a gap of
+  seconds at each deploy in which a reply is dropped with no error. Two receivers and a
+  claim per message have no gap.
+- *Requiring the Message Content intent.* It is privileged, and a portal that has not
+  enabled it makes Discord refuse the connection.
+- *Storing the citations a reply inherited.* They would be shown twice, and the copy
+  would have to be kept in step with a retirement of the call that made them.

@@ -22,6 +22,38 @@ instead.
 
 ### Added
 
+- **Replies.** With `JUDGE_REPLY_DEPTH` above 1, anyone can reply to an answer, their own
+  question's or someone else's, and the reply is judged with the conversation it
+  continues. The setting is how many questions and answers one conversation may hold, the
+  first question counted (1 to 10). The default, 1, leaves replies off, and an instance
+  that does not set it behaves as before.
+  - *Discord*: reply to one of the bot's answers as to any message. The answer is posted
+    under the reply. The bot then needs View Channels, Send Messages, Send Messages in
+    Threads, Embed Links and Read Message History in the channel, which it did not
+    before. A reply's text reaches the bot only when the reply mentions it (the default
+    for a reply), unless `DISCORD_MESSAGE_CONTENT=true` and the application's Message
+    Content Intent are both on. With `DISCORD_INTERACTIONS=http` each process also holds a
+    gateway connection for messages; commands and buttons stay on the endpoint, and a
+    deploy drops no reply.
+  - *Web*: a **Reply** button under each answer, in the chat, the feed and a call's page.
+    A call's page shows its whole conversation.
+  - *HTTP API*: `POST /api/judge` takes `reply_to`. `/api/about` has `reply_depth`, an
+    answer `depth` and `reply_to`, a feed entry `depth`, `reply_to` and `replies`, and
+    `GET /api/calls/{id}` also returns `earlier` and `later`.
+  - *Agent tools*: `judge` and `begin_session` take `reply_to` (`judge-cli --reply-to`).
+  - A reply is checked against the rules, not agreed with: the answer says plainly when
+    the reply, or an earlier answer, is wrong. When the first answer was the wrong one it
+    asks for that answer to be rated incorrect.
+  - A reply's citations are the ones it adds. What the earlier answers cited is not
+    repeated.
+  - A reply is not rated, is never an example for later answers, and counts against the
+    rate limits and the spend cap like a question. It is deleted with the call it replies
+    to, and leaves the public pages with it.
+  - Two migrations: three columns on `calls`, and the tables `discord_messages` and
+    `reply_claims`. A 2.0 build started afterwards stores no replies, shows a stored
+    reply as a question of its own with rating buttons, and its refresh retires a reply
+    that holds no citation of its own, which 2.1 restores at its next refresh.
+
 - **Secrets from files.** Every credential can be given as `NAME_FILE`, a path whose
   contents are the value, as Compose's `secrets:` mounts it at `/run/secrets/<name>`:
   `DATABASE_URL`, the model keys and every `api_key_env`, `DISCORD_TOKEN`,

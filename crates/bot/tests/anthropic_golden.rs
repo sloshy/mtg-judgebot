@@ -155,8 +155,12 @@ async fn extraction_request_is_byte_identical() -> R {
         .mount(&server)
         .await;
     let x = LlmExtractor::new(model(&server)?, ExtractConfig::default());
-    x.extract(&asked.question, &asked.history, &judge_core::Tally::new())
-        .await?;
+    x.extract(
+        &asked.question,
+        &judge_core::Preceding::Thread(asked.history.clone()),
+        &judge_core::Tally::new(),
+    )
+    .await?;
     let reqs = server.received_requests().await.unwrap_or_default();
     assert_eq!(reqs.len(), 1);
     assert_golden("extraction", reqs.first().ok_or("no extraction request")?)

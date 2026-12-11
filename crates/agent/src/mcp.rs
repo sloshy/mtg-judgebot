@@ -68,6 +68,8 @@ under `retry` with the reason, once; `accepted` is the answer, closing the sessi
 to store it as history for follow-ups in the same `thread` (it is never shown to other askers). \
 `session_status` says where a session is; sessions expire after an hour idle.
 
+Replying: `judge` and `begin_session` take `reply_to`, the id of a stored call (an answer's `call`, or the call a session persisted). The question is then a reply to that call. The conversation it ends is its context in place of the thread's history, both prompts carry that conversation with what it already cited, and the answer's `citations` are only what the reply adds. It works where the operator has set JUDGE_REPLY_DEPTH above 1, up to that many calls in one conversation. A reply to a private call needs `private` and that call's `thread`.
+
 Lookups that need no session: `resolve_card` (name → card, or candidates), `card_info` (Oracle text, \
 rulings, notes by oracle id), `get_rules` (by id, at most 10), `search_rules` (free text), `glossary`. \
 `about` returns the notice below as data, with the Comprehensive Rules version loaded and when the data \
@@ -205,7 +207,7 @@ impl<A: Access> JudgeMcp<A> {
 
     #[tool(
         name = "judge",
-        description = "Answer a Magic rules question with the built-in pipeline (the server's own model calls; costs the operator API budget). Returns a validated, cited answer, or `ambiguous` (re-ask with `pins`), `not_found`, `out_of_scope`, `busy`, `rate_limited` (this client's quota for the window), `unavailable` (no API key on the server: use begin_session instead) or `error`. Pass `thread` back for follow-up questions. Set `private` to keep the call off everything public: only the operator sees it."
+        description = "Answer a Magic rules question with the built-in pipeline (the server's own model calls; costs the operator API budget). Returns a validated, cited answer, or `ambiguous` (re-ask with `pins`), `not_found`, `out_of_scope`, `busy`, `rate_limited` (this client's quota for the window), `unavailable` (no API key on the server: use begin_session instead) or `error`. Pass `thread` back for follow-up questions. Set `reply_to` to a stored call's id to ask the question as a reply to that call (where the operator allows replies): its conversation is the context, and the answer's citations are only what it adds. Set `private` to keep the call off everything public: only the operator sees it."
     )]
     async fn judge(
         &self,
@@ -224,7 +226,7 @@ impl<A: Access> JudgeMcp<A> {
 
     #[tool(
         name = "begin_session",
-        description = "Start answering a rules question yourself, without any server-side model call. Returns the session id and the extraction prompt: produce JSON matching its schema and pass it to submit_extraction. Use `thread` to give a follow-up question the history of earlier ones. Set `private` to store the session's call private."
+        description = "Start answering a rules question yourself, without any server-side model call. Returns the session id and the extraction prompt: produce JSON matching its schema and pass it to submit_extraction. Use `thread` to give a follow-up question the history of earlier ones. Set `reply_to` to a stored call's id to make the question a reply to that call: both prompts then carry its conversation. Set `private` to store the session's call private."
     )]
     async fn begin_session(
         &self,

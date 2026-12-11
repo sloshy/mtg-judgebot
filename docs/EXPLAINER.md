@@ -151,7 +151,8 @@ seven queries concurrently and unions the results into a `Context`:
   the same cards (any card, if none resolved).
 
 The thread history is added to the context as well, so "what if it also had flying?" makes
-sense.
+sense. A reply to an answer (where the operator has turned replies on) gets the
+conversation it continues instead: the question, the answers and what they cited.
 
 ### Step 4: Synthesis
 

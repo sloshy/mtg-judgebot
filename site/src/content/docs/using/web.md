@@ -37,6 +37,22 @@ one browser session share history, so a follow-up works. Before the first questi
 page offers four examples. Choosing one fills the box but does not send it, because an
 answer spends the operator's money and one of the visitor's rate-limited questions.
 
+Where the operator has turned replies on (`JUDGE_REPLY_DEPTH`), each answer has a
+**Reply** button, in the chat, on the feed and on a call's page.
+
+- Pressing it hands the question box to the reply: a line above the box names the
+  question being replied to, with **Cancel reply** beside it, and the send button reads
+  *Send reply*.
+- Anyone can reply to any answer the feed shows, their own or someone else's.
+- The reply is read with its conversation, not with the rest of the session.
+- The answer checks what the reply claims against the rules. It says plainly when the
+  reply is wrong, and when an earlier answer was.
+- A reply's citations are the ones it adds, under *new citations*. The earlier answers'
+  are above it.
+- A reply has no rating buttons. The line in their place says to rate the original
+  answer if it was wrong.
+- The button is missing once a conversation is as long as the operator allows.
+
 Nobody is logged in there. Nothing about the visitor is stored beyond a random session
 id, one per browser tab, that groups their questions and their ratings. Their questions
 are listed on the [feed](#the-feed) without a name. The browser itself remembers the
@@ -88,9 +104,13 @@ citations and cards, how it was rated, and a note when its citations no longer h
   you type (`/feed?q=…`); `@name` lists one Discord user's (`/feed?user=name`).
 - **Compact** (the default) shows one line per question, which opens in place to the
   whole exchange; **Expanded** shows every exchange in full.
-- `/calls/<id>` is one answer's own page, and `/users/<name>` one Discord user's public
-  questions. A username someone gave up and another took lists only the newer holder's
+- `/calls/<id>` is one answer's own page, with its conversation: the question and replies
+  it follows above it, and the replies made to it below (a reply stored by an agent
+  session is listed in the feed, not there). `/users/<name>` is one Discord
+  user's public questions. A username someone gave up and another took lists only the newer holder's
   questions once they ask one publicly; the earlier holder's stay in the feed.
+- A reply is listed like a question, under a line naming what it replies to, and leaves
+  the feed with the question it hangs under.
 - `JUDGE_FEED=false` removes the pages and their endpoints. `JUDGE_FEED_DAYS` hides calls
   older than that many days from all of them, without deleting anything
   (`JUDGE_CALL_RETENTION_DAYS` deletes).

@@ -3,7 +3,7 @@
 
 use super::{
     rest::{Rest, RestError},
-    wire::{AllowedMentions, Body, CommandInteraction, Embed, Response, Row},
+    wire::{AllowedMentions, Body, CommandInteraction, Embed, MessageId, Response, Row},
 };
 
 /// A message for a command's reply. A follow-up after a deferred response
@@ -209,14 +209,25 @@ impl<'a> Reply<'a> {
     /// # Errors
     /// Discord refused the message or could not be reached.
     pub async fn send(&mut self, message: Message) -> Result<(), RestError> {
+        self.send_created(message).await.map(drop)
+    }
+
+    /// [`Self::send`], returning the id of the message when it was sent as
+    /// a follow-up (so after a deferral) and Discord's reply named it: what
+    /// a later reply to that message is matched by. An initial response has
+    /// no id to return.
+    ///
+    /// # Errors
+    /// Discord refused the message or could not be reached.
+    pub async fn send_created(&mut self, message: Message) -> Result<Option<MessageId>, RestError> {
         let body = message.defaults(self.ephemeral).body();
         if self.responded {
             let base = &self.interaction.base;
             self.rest
-                .followup(base.application_id, &base.token, &body)
+                .followup_created(base.application_id, &base.token, &body)
                 .await
         } else {
-            self.initial(&Response::Message(body)).await
+            self.initial(&Response::Message(body)).await.map(|()| None)
         }
     }
 }

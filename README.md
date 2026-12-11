@@ -46,6 +46,11 @@ More answers, copied verbatim from a published evaluation run, are on the
    answers. *Partially correct* and *Incorrect* come with a reason, which the operator
    works through in a feedback queue.
 
+An operator can also turn on **replies** (`JUDGE_REPLY_DEPTH`): anyone can reply to an
+answer, on Discord by replying to the bot's message and on the web with a Reply button.
+The reply is judged with the conversation it continues and against the same rules, so an
+answer is not changed because someone insists, and a wrong one is corrected.
+
 ## What it takes
 
 Each community runs its own judgebot: one compose file, a model API key, and a Discord

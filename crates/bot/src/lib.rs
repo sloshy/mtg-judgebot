@@ -24,6 +24,7 @@ pub mod ingest;
 pub mod jobs;
 pub mod lease;
 pub mod maintenance;
+pub mod reply;
 pub mod run;
 pub mod serving;
 pub mod session;

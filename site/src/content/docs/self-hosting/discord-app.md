@@ -12,9 +12,11 @@ walkthrough,
 covers the same portal screens in general terms. The steps below say what to choose for
 this bot.
 
-The bot uses slash commands only. It needs no privileged gateway intents and no channel
+By default the bot uses slash commands only. It needs no gateway intents and no channel
 permissions. It receives only its own commands and button presses, and replies through
-the interaction, so it is never granted the ability to read messages.
+the interaction, so it is never granted the ability to read messages. Turning
+[replies](#8-replies) on changes that: Discord then sends it the messages of the channels
+it can see, and it needs permission to post in them.
 
 ## Before you start
 
@@ -53,7 +55,8 @@ Under **Bot**:
    Content*) **off**. The bot connects with no intents
    ([Gateway Intents](https://docs.discord.com/developers/events/gateway#privileged-intents)
    explains what they are). Turning one on changes nothing in the bot. Past 100 servers it
-   would trigger Discord's verification process for nothing.
+   would trigger Discord's verification process for nothing. The one exception is
+   *Message Content*, and only if you turn [replies](#8-replies) on and want it.
 3. **Public Bot** can be off. It controls whether other people can use your install link,
    which a bot for your own servers does not need.
 
@@ -64,9 +67,9 @@ Under **OAuth2 → URL Generator**:
 1. Tick the scopes **`bot`** and **`applications.commands`**. `bot` puts a bot user in the
    server. `applications.commands` lets it register slash commands there
    ([OAuth2 scopes](https://docs.discord.com/developers/topics/oauth2#shared-resources-oauth2-scopes)).
-2. Under *Bot Permissions*, tick **nothing**. Replies, buttons and the "did you mean?" row
+2. Under *Bot Permissions*, tick **nothing**. Answers, buttons and the "did you mean?" row
    all go through the interaction, which needs no channel permission. The URL ends in
-   `permissions=0`.
+   `permissions=0`. [Replies](#8-replies) are the exception: they need five permissions.
 3. Open the generated URL in your browser, pick the server, and **Authorize**. This is
    Discord's [bot authorization flow](https://docs.discord.com/developers/topics/oauth2#bot-authorization-flow).
    The URL has the shape
@@ -181,12 +184,52 @@ has the steps).
    it saves it.
 
 The bot then opens no gateway connection, and shows in the member list without a
-status dot.
+status dot. With [replies](#8-replies) on it opens one for messages alone, and shows as
+online.
 
 Discord's requests come from its servers, not a browser, so they cannot pass a
 challenge. Behind Cloudflare, keep `/discord/interactions` out of any Managed Challenge
 rule or Access policy, and turn Bot Fight Mode off (it covers the whole zone and cannot
 skip a path), or the test and every interaction fail.
+
+## 8. Replies
+
+This step is optional. With `JUDGE_REPLY_DEPTH` above 1 in `.env`, a member can reply to
+one of the bot's answers and get an answer to the reply
+([Replies](../../using/discord/#replies)). A reply is an ordinary Discord message, not an
+interaction, so the bot needs two things it otherwise does not.
+
+1. **Permissions.** The bot posts its answer as a message in the channel. Give its role
+   these, in the channels it should answer replies in:
+   - *View Channels*
+   - *Send Messages*
+   - *Send Messages in Threads*
+   - *Embed Links* (the citations are an embed)
+   - *Read Message History* (Discord requires it to post a reply)
+
+   The install link's *Bot Permissions* can carry them (`permissions=274877991936`), or
+   set them on the bot's role afterwards. Where the bot cannot send at all, a reply is
+   not judged and the log says so. Where it can send but not reply (no *Read Message
+   History*), the answer is posted on its own, not under the reply.
+2. **Messages.** The bot asks Discord for the server's messages (the *Server Messages*
+   intent, which needs no switch in the portal). It reads a message only when it is a
+   reply to one of its own answers.
+
+Discord sends the bot a message's text only when the message mentions it. A reply
+mentions the author it replies to unless the member switches that off (the **@ON** toggle
+beside the reply box). A reply sent with the mention off arrives without its text, and the
+bot answers it with a note to leave the mention on. To have those read too:
+
+1. In the Developer Portal, under **Bot**, turn **Message Content Intent** on.
+2. Set `DISCORD_MESSAGE_CONTENT=true` in `.env` and deploy.
+
+The bot checks the application before it connects. With the variable set and the intent
+off, it logs an ERROR and connects without it, so replies work as they do without the
+variable. Past 100 servers the intent needs Discord's approval.
+
+With `DISCORD_INTERACTIONS=http`, commands and buttons keep arriving at the endpoint.
+Each `judgebot` process also holds a gateway connection for messages. During a deploy the
+old and the new container both receive a reply, and one of them answers it.
 
 ## One channel
 

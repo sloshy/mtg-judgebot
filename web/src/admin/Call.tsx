@@ -113,6 +113,18 @@ export function CallDetailView(props: { ctx: AdminContext; call: CallDetail }) {
               </>
             )}
           </Show>
+          <Show when={c().reply_to}>
+            {(parent) => (
+              <>
+                <dt>{m().factReplyTo}</dt>
+                <dd>
+                  <a href={href({ page: "admin", view: { view: "call", id: parent() } })}>
+                    {m().openParent}
+                  </a>
+                </dd>
+              </>
+            )}
+          </Show>
           <dt>{m().factCategory}</dt>
           <dd>{c().category}</dd>
           <dt>{m().factRules}</dt>

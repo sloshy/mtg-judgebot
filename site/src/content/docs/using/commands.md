@@ -116,8 +116,8 @@ JSON goes to stdout and logs to stderr. The admin reads (`stats`, `failures`, `c
 
 | Command | What it does |
 | --- | --- |
-| `judge <question> [--thread T] [--pin span=Name]... [--private]` | The built-in pipeline. Spends model budget. `--private` stores the call private. |
-| `begin <question> [--thread T] [--private]` | Open a session. Returns the extraction prompt. `--private` stores its call private. |
+| `judge <question> [--thread T] [--pin span=Name]... [--reply-to CALL] [--private]` | The built-in pipeline. Spends model budget. `--reply-to` asks the question as a [reply](../agents/#replies) to a stored call. `--private` stores the call private. |
+| `begin <question> [--thread T] [--reply-to CALL] [--private]` | Open a session. Returns the extraction prompt. `--reply-to` makes it a reply to a stored call. `--private` stores its call private. |
 | `prompt <session>` / `status <session>` | The current prompt / the session's stage. |
 | `extract <session> <file\|->` | Submit the extraction. Returns the synthesis prompt. |
 | `rules <session> <id>...` | The one `lookup_rules` round. |

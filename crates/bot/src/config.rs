@@ -54,7 +54,7 @@ use std::{
 use judge_anthropic::{Anthropic, Endpoint, ProxyAuth};
 use judge_core::{
     Commit, CommitHash, DiscordOperator, DiscordUsername, JudgeError, MissingContact,
-    NetworkOperator, Operator, RepositoryUrl, SourceOffer, SupportEmail,
+    NetworkOperator, Operator, ReplyDepth, RepositoryUrl, SourceOffer, SupportEmail,
     operator::{OPERATOR_DISCORD_ENV, OPERATOR_EMAIL_ENV},
     source::SOURCE_URL_ENV,
 };
@@ -1113,6 +1113,16 @@ pub enum ConfigError {
         /// The value as set.
         value: String,
     },
+    /// `JUDGE_REPLY_DEPTH` is not a whole number in range.
+    #[error(
+        "{}={value:?}: not a whole number from 1 to {} (1 or unset turns replies off)",
+        judge_core::REPLY_DEPTH_ENV,
+        ReplyDepth::MAX
+    )]
+    BadReplyDepth {
+        /// The value as set.
+        value: String,
+    },
     /// A key that does not apply to the provider as configured.
     #[error("providers.{provider}: {key} {reason}")]
     Misplaced {
@@ -1256,6 +1266,7 @@ impl ConfigError {
             Self::BadLocale { .. } => env(LOCALE_ENV),
             Self::BadFeed { .. } => env(feed::FEED_ENV),
             Self::BadFeedDays { .. } => env(feed::FEED_DAYS_ENV),
+            Self::BadReplyDepth { .. } => env(judge_core::REPLY_DEPTH_ENV),
             Self::MissingContact(MissingContact::Discord) => env(OPERATOR_DISCORD_ENV),
             Self::MissingContact(MissingContact::Email) => env(OPERATOR_EMAIL_ENV),
             Self::EmbedDimensions { .. } => toml("models.embed.dimensions".to_owned()),
@@ -1663,6 +1674,8 @@ pub struct Config {
     /// What the public dashboard shows beyond the counts
     /// (`JUDGE_PUBLIC_COST`, `JUDGE_PUBLIC_MODELS`).
     public_stats: crate::db::stats::Disclosure,
+    /// How long a chain of replies may be (`JUDGE_REPLY_DEPTH`); 1 is off.
+    reply_depth: ReplyDepth,
 }
 
 /// The secret `var` from `env`, trimmed: the variable, or the file its
@@ -1806,6 +1819,15 @@ pub fn feed_settings(env: impl Fn(&str) -> Option<String>) -> Result<Feed, Confi
         BadFeed::Flag(value) => ConfigError::BadFeed { value },
         BadFeed::Days(value) => ConfigError::BadFeedDays { value },
     })
+}
+
+/// How long a chain of replies may be, from `env` (`JUDGE_REPLY_DEPTH`).
+///
+/// # Errors
+/// [`ConfigError::BadReplyDepth`].
+pub fn reply_depth(env: impl Fn(&str) -> Option<String>) -> Result<ReplyDepth, ConfigError> {
+    ReplyDepth::parse(env(judge_core::REPLY_DEPTH_ENV).as_deref())
+        .map_err(|e| ConfigError::BadReplyDepth { value: e.0 })
 }
 
 /// The commit stamped into this binary by `build.rs`.
@@ -1957,6 +1979,7 @@ impl Config {
             feed: feed_settings(&env)?,
             public_feedback: public_feedback(&env)?,
             public_stats: public_stats(&env)?,
+            reply_depth: reply_depth(&env)?,
         })
     }
 
@@ -2070,6 +2093,7 @@ impl Config {
             feed: feed_settings(&env)?,
             public_feedback: public_feedback(&env)?,
             public_stats: public_stats(&env)?,
+            reply_depth: reply_depth(&env)?,
         })
     }
 
@@ -2116,6 +2140,13 @@ impl Config {
     #[must_use]
     pub const fn public_stats(&self) -> crate::db::stats::Disclosure {
         self.public_stats
+    }
+
+    /// How long a chain of replies may be (`JUDGE_REPLY_DEPTH`): 1, the
+    /// default, means no call can be replied to.
+    #[must_use]
+    pub const fn reply_depth(&self) -> ReplyDepth {
+        self.reply_depth
     }
 
     /// What the long-running processes run beside their requests, and where
@@ -3371,6 +3402,27 @@ model = "qwen3:8b"
             let m = e.to_string();
             m.contains("JUDGE_ALERT_WEBHOOK") && !m.contains("secret-token")
         }));
+        Ok(())
+    }
+
+    #[test]
+    fn replies_are_off_unless_a_depth_above_one_is_set() -> R {
+        let with = |v: &'static str| {
+            Config::from_vars(move |k: &str| {
+                (k == judge_core::REPLY_DEPTH_ENV).then(|| v.to_owned())
+            })
+        };
+        assert!(!Config::from_vars(|_| None)?.reply_depth().enabled());
+        assert!(!with("1")?.reply_depth().enabled());
+        assert!(!with(" ")?.reply_depth().enabled());
+        assert_eq!(with("3")?.reply_depth().get(), 3);
+        for bad in ["0", "11", "deep"] {
+            let e = with(bad).err().map_or_default(|e| e.to_string());
+            assert!(
+                e.contains(&format!("JUDGE_REPLY_DEPTH={bad:?}")) && e.contains("from 1 to 10"),
+                "{bad}: {e}"
+            );
+        }
         Ok(())
     }
 

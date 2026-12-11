@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH pruned AS (\n            DELETE FROM reply_claims WHERE claimed_at < now() - interval '1 day'\n        )\n        INSERT INTO reply_claims (message_id) VALUES ($1)\n        ON CONFLICT DO NOTHING\n        RETURNING message_id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "message_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "reply_claims",
+            "name": "message_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "6dbc2da7830643b6f5b82f2fd8013e55417f7d7fcba6ee20d3e77b3a07f57094"
+}

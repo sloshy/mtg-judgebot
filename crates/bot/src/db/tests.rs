@@ -1266,6 +1266,291 @@ async fn retirement_follows_citation_validity_both_ways(pool: PgPool) -> anyhow:
 /// The two cases the citation check alone would miss or mishandle: a ruling
 /// that disappears and comes back keeps its identity (content key), and a
 /// card whose Oracle text changes retires a call that only cited the CR.
+/// A reply is stored under the call it replies to, one deeper; its chain is
+/// read back oldest first; it is never rated or embedded; it is live only
+/// while the call it replies to is; and it goes when that call does.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_reply_is_stored_under_its_call_and_lives_and_dies_with_it(
+    pool: PgPool,
+) -> anyhow::Result<()> {
+    use judge_core::{Preceding, Rated, RatedNew, ReplyDepth, ReplyRefused};
+    seed(&pool).await?;
+    let retriever = PgRetriever::new(pool.clone());
+    let store = PgCallStore::new(pool.clone());
+    let layers = || extraction(&[Category::Layers], &[]);
+    let tally = judge_core::Tally::new;
+    let q = question("how do layers work?");
+    let ctx = retriever.retrieve(&q, &[], &layers(), &tally()).await?;
+    let cites = cite_first_rule(&ctx)?;
+    let rule_id = match cites.first() {
+        Some(judge_core::Citation::Rule { id, .. }) => id.as_ref().to_owned(),
+        other => anyhow::bail!("expected a rule citation, got {other:?}"),
+    };
+    let answer = "Layer 4 is where type-changing effects apply, before colour and abilities.";
+    let root = Verdict::new(
+        answer.into(),
+        Confidence::High,
+        cites.clone(),
+        Category::Layers,
+    )
+    .validate(&ctx, AnswerableSource::Cr)?;
+    assert_eq!(root.in_reply_to(), None);
+    let root_id = store
+        .persist(&q, &Origin::Web, &root, &ctx, &tally())
+        .await?;
+
+    // Nothing to reply to, and nothing for an instance that has replies off.
+    assert!(
+        store
+            .chain(judge_core::CallId::new(Uuid::from_u128(77)))
+            .await?
+            .is_none()
+    );
+    let off = crate::reply::admit(&store, ReplyDepth::OFF, root_id, &Origin::Web, "t1").await;
+    assert!(
+        matches!(
+            off,
+            Err(crate::reply::NotAdmitted::Refused(ReplyRefused::Off))
+        ),
+        "{off:?}"
+    );
+    let three = ReplyDepth::parse(Some("3")).map_err(|e| anyhow::anyhow!(e.0))?;
+
+    // One reply, judged from the chain: it cites what the chain already
+    // shows, keeps none of it, and is stored at depth 2.
+    let reply_to = |call| crate::reply::admit(&store, three, call, &Origin::Web, "elsewhere");
+    let reply = |text: &'static str, to: judge_core::ReplyTo| {
+        let (retriever, store, cites) = (&retriever, &store, cites.clone());
+        async move {
+            let rq = Question {
+                thread_id: "elsewhere".into(),
+                text: text.into(),
+            };
+            let mut rctx = retriever.retrieve(&rq, &[], &layers(), &tally()).await?;
+            judge_core::continue_chain(&mut rctx, &to, retriever).await?;
+            let v = Verdict::new(
+                "Yes: that is still what the layer rule quoted above says.".into(),
+                Confidence::High,
+                cites,
+                Category::Layers,
+            )
+            .validate(&rctx, AnswerableSource::Cr)?;
+            let id = store
+                .persist(&rq, &Origin::Web, &v, &rctx, &tally())
+                .await?;
+            anyhow::Ok((id, v))
+        }
+    };
+    let to = reply_to(root_id).await?;
+    assert_eq!(to.parent(), root_id);
+    assert_eq!(to.citations().cloned().collect::<Vec<_>>(), cites);
+    assert!(
+        matches!(Preceding::Reply(to.clone()).history().as_ref(), [qa] if qa.question == q.text)
+    );
+    let (first, v) = reply("so type changes come before colour?", to).await?;
+    assert!(v.citations().is_empty());
+    assert_eq!(
+        v.in_reply_to().map(|r| (r.to, r.depth.get())),
+        Some((root_id, 2))
+    );
+    let row = |id: judge_core::CallId| {
+        let pool = &pool;
+        async move {
+            let r: (Option<Uuid>, i16, bool) = sqlx::query_as(
+                "SELECT reply_to, depth, embedding IS NULL FROM calls WHERE id = $1",
+            )
+            .bind(id.into_inner())
+            .fetch_one(pool)
+            .await?;
+            anyhow::Ok(r)
+        }
+    };
+    assert_eq!(row(first).await?, (Some(root_id.into_inner()), 2, true));
+    assert_eq!(row(root_id).await?.0, None);
+
+    // A reply to the reply: the chain is read oldest first, and is then full.
+    let to = reply_to(first).await?;
+    let asked: Vec<&str> = to.turns().map(|t| t.question.as_str()).collect();
+    assert_eq!(
+        asked,
+        ["how do layers work?", "so type changes come before colour?"]
+    );
+    assert_eq!(to.depth().get(), 3);
+    let (second, _) = reply("and abilities after that?", to).await?;
+    assert_eq!(row(second).await?, (Some(first.into_inner()), 3, true));
+    let full = reply_to(second).await;
+    assert!(
+        matches!(
+            full,
+            Err(crate::reply::NotAdmitted::Refused(
+                ReplyRefused::TooDeep { .. }
+            ))
+        ),
+        "{full:?}"
+    );
+
+    // A reply is never rated: to a rater it is a call that is not there.
+    assert_eq!(
+        store
+            .rate(first, &rater(1, false), &rating(Score::Correct))
+            .await?,
+        Rated::CallGone
+    );
+    assert_eq!(
+        store
+            .rate_if_new(first, &rater(1, false), &rating(Score::Correct))
+            .await?,
+        RatedNew::CallGone
+    );
+    let (ratings,): (i64,) = sqlx::query_as("SELECT count(*) FROM ratings")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(ratings, 0);
+    assert_eq!(
+        store
+            .rate(root_id, &rater(1, false), &rating(Score::Correct))
+            .await?,
+        Rated::Recorded
+    );
+
+    // A reply that cites nothing is not retired for that.
+    let s = retire_unsupported(&pool).await?;
+    assert_eq!((s.checked, s.retired), (3, 0));
+    // The question's rule is reworded: its replies go with it, and come back with it.
+    let (original,): (String,) = sqlx::query_as("SELECT body FROM rules WHERE id = $1")
+        .bind(&rule_id)
+        .fetch_one(&pool)
+        .await?;
+    sqlx::query("UPDATE rules SET body = 'Rewritten in a later release.' WHERE id = $1")
+        .bind(&rule_id)
+        .execute(&pool)
+        .await?;
+    let s = retire_unsupported(&pool).await?;
+    assert_eq!((s.retired, s.restored, s.still_retired), (3, 0, 0));
+    for id in [first, second] {
+        assert_eq!(
+            retirement_state(&pool, id).await?,
+            (
+                true,
+                Some("an earlier answer it rests on was retired".to_owned())
+            )
+        );
+    }
+    // What the chain cited no longer holds, so a new reply inherits nothing
+    // and keeps what it cites itself: today's text. It is judged on that,
+    // and stays live under a retired question it may well be correcting.
+    let to = reply_to(root_id).await?;
+    let rq = question("still true?");
+    let mut rctx = retriever.retrieve(&rq, &[], &layers(), &tally()).await?;
+    judge_core::continue_chain(&mut rctx, &to, &retriever).await?;
+    assert!(rctx.inherited().is_empty());
+    let corrected = Verdict::new(
+        "No longer: the rule was rewritten, and this is what it says now.".into(),
+        Confidence::High,
+        vec![judge_core::Citation::Rule {
+            id: RuleId::try_new(rule_id.clone())?,
+            quote: judge_core::Quote::try_new("Rewritten in a later release.")?,
+        }],
+        Category::Layers,
+    )
+    .validate(&rctx, AnswerableSource::Cr)?;
+    assert_eq!(corrected.citations().len(), 1);
+    let correction = store
+        .persist(&rq, &Origin::Web, &corrected, &rctx, &tally())
+        .await?;
+    let s = retire_unsupported(&pool).await?;
+    assert_eq!((s.checked, s.retired, s.still_retired), (4, 0, 3));
+    assert_eq!(retirement_state(&pool, correction).await?, (false, None));
+    sqlx::query("UPDATE rules SET body = $2 WHERE id = $1")
+        .bind(&rule_id)
+        .bind(&original)
+        .execute(&pool)
+        .await?;
+    let s = retire_unsupported(&pool).await?;
+    // The question and its two replies come back; the correction's own
+    // citation no longer holds, so now it is the one retired.
+    assert_eq!((s.retired, s.restored, s.still_retired), (1, 3, 0));
+    sqlx::query("DELETE FROM calls WHERE id = $1")
+        .bind(correction.into_inner())
+        .execute(&pool)
+        .await?;
+
+    // A private call's chain says so, for `admit` to refuse. The store
+    // keeps the same rule: a public reply to it is not stored, whatever an
+    // interface admitted (here, a chain read while the call was public).
+    let stale = reply_to(first).await?;
+    sqlx::query("UPDATE calls SET private = true, interface = 'mcp' WHERE id = $1")
+        .bind(first.into_inner())
+        .execute(&pool)
+        .await?;
+    let rq = Question {
+        thread_id: "elsewhere".into(),
+        text: "and in public?".into(),
+    };
+    let mut rctx = retriever.retrieve(&rq, &[], &layers(), &tally()).await?;
+    judge_core::continue_chain(&mut rctx, &stale, &retriever).await?;
+    let leak = Verdict::new(
+        "Yes: that is still what the layer rule quoted above says.".into(),
+        Confidence::High,
+        cites.clone(),
+        Category::Layers,
+    )
+    .validate(&rctx, AnswerableSource::Cr)?;
+    assert!(
+        store
+            .persist(&rq, &Origin::Web, &leak, &rctx, &tally())
+            .await
+            .is_err(),
+        "a public reply under a private call is refused by the store"
+    );
+    // Private, in the call's own thread, it is stored.
+    let own = Question {
+        thread_id: "elsewhere".into(),
+        text: "and in private?".into(),
+    };
+    let private = Origin::Mcp(Visibility::Private);
+    let kept = store
+        .persist(&own, &private, &leak, &rctx, &tally())
+        .await?;
+    assert_eq!(row(kept).await?.1, 3);
+    let other_thread = Question {
+        thread_id: "another".into(),
+        text: "and from another thread?".into(),
+    };
+    assert!(
+        store
+            .persist(&other_thread, &private, &leak, &rctx, &tally())
+            .await
+            .is_err()
+    );
+    let hidden = crate::reply::admit(
+        &store,
+        ReplyDepth::parse(Some("9")).map_err(|e| anyhow::anyhow!(e.0))?,
+        first,
+        &Origin::Web,
+        "elsewhere",
+    )
+    .await;
+    assert!(
+        matches!(
+            hidden,
+            Err(crate::reply::NotAdmitted::Refused(ReplyRefused::NotFound))
+        ),
+        "{hidden:?}"
+    );
+
+    // Deleting the question deletes its replies.
+    sqlx::query("DELETE FROM calls WHERE id = $1")
+        .bind(root_id.into_inner())
+        .execute(&pool)
+        .await?;
+    let (left,): (i64,) = sqlx::query_as("SELECT count(*) FROM calls")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(left, 0);
+    Ok(())
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn retirement_sees_rulings_and_context_card_text(pool: PgPool) -> anyhow::Result<()> {
     seed(&pool).await?;
@@ -1596,6 +1881,34 @@ async fn a_persisted_call_carries_a_vector_only_of_the_stored_space(
         .persist(&q, &Origin::Web, &v, &ctx, &judge_core::Tally::new())
         .await?;
     assert!(embedded(id).await?);
+    // A reply to it is never a prior-call example, so it is not embedded:
+    // no vector, and no request for one.
+    let two = judge_core::ReplyDepth::parse(Some("2")).map_err(|e| anyhow::anyhow!(e.0))?;
+    let to = crate::reply::admit(&store, two, id, &Origin::Web, "t1").await?;
+    let rq = question("Still the same with two of them?");
+    let retriever = PgRetriever::new(pool.clone());
+    let mut rctx = retriever
+        .retrieve(
+            &rq,
+            &[],
+            &extraction(&[Category::Layers], &[]),
+            &judge_core::Tally::new(),
+        )
+        .await?;
+    judge_core::continue_chain(&mut rctx, &to, &retriever).await?;
+    let reply = Verdict::new(
+        "Yes: that is still what the layer rule quoted above says.".into(),
+        Confidence::High,
+        cite_first_rule(&ctx)?,
+        Category::Layers,
+    )
+    .validate(&rctx, AnswerableSource::Cr)?;
+    let before = calls(&fake);
+    let reply_id = store
+        .persist(&rq, &Origin::Web, &reply, &rctx, &judge_core::Tally::new())
+        .await?;
+    assert!(!embedded(reply_id).await?);
+    assert_eq!(calls(&fake), before, "nothing was sent to the embedder");
     // The database moves to another model of the same width: the next persist, whose
     // embedder still matched a moment ago, stores no vector rather than a Voyage one.
     let nomic = Space {
@@ -1616,7 +1929,7 @@ async fn a_persisted_call_carries_a_vector_only_of_the_stored_space(
     assert!(!embedded(id).await?);
     assert_eq!(
         calls(&fake),
-        1,
+        before,
         "the mismatch is seen before the request goes out"
     );
     Ok(())

@@ -82,6 +82,9 @@ export type AdminMessages = {
   factThread: string;
   factLocale: string;
   factSession: string;
+  /** A reply: the call it replies to, linked. */
+  factReplyTo: string;
+  openParent: string;
   factCategory: string;
   factRules: string;
   factRetired: string;
@@ -298,6 +301,8 @@ export const en = {
   factThread: "Thread",
   factLocale: "Language",
   factSession: "Agent session",
+  factReplyTo: "Reply to",
+  openParent: "Open the call it replies to",
   factCategory: "Category",
   factRules: "Comprehensive Rules",
   factRetired: "Retired",

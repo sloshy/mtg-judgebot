@@ -182,10 +182,10 @@ mod tests {
             AgentThread::new(),
             "q".into(),
             judge_core::Visibility::Private,
-            vec![Qa {
+            judge_core::Preceding::Thread(vec![Qa {
                 question: "a".into(),
                 answer: "b".into(),
-            }],
+            }]),
         )?)
     }
 

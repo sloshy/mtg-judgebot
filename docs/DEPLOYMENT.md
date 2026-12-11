@@ -800,7 +800,12 @@ new container, and commands go unanswered while it logs in. With
 `DISCORD_INTERACTIONS=http` Discord POSTs each interaction to `/discord/interactions`
 instead, through the public address (§3) like any other request, and they keep being
 answered while a deploy switches containers (D30). The bot then opens no gateway
-connection.
+connection, unless replies are on (`JUDGE_REPLY_DEPTH` above 1). Discord delivers a
+reply as a message, which only the gateway carries, so each container then holds a
+gateway connection for messages alone. It takes no lease: during a deploy the old and the
+new container both receive each reply, and the database lets one of them answer it
+(D48). The endpoint opens once that connection is ready, or after ten seconds without
+it.
 
 It needs a public HTTPS address that reaches the container (§3): `https://<JUDGE_DOMAIN>`
 with the bundled site, or your proxy's or the tunnel's hostname, the one that already

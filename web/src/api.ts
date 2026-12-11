@@ -45,9 +45,15 @@ export type ApiReply =
       cr_version: string;
       citations: CitationView[];
       cards: CardView[];
-      /** The stored call, to rate; null when it was not stored. Absent from
-       * an older server. */
+      /** The stored call, to rate or reply to; null when it was not stored.
+       * Absent from an older server. */
       call?: string | null;
+      /** Where the call sits in its conversation: 1 for a question. Absent
+       * from an older server. */
+      depth?: number;
+      /** The call this answer replies to, when the question was a reply. Its
+       * citations are then only what it adds, and it is not rated. */
+      reply_to?: string;
     }
   | { kind: "ambiguous"; spans: AmbiguousView[] }
   | { kind: "not_found"; names: string[] }
@@ -59,20 +65,22 @@ export type ApiReply =
 /** Ask the judge, asking for its replies in `locale` (none: the server
  * chooses, from `Accept-Language` then its default). Never throws on
  * HTTP-level failures; those come back as an `error` reply (in `m`) so the
- * UI has one rendering path. */
+ * UI has one rendering path. With `replyTo`, the question is a reply to
+ * that stored call. */
 export async function askJudge(
   question: string,
   pins: Pin[],
   sessionId: string,
   locale: Locale | undefined,
   m: Messages,
+  replyTo?: string,
 ): Promise<ApiReply> {
   let res: Response;
   try {
     res = await fetch("/api/judge", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ question, session_id: sessionId, pins, locale }),
+      body: JSON.stringify({ question, session_id: sessionId, pins, locale, reply_to: replyTo }),
     });
   } catch {
     return { kind: "error", message: m.unreachable };
@@ -122,6 +130,10 @@ export interface About {
    * beyond the counts; null when it is not served here. Absent from an
    * older server. */
   stats?: { cost: boolean; models: boolean } | null;
+  /** How many calls a conversation may hold, the first question counted
+   * (`JUDGE_REPLY_DEPTH`); 1 means replies are off. Absent from an older
+   * server. */
+  reply_depth?: number;
 }
 
 /** The Comprehensive Rules release loaded and the last refresh. */
@@ -242,6 +254,23 @@ export interface FeedEntry {
   reasons?: PublicReason[];
   /** Why it no longer serves as an example; null while its citations hold. */
   retired: string | null;
+  /** Where it sits in its conversation: 1 for a question. Absent from an
+   * older server. */
+  depth?: number;
+  /** The call it replies to, for a reply; its question is null when the
+   * feed no longer shows that call. */
+  reply_to?: { id: string; question: string | null };
+  /** How many public replies it has. Absent from an older server. */
+  replies?: number;
+}
+
+/** GET /api/calls/{id}: a call with the rest of its conversation
+ * (crates/api/src/feed.rs `CallView`). */
+export interface CallThread extends FeedEntry {
+  /** The calls it follows, the first question first. */
+  earlier?: FeedEntry[];
+  /** Every reply under it, oldest first. */
+  later?: FeedEntry[];
 }
 
 /** A page of the feed: newest first, `next` the cursor of the one after. */
@@ -324,12 +353,19 @@ export function fetchCall(
   id: string,
   locale: Locale | undefined,
   m: Messages,
-): Promise<Read<FeedEntry>> {
+): Promise<Read<CallThread>> {
   return read(
     `/api/calls/${encodeURIComponent(id)}${withLocale(new URLSearchParams(), locale)}`,
     m,
-    isEntry,
+    isThread,
   );
+}
+
+function isThread(v: unknown): v is CallThread {
+  if (!isEntry(v)) return false;
+  const o = v as unknown as Record<string, unknown>;
+  const entries = (x: unknown) => x === undefined || (Array.isArray(x) && x.every(isEntry));
+  return entries(o.earlier) && entries(o.later);
 }
 
 function isFeedPage(v: unknown): v is FeedPage {

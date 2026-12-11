@@ -19,11 +19,11 @@ use axum::{
     response::{IntoResponse as _, Response},
 };
 use judge_bot::feed::{
-    self, Asked, Cursor, Entry, Filter, Names, Page, PublicReason, Ratings, Reasons,
+    self, Asked, Cursor, Entry, Filter, Names, Page, Parent, PublicReason, Ratings, Reasons, Thread,
 };
 use judge_bot::ingest::prune::Days;
 use judge_bot::maintenance;
-use judge_core::{CallId, Confidence, DiscordUsername, JudgeError, Locale, Source};
+use judge_core::{CallId, Confidence, Depth, DiscordUsername, JudgeError, Locale, Source};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -47,8 +47,9 @@ pub const READ_WINDOW: Duration = Duration::from_mins(1);
 pub trait PublicCalls: Send + Sync {
     /// A page of the feed.
     async fn page(&self, filter: &Filter, after: Option<Cursor>) -> Result<Page, JudgeError>;
-    /// One public call, `None` when there is no public call `id`.
-    async fn call(&self, id: CallId) -> Result<Option<(Entry, Names)>, JudgeError>;
+    /// One public call with the rest of its conversation, `None` when
+    /// there is no public call `id`.
+    async fn call(&self, id: CallId) -> Result<Option<Thread>, JudgeError>;
 }
 
 /// [`PublicCalls`] over the database, within the feed window.
@@ -78,8 +79,8 @@ impl PublicCalls for PgPublicCalls {
         feed::page(&self.pool, self.window, self.reasons, filter, after).await
     }
 
-    async fn call(&self, id: CallId) -> Result<Option<(Entry, Names)>, JudgeError> {
-        feed::call(&self.pool, self.window, self.reasons, id).await
+    async fn call(&self, id: CallId) -> Result<Option<Thread>, JudgeError> {
+        feed::thread(&self.pool, self.window, self.reasons, id).await
     }
 }
 
@@ -151,6 +152,31 @@ pub struct EntryView {
     /// Why it no longer serves as an example, when its citations stopped
     /// holding (the retirement pass); `null` while they hold.
     pub retired: Option<String>,
+    /// Where it sits in its conversation: 1 for a question, more for a
+    /// reply. It can be replied to while this is below `/api/about`'s
+    /// `reply_depth`.
+    pub depth: Depth,
+    /// The call it replies to, for a reply: its `id`, and its `question`
+    /// while the feed shows that call (else `null`). A reply's `citations`
+    /// are only what it adds to the earlier answers', and it is not rated.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<Parent>,
+    /// How many public replies it has.
+    pub replies: u32,
+}
+
+/// `GET /api/calls/{id}`: the call, and the rest of its conversation.
+#[derive(Clone, Debug, Serialize)]
+pub struct CallView {
+    /// The call.
+    #[serde(flatten)]
+    pub entry: EntryView,
+    /// The calls it follows, the first question first; empty for a
+    /// question. One the feed no longer shows is left out.
+    pub earlier: Vec<EntryView>,
+    /// Every reply under it, at any depth, oldest first; each `reply_to`
+    /// says which call it replies to. At most 50.
+    pub later: Vec<EntryView>,
 }
 
 /// Shape `entry`, its labels in `m`.
@@ -175,6 +201,9 @@ pub fn entry_view(m: &Messages, entry: Entry, names: &Names) -> EntryView {
         ratings: entry.ratings,
         reasons: entry.reasons,
         retired: entry.retired,
+        depth: entry.depth,
+        reply_to: entry.reply_to,
+        replies: entry.replies,
     }
 }
 
@@ -351,7 +380,21 @@ pub(crate) async fn call_route(
         return error(StatusCode::NOT_FOUND, m.call_not_found);
     };
     match calls.call(CallId::new(id)).await {
-        Ok(Some((entry, names))) => Json(entry_view(m, entry, &names)).into_response(),
+        Ok(Some(thread)) => {
+            let Thread {
+                entry,
+                earlier,
+                later,
+                names,
+            } = thread;
+            let view = |e: Entry| entry_view(m, e, &names);
+            Json(CallView {
+                earlier: earlier.into_iter().map(view).collect(),
+                later: later.into_iter().map(view).collect(),
+                entry: view(entry),
+            })
+            .into_response()
+        }
         Ok(None) => error(StatusCode::NOT_FOUND, m.call_not_found),
         Err(e) => {
             tracing::warn!(error = format_args!("{e:#}"), "GET /api/calls failed");

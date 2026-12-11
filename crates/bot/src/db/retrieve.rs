@@ -228,6 +228,7 @@ impl PgRetriever {
                     WHERE c.category = ANY($1)
                       AND c.retired_at IS NULL
                       AND c.session_id IS NULL
+                      AND c.reply_to IS NULL
                       AND NOT c.private
                       AND NOT (r.effective_score < 1.5 AND (r.n >= 5 OR r.judge_score IS NOT NULL))
                       AND cardinality(c.unreleased_cards) = 0
@@ -260,6 +261,7 @@ impl PgRetriever {
                     WHERE c.category = ANY($1)
                       AND c.retired_at IS NULL
                       AND c.session_id IS NULL
+                      AND c.reply_to IS NULL
                       AND NOT c.private
                       AND NOT (r.effective_score < 1.5 AND (r.n >= 5 OR r.judge_score IS NOT NULL))
                       AND cardinality(c.unreleased_cards) = 0

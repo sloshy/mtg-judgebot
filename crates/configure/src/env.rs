@@ -170,10 +170,16 @@ pub const VARS: &[Var] = &[
             values: &["gateway", "http"],
         },
     ),
+    setting(
+        judge_bot::discord::Config::MESSAGE_CONTENT_ENV,
+        Group::Discord,
+        Widget::Toggle,
+    ),
     setting(AUTO_MIGRATE_ENV, Group::Pipeline, Widget::Toggle),
     setting("JUDGE_CONCURRENCY", Group::Pipeline, int(1)),
     setting("JUDGE_USER_LIMIT", Group::Discord, int(0)),
     setting("JUDGE_USER_WINDOW_SECS", Group::Discord, int(1)),
+    setting(judge_core::REPLY_DEPTH_ENV, Group::Pipeline, int(1)),
     setting(MAX_SPEND_ENV, Group::Pipeline, Widget::Decimal),
     setting(
         PERIOD_ENV,

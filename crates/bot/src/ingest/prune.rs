@@ -159,19 +159,25 @@ async fn batch_retrying(lease: &mut RefreshLease, days: Days) -> Result<(u64, u6
     }
 }
 
-/// One batch: up to [`BATCH`] of the oldest calls past the retention, and
-/// how many ratings went with them.
+/// One batch: up to [`BATCH`] of the oldest calls past the retention with
+/// the replies under them (deleted by the cascade, however young: a reply
+/// goes with the call it replies to), and how many ratings went with them.
 async fn batch(lease: &mut RefreshLease, days: Days) -> Result<(u64, u64), sqlx::Error> {
-    // One snapshot for all three: the ratings counted are the ones the
-    // cascade deletes.
+    // One snapshot for all of it: the ratings and the replies counted are
+    // the ones the cascade deletes.
     let row = sqlx::query!(
         r#"
-            WITH doomed AS (
+            WITH RECURSIVE doomed AS (
                 SELECT id FROM calls
                 WHERE created_at < now() - make_interval(days => $1)
                 ORDER BY created_at
                 LIMIT $2
                 FOR UPDATE SKIP LOCKED
+            ),
+            under AS (
+                SELECT c.id FROM calls c JOIN doomed d ON c.reply_to = d.id
+                UNION
+                SELECT c.id FROM calls c JOIN under u ON c.reply_to = u.id
             ),
             rated AS (
                 SELECT count(*) AS n FROM ratings WHERE call_id IN (SELECT id FROM doomed)
@@ -179,7 +185,10 @@ async fn batch(lease: &mut RefreshLease, days: Days) -> Result<(u64, u64), sqlx:
             gone AS (
                 DELETE FROM calls WHERE id IN (SELECT id FROM doomed) RETURNING 1
             )
-            SELECT (SELECT count(*) FROM gone) AS "calls!", (SELECT n FROM rated) AS "ratings!"
+            SELECT (SELECT count(*) FROM gone)
+                   + (SELECT count(*) FROM under WHERE id NOT IN (SELECT id FROM doomed))
+                       AS "calls!",
+                   (SELECT n FROM rated) AS "ratings!"
             "#,
         i32::from(days.get()),
         BATCH,

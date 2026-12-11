@@ -1,6 +1,7 @@
 import { createMemo, createResource, createSignal, For, Match, Show, Switch } from "solid-js";
 import Answer from "./Answer";
 import {
+  type CallThread,
   type FeedEntry,
   type FeedQuery,
   failed,
@@ -13,6 +14,7 @@ import { BotMessage, Message, Notice, PersonAvatar, Typing } from "./Chat";
 import { feedView, type View, ViewSwitch } from "./Controls";
 import type { Locale, Messages } from "./messages";
 import { RateAnswer, RatingsLine, Reasons, withWebRating } from "./Rating";
+import { ReplyButton } from "./Replying";
 import { href, navigate, visit } from "./router";
 import Symbols from "./Symbols";
 
@@ -125,33 +127,63 @@ function AskedVia(props: { m: Messages; entry: FeedEntry }) {
 
 /** The judge's side of a call: the answer, its ratings (and the buttons to
  * rate it) and whether it is retired. */
-function JudgeReply(props: { m: Messages; entry: FeedEntry; clamp?: boolean }) {
+function JudgeReply(props: {
+  m: Messages;
+  entry: FeedEntry;
+  clamp?: boolean;
+  /** On a call's page, where the replies are listed under it. */
+  thread?: boolean;
+}) {
   // The counts as this page last knew them: a rating given here adds to
   // the web's.
   const [ratings, setRatings] = createSignal(props.entry.ratings);
+  const isReply = () => props.entry.reply_to !== undefined;
   return (
     <BotMessage m={props.m}>
-      <Answer m={props.m} answer={props.entry} clamp={props.clamp} stored />
-      <p class="msg-meta ratings">
-        <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
-          <path
-            d="M8 1.8 9.9 5.7l4.2.6-3 3 .7 4.2L8 11.5l-3.8 2 .7-4.2-3-3 4.2-.6z"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.4"
-            stroke-linejoin="round"
-          />
-        </svg>
-        <RatingsLine m={props.m} ratings={ratings()} />
-      </p>
-      <Show when={props.entry.reasons}>
-        {(reasons) => <Reasons m={props.m} reasons={reasons()} />}
+      <Answer m={props.m} answer={props.entry} clamp={props.clamp} stored reply={isReply()} />
+      {/* A reply is not rated: it says where a wrong answer is instead. */}
+      <Show when={isReply()}>
+        <p class="msg-meta reply-note">{props.m.replyNotRated}</p>
       </Show>
-      <RateAnswer
-        m={props.m}
-        call={props.entry.id}
-        onRated={(score, replaced) => setRatings((r) => withWebRating(r, score, replaced))}
-      />
+      <Show when={!isReply()}>
+        <p class="msg-meta ratings">
+          <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+            <path
+              d="M8 1.8 9.9 5.7l4.2.6-3 3 .7 4.2L8 11.5l-3.8 2 .7-4.2-3-3 4.2-.6z"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.4"
+              stroke-linejoin="round"
+            />
+          </svg>
+          <RatingsLine m={props.m} ratings={ratings()} />
+        </p>
+        <Show when={props.entry.reasons}>
+          {(reasons) => <Reasons m={props.m} reasons={reasons()} />}
+        </Show>
+        <RateAnswer
+          m={props.m}
+          call={props.entry.id}
+          onRated={(score, replaced) => setRatings((r) => withWebRating(r, score, replaced))}
+        />
+      </Show>
+      <Show when={(props.entry.replies ?? 0) > 0 && props.thread !== true}>
+        <p class="msg-meta">
+          <a href={href({ page: "call", id: props.entry.id })}>
+            {props.m.replyCount(props.entry.replies ?? 0)}
+          </a>
+        </p>
+      </Show>
+      {/* Not under a reply whose own conversation the feed does not show
+          whole: the server would not find it. */}
+      <Show when={props.entry.reply_to === undefined || props.entry.reply_to.question !== null}>
+        <ReplyButton
+          m={props.m}
+          call={props.entry.id}
+          depth={props.entry.depth ?? 1}
+          question={props.entry.question}
+        />
+      </Show>
       <Show when={props.entry.retired}>
         {(reason) => <p class="retired">{props.m.retiredNote(reason())}</p>}
       </Show>
@@ -161,9 +193,30 @@ function JudgeReply(props: { m: Messages; entry: FeedEntry; clamp?: boolean }) {
 
 /** One public call as an exchange: the asker's question (who, where, when),
  * then the judge's reply. */
-export function Entry(props: { m: Messages; entry: FeedEntry; clamp?: boolean }) {
+export function Entry(props: {
+  m: Messages;
+  entry: FeedEntry;
+  clamp?: boolean;
+  /** On a call's page: the conversation is around it, so an entry does not
+   * say again what it replies to or link its replies. */
+  thread?: boolean;
+}) {
   return (
     <article class="exchange">
+      <Show when={props.thread !== true && props.entry.reply_to}>
+        {(to) => (
+          <p class="reply-context">
+            {props.m.inReplyTo} {/* A call the feed no longer shows has no page to link. */}
+            <Show when={to().question} fallback={props.m.earlierAnswer}>
+              {(question) => (
+                <a href={href({ page: "call", id: to().id })}>
+                  <Symbols text={question()} />
+                </a>
+              )}
+            </Show>
+          </p>
+        )}
+      </Show>
       <Message
         class="msg-asker"
         avatar={<PersonAvatar name={props.entry.asker} />}
@@ -174,7 +227,7 @@ export function Entry(props: { m: Messages; entry: FeedEntry; clamp?: boolean })
           <Symbols text={props.entry.question} />
         </p>
       </Message>
-      <JudgeReply m={props.m} entry={props.entry} clamp={props.clamp} />
+      <JudgeReply m={props.m} entry={props.entry} clamp={props.clamp} thread={props.thread} />
     </article>
   );
 }
@@ -436,7 +489,30 @@ export function FeedPage(props: {
   );
 }
 
-/** `/calls/<id>`: one public call, or why there is none. */
+/** A call with the rest of its conversation: what it follows, the call,
+ * then every reply under it, oldest first. A reply says what it replies to
+ * only when that is not the entry directly above it. */
+function Conversation(props: { m: Messages; call: CallThread }) {
+  const entries = () => [...(props.call.earlier ?? []), props.call, ...(props.call.later ?? [])];
+  return (
+    <>
+      <DayDivider m={props.m} iso={entries()[0]?.asked_at ?? props.call.asked_at} />
+      <For each={entries()}>
+        {(entry, i) => (
+          <div classList={{ "thread-current": entry.id === props.call.id && entries().length > 1 }}>
+            <Entry
+              m={props.m}
+              entry={entry}
+              thread={entry.reply_to === undefined || entry.reply_to.id === entries()[i() - 1]?.id}
+            />
+          </div>
+        )}
+      </For>
+    </>
+  );
+}
+
+/** `/calls/<id>`: one public call and its conversation, or why there is none. */
 export function CallPage(props: { m: Messages; locale: Locale | undefined; id: string }) {
   const [call] = createResource(
     () => props.id,
@@ -453,12 +529,7 @@ export function CallPage(props: { m: Messages; locale: Locale | undefined; id: s
       <Switch fallback={<Typing m={props.m} loading={true} />}>
         {/* Keyed: another call is another entry, so its rating state starts afresh. */}
         <Match when={succeeded(call())} keyed>
-          {(entry) => (
-            <>
-              <DayDivider m={props.m} iso={entry.asked_at} />
-              <Entry m={props.m} entry={entry} />
-            </>
-          )}
+          {(call) => <Conversation m={props.m} call={call} />}
         </Match>
         <Match when={failed(call())}>
           {(f) => (

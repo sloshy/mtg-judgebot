@@ -731,10 +731,18 @@ async fn dashboard(
             -- condition around it, so even a generic plan proves NOT private
             -- and reads the feed's partial indexes.
             SELECT c.id, c.created_at, c.interface, c.asker_name, c.private, c.category,
-                   coalesce(c.context_ids->'cards', '[]'::jsonb) AS cards
+                   -- A reply's cards are its conversation's, already counted
+                   -- on the question: counted again they would rank a card
+                   -- by how long people argued about it.
+                   CASE WHEN c.reply_to IS NULL
+                        THEN coalesce(c.context_ids->'cards', '[]'::jsonb)
+                        ELSE '[]'::jsonb END AS cards
             FROM calls c
             WHERE $1::boolean
               AND publicly_visible(c.private, c.created_at, $2::int)
+              -- A reply is as old as its conversation (`feed`). Beside the
+              -- line above, which is what bounds the index scan.
+              AND publicly_visible(c.private, coalesce(c.conversation_at, c.created_at), $2::int)
               AND c.created_at >= $3::text::date::timestamp AT TIME ZONE 'utc'
               AND c.created_at < ($4::text::date + 1)::timestamp AT TIME ZONE 'utc'
               AND ($5::text IS NULL OR c.interface = $5)
@@ -742,14 +750,19 @@ async fn dashboard(
               -- (`feed::page`).
               AND ($6::text IS NULL OR (c.asker_name = $6 AND c.asker_id = (
                     SELECT h.asker_id FROM calls h
-                    WHERE h.asker_name = $6 AND publicly_visible(h.private, h.created_at, $2::int)
+                    WHERE h.asker_name = $6 AND publicly_visible(h.private, coalesce(h.conversation_at, h.created_at), $2::int)
                     ORDER BY h.created_at DESC, h.id DESC LIMIT 1)))
               AND ($8::text IS NULL OR EXISTS (
                     SELECT 1 FROM judge_runs r JOIN judge_run_charges ch ON ch.run_id = r.id
                     WHERE r.call_id = c.id AND ch.model = $8 AND ch.stage <> 'embedding'))
             UNION ALL
             SELECT c.id, c.created_at, c.interface, c.asker_name, c.private, c.category,
-                   coalesce(c.context_ids->'cards', '[]'::jsonb) AS cards
+                   -- A reply's cards are its conversation's, already counted
+                   -- on the question: counted again they would rank a card
+                   -- by how long people argued about it.
+                   CASE WHEN c.reply_to IS NULL
+                        THEN coalesce(c.context_ids->'cards', '[]'::jsonb)
+                        ELSE '[]'::jsonb END AS cards
             FROM calls c
             WHERE NOT $1::boolean
               AND c.created_at >= $3::text::date::timestamp AT TIME ZONE 'utc'

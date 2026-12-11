@@ -28,6 +28,14 @@ import { CallPage, FeedPage } from "./Feed";
 import { DOCS_URL } from "./links";
 import { isLocale, type Locale, type Messages, messages, pickLocale } from "./messages";
 import { enableRating, RateAnswer } from "./Rating";
+import {
+  cancelReply,
+  enableReplies,
+  ReplyButton,
+  type ReplyTarget,
+  replying,
+  replyTo as startReply,
+} from "./Replying";
 import { follow, href, route } from "./router";
 import Symbols from "./Symbols";
 
@@ -38,9 +46,19 @@ const MAX_BOX_HEIGHT = 200;
 interface Entry {
   question: string;
   pins: Pin[];
+  /** The call it replies to, when it was sent as a reply. */
+  replyTo?: ReplyTarget;
   /** null while the judge is thinking. */
   reply: ApiReply | null;
 }
+
+/** The replies an entry re-asks from itself (a pick, a retry), keeping what
+ * it replies to; after any other, a reply's text goes back to the box. */
+const KEEPS_ITS_REPLY: ReadonlySet<ApiReply["kind"]> = new Set([
+  "answer",
+  "ambiguous",
+  "maintenance",
+]);
 
 /** Scroll to the exchange `i` (its question at the top, under the bar). */
 function reveal(i: number) {
@@ -89,20 +107,33 @@ export default function App() {
   createEffect(() => {
     const a = about();
     if (a?.ratings === true) enableRating(session, browserLocale, a.public_feedback === true);
+    // Reply buttons, likewise, where the server allows a conversation.
+    if (a?.reply_depth !== undefined) enableReplies(a.reply_depth);
+  });
+  // Starting a reply (here, or from the feed's pages) hands over the box.
+  createEffect(() => {
+    if (replying() !== null) queueMicrotask(() => box?.focus());
   });
 
-  async function ask(question: string, pins: Pin[], index?: number) {
+  async function ask(question: string, pins: Pin[], index?: number, replyTo?: ReplyTarget) {
     const i = index ?? entries.length;
     if (index === undefined) {
-      setEntries(i, { question, pins, reply: null });
+      setEntries(i, { question, pins, replyTo, reply: null });
       reveal(i);
     } else {
       setEntries(i, { pins, reply: null });
     }
     setWaiting(true);
     try {
-      const reply = await askJudge(question, pins, session, browserLocale, m());
+      const reply = await askJudge(question, pins, session, browserLocale, m(), replyTo?.call);
       setEntries(i, "reply", reply);
+      // A reply that got no answer (refused, busy, a card not found) has no
+      // button to send it again: hand it back to the box, still a reply, so
+      // sending it again does not ask it as a question of its own.
+      if (replyTo !== undefined && !KEEPS_ITS_REPLY.has(reply.kind) && replying() === null) {
+        startReply(replyTo);
+        if (draft().trim() === "") setDraft(question);
+      }
       // Start the reply where its question is, not wherever it ends.
       reveal(i);
     } finally {
@@ -121,7 +152,9 @@ export default function App() {
     const question = draft().trim();
     if (!question || waiting()) return;
     setDraft("");
-    void ask(question, []);
+    const to = replying() ?? undefined;
+    cancelReply();
+    void ask(question, [], undefined, to);
   }
 
   /** Grow the box with its text (where CSS `field-sizing` cannot). */
@@ -145,14 +178,14 @@ export default function App() {
   function retry(index: number) {
     const entry = entries[index];
     if (!entry || waiting()) return;
-    void ask(entry.question, entry.pins, index);
+    void ask(entry.question, entry.pins, index, entry.replyTo);
   }
 
   /** A "did you mean…?" pick: re-ask the same entry with the span pinned. */
   function pick(index: number, span: string, name: string) {
     const entry = entries[index];
     if (!entry || waiting()) return;
-    void ask(entry.question, [...entry.pins, { span, name }], index);
+    void ask(entry.question, [...entry.pins, { span, name }], index, entry.replyTo);
   }
 
   createEffect(() => {
@@ -350,6 +383,19 @@ export default function App() {
               {(entry, i) => (
                 <div class="exchange" id={`exchange-${i()}`}>
                   <div class="msg-user">
+                    <Show when={entry.replyTo}>
+                      {(to) => (
+                        <p class="reply-context">
+                          {m().inReplyTo}{" "}
+                          {/* The call's page exists only where the feed is served. */}
+                          <Show when={feed()} fallback={<Symbols text={to().question} />}>
+                            <a href={href({ page: "call", id: to().call })}>
+                              <Symbols text={to().question} />
+                            </a>
+                          </Show>
+                        </p>
+                      )}
+                    </Show>
                     <p class="bubble bubble-user">
                       <span class="sr-only">{m().you}</span>
                       <Symbols text={entry.question} />
@@ -364,6 +410,7 @@ export default function App() {
                         <Reply
                           m={m()}
                           reply={reply()}
+                          question={entry.question}
                           onPick={(span, name) => pick(i(), span, name)}
                           onRetry={() => retry(i())}
                           waiting={waiting()}
@@ -377,6 +424,26 @@ export default function App() {
           </section>
 
           <form class="composer" onSubmit={submit}>
+            <Show when={replying()}>
+              {(to) => (
+                <p class="composer-reply" id="replying-to">
+                  <span class="composer-reply-text">
+                    <Symbols text={m().replyingTo(to().question)} />
+                  </span>
+                  <button
+                    type="button"
+                    class="link-button"
+                    onClick={() => {
+                      cancelReply();
+                      // The button is gone with the strip: focus goes to the box.
+                      box?.focus();
+                    }}
+                  >
+                    {m().cancelReply}
+                  </button>
+                </p>
+              )}
+            </Show>
             <div class="composer-box">
               <textarea
                 ref={box}
@@ -390,12 +457,15 @@ export default function App() {
                 }}
                 maxLength={MAX_QUESTION_CHARS}
                 rows="1"
-                aria-label={m().placeholder}
-                placeholder={m().placeholder}
+                aria-label={replying() === null ? m().placeholder : m().replyPlaceholder}
+                aria-describedby={replying() === null ? undefined : "replying-to"}
+                placeholder={replying() === null ? m().placeholder : m().replyPlaceholder}
                 disabled={waiting()}
               />
               <button type="submit" class="send" disabled={waiting() || !draft().trim()}>
-                <span class="send-label">{waiting() ? m().judging : m().ask}</span>
+                <span class="send-label">
+                  {waiting() ? m().judging : replying() === null ? m().ask : m().sendReply}
+                </span>
                 <Show
                   when={waiting()}
                   fallback={
@@ -551,6 +621,8 @@ function SourceOffer(props: { m: Messages; about: About | null }) {
 function Reply(props: {
   m: Messages;
   reply: ApiReply;
+  /** The question it answers, named when someone replies to it. */
+  question: string;
   onPick: (span: string, name: string) => void;
   onRetry: () => void;
   waiting: boolean;
@@ -561,8 +633,26 @@ function Reply(props: {
         <Match when={props.reply.kind === "answer" && props.reply}>
           {(r) => (
             <>
-              <Answer m={props.m} answer={r()} />
-              <Show when={r().call}>{(call) => <RateAnswer m={props.m} call={call()} />}</Show>
+              <Answer m={props.m} answer={r()} reply={r().reply_to !== undefined} />
+              <Show when={r().call}>
+                {(call) => (
+                  <>
+                    {/* A reply is not rated: it says where a wrong answer is. */}
+                    <Show
+                      when={r().reply_to === undefined}
+                      fallback={<p class="msg-meta reply-note">{props.m.replyNotRated}</p>}
+                    >
+                      <RateAnswer m={props.m} call={call()} />
+                    </Show>
+                    <ReplyButton
+                      m={props.m}
+                      call={call()}
+                      depth={r().depth ?? 1}
+                      question={props.question}
+                    />
+                  </>
+                )}
+              </Show>
             </>
           )}
         </Match>

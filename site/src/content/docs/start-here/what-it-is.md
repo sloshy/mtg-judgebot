@@ -48,7 +48,9 @@ For every question answered, an instance stores:
   app or an agent
 - on Discord, the asker's user id and username
 - whether it was asked private
-- the ids of the rules, rulings and cards it was answered from.
+- the ids of the rules, rulings and cards it was answered from
+- for a reply, the answer it replies to, and on Discord the id of the message the bot
+  posted (so a reply to that message can be matched to it).
 
 A Discord question asked with `/judge-private` is stored too, but only the operator can
 see it: it is never shown to anyone else, never read as another question's history and
@@ -59,7 +61,9 @@ presses a rating button, the instance stores their Discord user id, the score an
 the web app stores the browser tab's session id instead of a user id, the name the rater
 typed if any, and the address and browser it came from, which are cleared after
 `FEEDBACK_IP_DAYS` (default 90). It stores nothing else. The bot receives only its own
-slash commands and button presses, never channel messages.
+slash commands and button presses, never channel messages, unless the operator has
+turned replies on. Discord then sends it the messages of the channels it can see. It
+reads one only when it is a reply to one of its answers, and stores only that reply.
 
 Every answered question not asked private is listed on the web app's public feed, with
 the Discord asker's username, unless the operator turns it off (`JUDGE_FEED=false`).

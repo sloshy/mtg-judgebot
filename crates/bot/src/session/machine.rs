@@ -25,9 +25,10 @@ use std::sync::LazyLock;
 
 use async_trait::async_trait;
 use judge_core::{
-    AnswerableSource, CallId, Context, Extraction, JudgeError, MAX_ANSWER_CHARS, Origin, Qa,
-    Question, RejectedAttempt, Rejection, Resolver, Retriever, RuleChunk, RuleId, Source,
-    Unvalidated, Validated, Verdict, Visibility, judge::collect_resolved,
+    AnswerableSource, CallId, Context, Extraction, JudgeError, MAX_ANSWER_CHARS, Origin, Preceding,
+    Qa, Question, RejectedAttempt, Rejection, ReplyRefused, ReplyTo, Resolver, Retriever,
+    RuleChunk, RuleId, Source, Unvalidated, Validated, Verdict, Visibility,
+    judge::collect_resolved,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -162,8 +163,12 @@ pub enum Stage {
     /// Steps 1–3 are the agent's: it owes an [`Extraction`].
     AwaitingExtraction {
         /// Thread history handed to the extraction prompt and, later, to the
-        /// synthesis material.
+        /// synthesis material. Empty for a reply.
         history: Vec<Qa>,
+        /// The chain the question replies to, when it is a reply: handed to
+        /// both prompts in the history's place.
+        #[serde(default)]
+        reply: Option<ReplyTo>,
     },
     /// Steps 1–4 are done; the agent owes a verdict.
     AwaitingVerdict {
@@ -275,6 +280,10 @@ pub enum SessionError {
     /// The input broke a size or shape rule; the session is unchanged.
     #[error("{0}")]
     Invalid(String),
+    /// The question is a reply this caller may not make
+    /// ([`judge_core::ReplyDepth::admit`]); no session was begun.
+    #[error(transparent)]
+    Reply(#[from] ReplyRefused),
     /// The `lookup_rules` round was already spent (or forfeited by a retry).
     #[error("the one lookup_rules round has already been used")]
     LookupUsed,
@@ -340,6 +349,14 @@ impl Stage {
     }
 }
 
+/// What a session's question follows, as the pipeline takes it.
+fn preceding(history: &[Qa], reply: Option<&ReplyTo>) -> Preceding {
+    reply.map_or_else(
+        || Preceding::Thread(history.to_vec()),
+        |to| Preceding::Reply(to.clone()),
+    )
+}
+
 static EXTRACTION_SCHEMA: LazyLock<serde_json::Value> = LazyLock::new(extract::schema);
 static VERDICT_SCHEMA: LazyLock<serde_json::Value> = LazyLock::new(|| {
     serde_json::to_value(schemars::schema_for!(Verdict<Unvalidated>)).unwrap_or_default()
@@ -355,7 +372,7 @@ impl Session {
         thread: AgentThread,
         text: String,
         visibility: Visibility,
-        history: Vec<Qa>,
+        preceding: Preceding,
     ) -> Result<Self, SessionError> {
         if text.trim().is_empty() {
             return Err(SessionError::Invalid("question must not be empty".into()));
@@ -372,7 +389,16 @@ impl Session {
                 text,
             },
             visibility,
-            stage: Stage::AwaitingExtraction { history },
+            stage: match preceding {
+                Preceding::Thread(history) => Stage::AwaitingExtraction {
+                    history,
+                    reply: None,
+                },
+                Preceding::Reply(to) => Stage::AwaitingExtraction {
+                    history: Vec::new(),
+                    reply: Some(to),
+                },
+            },
         })
     }
 
@@ -384,12 +410,13 @@ impl Session {
         &self,
         history_turns: usize,
     ) -> Result<ExtractionPrompt, SessionError> {
-        let Stage::AwaitingExtraction { history } = &self.stage else {
+        let Stage::AwaitingExtraction { history, reply } = &self.stage else {
             return Err(self.wrong_stage("awaiting_extraction"));
         };
+        let preceding = preceding(history, reply.as_ref());
         Ok(ExtractionPrompt {
             system: extract::system_prompt(),
-            user: extract::user_turn(&self.question, history, history_turns),
+            user: extract::user_turn(&self.question, &preceding, history_turns),
             schema: EXTRACTION_SCHEMA.clone(),
         })
     }
@@ -409,7 +436,7 @@ impl Session {
         harness: Harness,
         budget: &Budget,
     ) -> Result<Extracted, SessionError> {
-        let Stage::AwaitingExtraction { history } = &self.stage else {
+        let Stage::AwaitingExtraction { history, reply } = &self.stage else {
             return Err(self.wrong_stage("awaiting_extraction"));
         };
         check_extraction(&e)?;
@@ -421,13 +448,20 @@ impl Session {
         for span in &e.card_spans {
             resolutions.push(resolver.resolve(span).await?);
         }
-        let cards = collect_resolved(resolutions)?;
+        let mut cards = collect_resolved(resolutions)?;
+        if let Some(to) = reply {
+            judge_core::with_chain_cards(&mut cards, to);
+        }
         // A session's run is not recorded (its model is the agent), so the
         // query embedding's charge goes nowhere; the spend cap still counts it.
         let mut ctx = retriever
             .retrieve(&self.question, &cards, &e, &judge_core::Tally::new())
             .await?;
-        ctx.history.clone_from(history);
+        // As `judge()` does: the chain in the history's place for a reply.
+        match reply {
+            Some(to) => judge_core::continue_chain(&mut ctx, to, retriever).await?,
+            None => ctx.history.clone_from(history),
+        }
         let prompt = synthesis_prompt(&self.question, &ctx, None, true, harness, budget);
         self.stage = Stage::AwaitingVerdict {
             source,
@@ -889,10 +923,10 @@ mod tests {
             AgentThread::new(),
             "does lifelink stack?".into(),
             Visibility::Public,
-            vec![Qa {
+            Preceding::Thread(vec![Qa {
                 question: "earlier".into(),
                 answer: "yes".into(),
-            }],
+            }]),
         )?)
     }
 
@@ -954,7 +988,7 @@ mod tests {
                 AgentThread::new(),
                 long,
                 Visibility::Public,
-                vec![]
+                Preceding::none()
             ),
             Err(SessionError::Invalid(_))
         ));
@@ -964,7 +998,7 @@ mod tests {
                 AgentThread::new(),
                 "  ".into(),
                 Visibility::Public,
-                vec![]
+                Preceding::none()
             ),
             Err(SessionError::Invalid(_))
         ));
@@ -1328,6 +1362,105 @@ mod tests {
     /// The whole machine round-trips through JSON, which is how the store
     /// holds it — with a populated context, and at every stage including a
     /// leaf citation hydrated during validation.
+    /// A session begun as a reply is the pipeline's reply path in pull
+    /// mode: the chain in both prompts, its cards in the material, a verdict
+    /// that adds no citation accepted, and all of it stored between steps.
+    #[tokio::test]
+    async fn a_reply_session_is_answered_from_its_chain() -> anyhow::Result<()> {
+        let p = ports();
+        let turn = judge_core::Turn {
+            call: CallId::new(Uuid::from_u128(40)),
+            question: "does lifelink stack?".into(),
+            answer: "No, multiple instances are redundant.".into(),
+            citations: vec![Citation::Rule {
+                id: rid("702.15")?,
+                quote: judge_core::Quote::try_new(BODY)?,
+            }],
+        };
+        let chain = judge_core::Chain::new(
+            NonEmpty::new(turn),
+            vec![card(2, "Urza's Saga")],
+            false,
+            "agent:elsewhere".into(),
+        );
+        let to = judge_core::ReplyDepth::parse(Some("2"))
+            .map_err(|e| anyhow::anyhow!(e.0))?
+            .admit(chain, &Origin::AgentSession(Visibility::Public), "agent:t")?;
+        let mut s = Session::begin(
+            SessionId::new(),
+            AgentThread::new(),
+            "so two instances gain life once?".into(),
+            Visibility::Public,
+            Preceding::Reply(to),
+        )?;
+        let roundtrip = |s: &Session| -> anyhow::Result<Session> {
+            Ok(serde_json::from_str(&serde_json::to_string(s)?)?)
+        };
+        assert_eq!(roundtrip(&s)?, s);
+        let prompt = s.extraction_prompt(5)?;
+        assert!(
+            prompt.user.contains("## The conversation being replied to")
+                && prompt.user.contains("Q: does lifelink stack?"),
+            "{}",
+            prompt.user
+        );
+        let Extracted::Ready(prompt) = s
+            .submit_extraction(
+                extraction(&[], Source::Cr),
+                &p,
+                &p,
+                Harness::Mcp,
+                &Budget::default(),
+            )
+            .await?
+        else {
+            anyhow::bail!("expected the synthesis prompt");
+        };
+        assert!(
+            prompt.material.contains("### Urza's Saga"),
+            "the chain's card: {}",
+            prompt.material
+        );
+        assert!(
+            prompt
+                .material
+                .contains("Already cited by A1:\n- rule 702.15:"),
+            "{}",
+            prompt.material
+        );
+        assert!(
+            prompt.question.contains("# Replying"),
+            "{}",
+            prompt.question
+        );
+        assert_eq!(roundtrip(&s)?, s, "with the chain in the stored material");
+        // The lookup for the chain's cited rule is not the agent's one round.
+        let again = s.synthesis_prompt(Harness::Mcp, &Budget::default())?;
+        assert!(again.lookup_available);
+        // It cites what the conversation already shows, and keeps none of it.
+        let again = Verdict::new(
+            "Yes. As the rule already quoted says, the life is gained once.".into(),
+            Confidence::High,
+            vec![Citation::Rule {
+                id: rid("702.15")?,
+                quote: judge_core::Quote::try_new("causes its controller to gain that much life")?,
+            }],
+            Category::Combat,
+        );
+        let v = s
+            .submit_verdict(again, &p, Harness::Mcp, &Budget::default())
+            .await?;
+        assert!(v.citations().is_empty());
+        assert_eq!(v.in_reply_to().map(|r| r.depth.get()), Some(2));
+        let back = roundtrip(&s)?;
+        assert_eq!(
+            back.accepted().and_then(|v| v.in_reply_to()).map(|r| r.to),
+            Some(CallId::new(Uuid::from_u128(40))),
+            "a stored reply is still a reply when it is persisted"
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     async fn the_session_survives_serialization_at_every_stage() -> anyhow::Result<()> {
         let p = ports();

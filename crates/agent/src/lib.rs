@@ -56,7 +56,9 @@ use judge_bot::{
     session::{PersistCall, Sessions},
     synth::Harness,
 };
-use judge_core::{CallStore, Deps, Operator, Origin, Resolver, Retriever, SourceOffer, Visibility};
+use judge_core::{
+    CallStore, Deps, Operator, Origin, ReplyDepth, Resolver, Retriever, SourceOffer, Visibility,
+};
 use sqlx::PgPool;
 use tokio::sync::Semaphore;
 
@@ -196,6 +198,8 @@ pub struct Toolbox {
     permits: Arc<Semaphore>,
     meter: Option<Mutex<Meter>>,
     history_len: usize,
+    /// How long a conversation of replies may be (`JUDGE_REPLY_DEPTH`).
+    reply_depth: ReplyDepth,
     /// What `about` and the MCP instructions say about where this
     /// instance's source is.
     offer: SourceOffer,
@@ -233,6 +237,9 @@ pub struct Options {
     pub judge_quota: Option<Quota>,
     /// Thread history length.
     pub history_len: usize,
+    /// How long a conversation of replies may be (`Config::reply_depth`);
+    /// [`ReplyDepth::OFF`] refuses every `reply_to`.
+    pub reply_depth: ReplyDepth,
     /// The source offer (`Config::source_offer`).
     pub offer: SourceOffer,
     /// Who runs this instance (`Config::operator`). Optional here because a
@@ -265,7 +272,8 @@ impl Toolbox {
             Arc::clone(&calls) as Arc<dyn PersistCall>,
             opts.transport.harness(),
         )
-        .with_history_len(opts.history_len);
+        .with_history_len(opts.history_len)
+        .with_reply_depth(opts.reply_depth);
         let calls: Arc<dyn CallStore> = calls;
         let pipeline = opts.models.map(|models| Pipeline {
             deps: judge_bot::build_deps_with(pool, &models, opts.vectors, &opts.deps_config),
@@ -296,6 +304,7 @@ impl Toolbox {
                 })
             }),
             history_len: opts.history_len,
+            reply_depth: opts.reply_depth,
             offer: opts.offer,
             operator: opts.operator,
         }
@@ -387,6 +396,7 @@ impl Toolbox {
                 permits: Arc::new(Semaphore::new(concurrency)),
                 judge_quota: None,
                 history_len: DEFAULT_HISTORY,
+                reply_depth: config.reply_depth(),
                 offer: config.source_offer().clone(),
                 operator: config.operator().clone(),
             },

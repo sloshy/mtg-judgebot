@@ -1,9 +1,12 @@
 //! `judge-cli` — every agent operation as a subcommand printing JSON.
 //!
 //! ```text
-//! judge-cli judge <question> [--thread T] [--pin "span=Full Name"]...   # built-in pipeline (API spend;
-//!                                                                       #  own JUDGE_MAX_USD per invocation)
-//! judge-cli begin <question> [--thread T]      # start a session; prints the extraction prompt
+//! judge-cli judge <question> [--thread T] [--pin "span=Full Name"]... [--reply-to CALL]
+//!                                              # built-in pipeline (API spend; own JUDGE_MAX_USD
+//!                                              #  per invocation); --reply-to makes the question a
+//!                                              #  reply to a stored call (JUDGE_REPLY_DEPTH)
+//! judge-cli begin <question> [--thread T] [--reply-to CALL]
+//!                                              # start a session; prints the extraction prompt
 //! judge-cli prompt <session>                   # re-read the current step's prompt
 //! judge-cli status <session>
 //! judge-cli extract <session> <file|->         # submit the extraction JSON; prints the synthesis prompt
@@ -134,6 +137,7 @@ const FLAGS: &[(&str, bool)] = &[
     ("--from", true),
     ("--to", true),
     ("--pin", true),
+    ("--reply-to", true),
     ("--persist", false),
     ("--private", false),
     ("--public", false),
@@ -159,6 +163,7 @@ struct Args {
     from: Option<String>,
     to: Option<String>,
     pins: Vec<String>,
+    reply_to: Option<String>,
     persist: bool,
     private: bool,
     public: bool,
@@ -207,6 +212,7 @@ fn split_args(tokens: Vec<String>) -> Result<Args> {
             ("--from", Some(v)) => out.from = Some(v),
             ("--to", Some(v)) => out.to = Some(v),
             ("--pin", Some(v)) => out.pins.push(v),
+            ("--reply-to", Some(v)) => out.reply_to = Some(v),
             ("--persist", None) => out.persist = true,
             ("--private", None) => out.private = true,
             ("--public", None) => out.public = true,
@@ -296,6 +302,21 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command> {
         "search" | "failures" => uses(false, true, false, false, false)?,
         _ => uses(false, false, false, false, false)?,
     }
+    // Only a question can be a reply.
+    anyhow::ensure!(
+        matches!(cmd.as_str(), "judge" | "begin") || a.reply_to.is_none(),
+        "{cmd} does not take --reply-to; {USAGE}"
+    );
+    let reply_to = || -> Result<Option<CallId>> {
+        a.reply_to
+            .as_deref()
+            .map(|raw| {
+                raw.parse::<uuid::Uuid>()
+                    .map(CallId::new)
+                    .map_err(|_| anyhow::anyhow!("--reply-to: {raw:?} is not a call id (a uuid)"))
+            })
+            .transpose()
+    };
     // The lists' own flags, on them alone.
     let stats = cmd == "stats";
     let calls = cmd == "calls";
@@ -373,6 +394,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command> {
                 thread: thread()?,
                 pins,
                 private: a.private,
+                reply_to: reply_to()?,
             })
         }
         "begin" => {
@@ -381,6 +403,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command> {
                 question: positional(0)?.clone(),
                 thread: thread()?,
                 private: a.private,
+                reply_to: reply_to()?,
             })
         }
         "prompt" => {
@@ -848,6 +871,51 @@ mod tests {
         };
         assert!(persist);
         assert_eq!(input, "v.json");
+        Ok(())
+    }
+
+    /// `--reply-to` names the call a question replies to, on the two
+    /// commands that ask one, and nothing but a call id.
+    #[test]
+    fn a_question_may_reply_to_a_stored_call() -> Result<()> {
+        let call = "0b6a0f4e-1c5b-4a2e-9d3e-7f4c1b2a3d4e";
+        let id = CallId::new(call.parse()?);
+        let Command::Judge(j) = parse(&["judge", "are you sure?", "--reply-to", call])? else {
+            anyhow::bail!("judge")
+        };
+        assert_eq!(
+            (j.question.as_str(), j.reply_to),
+            ("are you sure?", Some(id))
+        );
+        let Command::Begin(b) = parse(&["begin", "--reply-to", call, "are you sure?"])? else {
+            anyhow::bail!("begin")
+        };
+        assert_eq!(b.reply_to, Some(id));
+        let Command::Begin(b) = parse(&["begin", "a question of its own"])? else {
+            anyhow::bail!("begin")
+        };
+        assert_eq!(b.reply_to, None);
+        let not_a_call = parse(&["judge", "q?", "--reply-to", "the last one"])
+            .err()
+            .map(|e| e.to_string());
+        assert!(
+            not_a_call
+                .as_deref()
+                .is_some_and(|e| e.contains("--reply-to")),
+            "{not_a_call:?}"
+        );
+        for line in [
+            &["search", "lifelink", "--reply-to", call][..],
+            &["calls", "--reply-to", call],
+            &["persist", call, "--reply-to", call],
+        ] {
+            let e = parse(line).err().map(|e| e.to_string());
+            assert!(
+                e.as_deref()
+                    .is_some_and(|e| e.contains("does not take --reply-to")),
+                "{line:?}: {e:?}"
+            );
+        }
         Ok(())
     }
 

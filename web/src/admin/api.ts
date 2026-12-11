@@ -218,6 +218,8 @@ export interface CallDetail {
   thread: string;
   locale: string;
   session: string | null;
+  /** The call it replies to, for a reply. Absent from an older server. */
+  reply_to?: string | null;
   question: string;
   answer: string;
   confidence: "low" | "medium" | "high";

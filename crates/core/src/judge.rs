@@ -6,9 +6,9 @@ use futures::future::try_join_all;
 use nonempty::NonEmpty;
 
 use crate::{
-    Ambiguous, Card, Context, Extractor, FailedCall, JudgeError, MatchedVia, Origin, Qa, Question,
-    RejectedAttempt, Rejection, Resolution, Resolver, Retriever, Synthesizer, Tally, Validated,
-    Verdict,
+    Ambiguous, Card, Context, Extractor, FailedCall, JudgeError, MatchedVia, Origin, Preceding,
+    Question, RejectedAttempt, Rejection, ReplyTo, Resolution, Resolver, Retriever, RuleId,
+    Synthesizer, Tally, Validated, Verdict,
 };
 
 /// The ports `judge()` needs. `CallStore` is deliberately absent: persisting
@@ -25,18 +25,19 @@ pub struct Deps {
     pub synthesizer: Arc<dyn Synthesizer>,
 }
 
-/// Answer `q`. Returns a verdict whose citations were checked against
-/// Context. Every model call and embedding is billed to `tally`.
+/// Answer `q`, asked after `preceding`: its thread's recent calls, or the
+/// chain it replies to. Returns a verdict whose citations were checked
+/// against Context. Every model call and embedding is billed to `tally`.
 ///
 /// # Errors
 /// See [`JudgeError`]. Ambiguity and not-found are reported for *all* spans at once.
 pub async fn judge(
     deps: &Deps,
     q: &Question,
-    history: &[Qa],
+    preceding: &Preceding,
     tally: &Tally,
 ) -> Result<Verdict<Validated>, JudgeError> {
-    judge_traced(deps, q, history, tally).await.result
+    judge_traced(deps, q, preceding, tally).await.result
 }
 
 /// What [`judge_traced`] saw on the way to its result.
@@ -85,9 +86,14 @@ impl Traced {
 /// [`judge`], also reporting the first attempt's rejection. For the eval
 /// harness, which measures how often and why the retry runs; the interfaces
 /// call [`judge`].
-pub async fn judge_traced(deps: &Deps, q: &Question, history: &[Qa], tally: &Tally) -> Traced {
+pub async fn judge_traced(
+    deps: &Deps,
+    q: &Question,
+    preceding: &Preceding,
+    tally: &Tally,
+) -> Traced {
     let mut seen = Seen::default();
-    let result = run(deps, q, history, tally, &mut seen).await;
+    let result = run(deps, q, preceding, tally, &mut seen).await;
     Traced {
         result,
         first_rejection: seen.first_rejection,
@@ -107,11 +113,11 @@ struct Seen {
 async fn run(
     deps: &Deps,
     q: &Question,
-    history: &[Qa],
+    preceding: &Preceding,
     tally: &Tally,
     seen: &mut Seen,
 ) -> Result<Verdict<Validated>, JudgeError> {
-    let e = deps.extractor.extract(q, history, tally).await?;
+    let e = deps.extractor.extract(q, preceding, tally).await?;
     // The verdict's source is stamped from here, not reported by the synthesis
     // model: `validate` takes an `AnswerableSource`, so this is the only way in.
     let source = e
@@ -119,10 +125,16 @@ async fn run(
         .answerable()
         .ok_or(JudgeError::OutOfScope(e.source))?;
     let resolutions = try_join_all(e.card_spans.iter().map(|s| deps.resolver.resolve(s))).await?;
-    let cards = collect_resolved(resolutions)?;
+    let mut cards = collect_resolved(resolutions)?;
+    if let Some(to) = preceding.reply() {
+        with_chain_cards(&mut cards, to);
+    }
     let retrieved = deps.retriever.retrieve(q, &cards, &e, tally).await?;
     let ctx = seen.context.insert(retrieved);
-    ctx.history = history.to_vec();
+    match preceding {
+        Preceding::Thread(history) => ctx.history.clone_from(history),
+        Preceding::Reply(to) => continue_chain(ctx, to, deps.retriever.as_ref()).await?,
+    }
 
     // ARCHITECTURE §3 step 5: BadCitation (or an empty verdict, or a misused
     // tool round) ⇒ retry once, telling the model what was wrong, then error.
@@ -156,6 +168,91 @@ async fn run(
         .await?;
     seen.attempts.push(retry.answer().to_owned());
     retry.validate(ctx, source)
+}
+
+/// The most cards a reply takes from its chain. A chain's cards are its
+/// last call's, which took its own chain's in turn, so without a bound a
+/// long conversation's material (each card's text and rulings) only grows.
+pub const MAX_CHAIN_CARDS: usize = 8;
+
+/// The most rules a reply's material leads with for its chain's citations
+/// ([`continue_chain`]): whole rules (`702.15` with its sub-rules), the
+/// nearest calls' first. Past it, what an older call cited is in the
+/// material only if retrieval brings it, and is inherited only then.
+pub const MAX_CHAIN_RULES: usize = 6;
+
+/// Add the cards a reply's chain was answered from to those the reply
+/// itself named, which stay first; at most [`MAX_CHAIN_CARDS`] of them. A
+/// reply seldom names a card ("what if it had flying?"), and its answer is
+/// still about the chain's.
+pub fn with_chain_cards(cards: &mut Vec<Card>, to: &ReplyTo) {
+    let mut added = 0;
+    for card in to.cards() {
+        if added == MAX_CHAIN_CARDS {
+            break;
+        }
+        if !cards.iter().any(|c| c.id == card.id) {
+            cards.push(card.clone());
+            added += 1;
+        }
+    }
+}
+
+/// Make `ctx` a reply's material: the chain in place of the thread's
+/// history, and the rules the chain cites ahead of what retrieval ranked, so
+/// its citations can be inherited ([`Context::inherited`]) and the model can
+/// read them. Each cited rule leads whole, with its sub-rules: a reply is
+/// most often about the sub-rule next to the one already quoted. At most
+/// [`MAX_CHAIN_RULES`] rules, the nearest calls' first. A call of the chain
+/// that retrieval found as a prior call is taken out of the examples. A
+/// rule that no longer exists is simply not there, and what cited it is not
+/// inherited.
+///
+/// Shared by [`judge`] and the agent-driven session, which build the same
+/// material.
+///
+/// # Errors
+/// Whatever `lookup_rules` fails with.
+pub async fn continue_chain(
+    ctx: &mut Context,
+    to: &ReplyTo,
+    retriever: &dyn Retriever,
+) -> Result<(), JudgeError> {
+    // The rules the cited ids belong to, nearest call's first.
+    let rule = |id: &RuleId| crate::verdict::rule_of(id.as_ref()).to_owned();
+    let mut rules: Vec<String> = Vec::new();
+    let cited: Vec<RuleId> = to
+        .rule_ids()
+        .into_iter()
+        .filter(|id| {
+            let of = rule(id);
+            if !rules.contains(&of) && rules.len() < MAX_CHAIN_RULES {
+                rules.push(of.clone());
+            }
+            rules.contains(&of)
+        })
+        .collect();
+    if !cited.is_empty() {
+        // A lookup of a sub-rule returns its row and its whole rule's.
+        let mut led = retriever.lookup_rules(&cited).await?;
+        led.retain(|chunk| rules.contains(&rule(&chunk.id)));
+        // By rule, nearest call's first; a rule's own row ahead of its
+        // sub-rules', which the material folds into it.
+        led.sort_by_key(|chunk| {
+            (
+                rules.iter().position(|r| *r == rule(&chunk.id)),
+                chunk.parent_id.is_some(),
+            )
+        });
+        ctx.lead_rules(led);
+    }
+    // A call of the chain is the conversation, not an example of an earlier
+    // answer: shown as a prior call it could be cited in support of itself.
+    let chain = to.calls();
+    ctx.prior.retain(|p| !chain.contains(&p.id));
+    ctx.history.clear();
+    ctx.reply = Some(to.clone());
+    Ok(())
 }
 
 /// Turn per-span resolutions into cards, or the first blocking error.
@@ -256,7 +353,7 @@ mod tests {
     use super::*;
     use crate::{
         CardId, Category, CategoryGuess, Citation, Confidence, Context, CrVersion, EmptyVerdict,
-        Extraction, Face, Layout, MatchedVia, RuleChunk, RuleId, Source, Unvalidated,
+        Extraction, Face, Layout, MatchedVia, Qa, RuleChunk, RuleId, Source, Unvalidated,
     };
     use async_trait::async_trait;
     use std::{
@@ -510,7 +607,7 @@ mod tests {
         async fn extract(
             &self,
             _q: &Question,
-            _h: &[Qa],
+            _p: &Preceding,
             _t: &Tally,
         ) -> Result<Extraction, JudgeError> {
             Ok(Extraction {
@@ -686,17 +783,138 @@ mod tests {
             question: "q0".into(),
             answer: "a0".into(),
         }];
-        let v = futures::executor::block_on(judge(&d, &q(), &history, &Tally::new()))?;
+        let v = futures::executor::block_on(judge(
+            &d,
+            &q(),
+            &Preceding::Thread(history.clone()),
+            &Tally::new(),
+        ))?;
         assert_eq!(v.cr_version().as_ref(), "20250801");
         assert_eq!(v.source(), Source::Cr);
         assert_eq!(synth.seen(), vec![(1, None)]);
         Ok(())
     }
 
+    /// Returns a rule for `lookup_rules`, as the store would for a rule a
+    /// chain cited, and records the cards it was asked to retrieve for.
+    struct ChainRetriever(Mutex<Vec<String>>);
+    #[async_trait]
+    impl Retriever for ChainRetriever {
+        async fn retrieve(
+            &self,
+            q: &Question,
+            cards: &[Card],
+            e: &Extraction,
+            t: &Tally,
+        ) -> Result<Context, JudgeError> {
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .extend(cards.iter().map(|c| c.name.clone()));
+            let mut ctx = StubRetriever.retrieve(q, cards, e, t).await?;
+            ctx.cards = cards.to_vec();
+            // The question being replied to, found again as a rated example.
+            ctx.prior = vec![crate::PriorCall {
+                id: crate::CallId::new(Uuid::from_u128(40)),
+                question: "q0".into(),
+                answer: "a0".into(),
+                category: Category::KeywordAbilities,
+                citations: vec![],
+                cr_version: CrVersion::try_new("20250801".to_owned())
+                    .map_err(anyhow::Error::from)?,
+                rating: 3.0,
+                rating_count: 1,
+            }];
+            Ok(ctx)
+        }
+        async fn lookup_rules(&self, ids: &[RuleId]) -> Result<Vec<RuleChunk>, JudgeError> {
+            Ok(ids
+                .iter()
+                .filter(|id| id.as_ref() == "510.2")
+                .map(|id| RuleChunk {
+                    id: id.clone(),
+                    parent_id: None,
+                    subsection: id.clone(),
+                    heading: "Combat damage".into(),
+                    body: "combat damage is dealt simultaneously".into(),
+                    examples: vec![],
+                    cr_version: CrVersion::try_new("20250801".to_owned())
+                        .unwrap_or_else(|_| unreachable!("a constant date")),
+                })
+                .collect())
+        }
+    }
+
+    /// A reply is answered from its chain: the chain's cards, the rules it
+    /// cited ahead of the retrieved ones, the chain in place of the thread's
+    /// history, and a verdict that keeps no citation its chain already shows.
+    #[test]
+    fn a_reply_is_judged_from_its_chain() -> Result<(), Box<dyn std::error::Error>> {
+        let (mut d, synth) = deps(vec!["gain that much life"]);
+        let retriever = Arc::new(ChainRetriever(Mutex::new(vec![])));
+        d.retriever = retriever.clone();
+        let cited = |id: &str, quote: &str| -> Result<Citation, Box<dyn std::error::Error>> {
+            Ok(Citation::Rule {
+                id: RuleId::try_new(id.to_owned())?,
+                quote: crate::Quote::try_new(quote)?,
+            })
+        };
+        let turn = crate::Turn {
+            call: crate::CallId::new(Uuid::from_u128(40)),
+            question: "q0".into(),
+            answer: "a0".into(),
+            citations: vec![
+                cited("510.2", "dealt simultaneously")?,
+                // No longer in the rules: not inherited, and nothing fails.
+                cited("999.1", "a rule that was removed")?,
+                // What the reply cites again: retrieved, so inherited.
+                cited("702.15b", "gain that much life")?,
+            ],
+        };
+        let chain = crate::Chain::new(
+            NonEmpty::new(turn),
+            vec![card(5, "Serra Angel")],
+            false,
+            "t".into(),
+        );
+        let to = crate::ReplyDepth::parse(Some("2"))
+            .map_err(|e| e.0)?
+            .admit(chain, &crate::Origin::Web, "t")?;
+        let traced = futures::executor::block_on(judge_traced(
+            &d,
+            &q(),
+            &Preceding::Reply(to),
+            &Tally::new(),
+        ));
+        let v = traced.result.map_err(|e| e.to_string())?;
+        assert!(v.citations().is_empty());
+        assert_eq!(v.in_reply_to().map(|r| r.depth.get()), Some(2));
+        assert_eq!(v.cards().len(), 1, "the chain's card is the reply's");
+        let ctx = traced.context.ok_or("no context")?;
+        let ids: Vec<&str> = ctx.rules.iter().map(|r| r.id.as_ref()).collect();
+        assert_eq!(ids, ["510.2", "702.15b"], "the cited rule leads");
+        assert!(ctx.history.is_empty());
+        assert_eq!(ctx.inherited().len(), 2);
+        assert!(
+            ctx.prior.is_empty(),
+            "the call replied to is not also an example to cite"
+        );
+        assert_eq!(
+            *retriever.0.lock().unwrap_or_else(PoisonError::into_inner),
+            ["Serra Angel"]
+        );
+        assert_eq!(
+            synth.seen().len(),
+            1,
+            "no retry: citing what is shown is an answer"
+        );
+        Ok(())
+    }
+
     #[test]
     fn verdict_source_comes_from_the_extraction() -> Result<(), JudgeError> {
         let (d, _) = deps_from(Source::Commander, vec!["gain that much life"]);
-        let v = futures::executor::block_on(judge(&d, &q(), &[], &Tally::new()))?;
+        let v = futures::executor::block_on(judge(&d, &q(), &Preceding::none(), &Tally::new()))?;
         assert_eq!(v.source(), Source::Commander);
         Ok(())
     }
@@ -705,7 +923,7 @@ mod tests {
     fn unanswerable_sources_stop_before_synthesis() {
         for source in [Source::OutOfScope, Source::Tournament] {
             let (d, synth) = deps_from(source, vec!["gain that much life"]);
-            let r = futures::executor::block_on(judge(&d, &q(), &[], &Tally::new()));
+            let r = futures::executor::block_on(judge(&d, &q(), &Preceding::none(), &Tally::new()));
             assert!(matches!(r, Err(JudgeError::OutOfScope(s)) if s == source));
             assert!(
                 synth.seen().is_empty(),
@@ -717,7 +935,7 @@ mod tests {
     #[test]
     fn bad_citation_retries_once_with_the_rejected_citation() -> Result<(), JudgeError> {
         let (d, synth) = deps(vec!["not in the rule", "gain that much life"]);
-        let v = futures::executor::block_on(judge(&d, &q(), &[], &Tally::new()))?;
+        let v = futures::executor::block_on(judge(&d, &q(), &Preceding::none(), &Tally::new()))?;
         assert_eq!(v.citations().len(), 1);
         let seen = synth.seen();
         assert_eq!(seen.len(), 2);
@@ -756,7 +974,12 @@ mod tests {
             question: "q0".into(),
             answer: "a0".into(),
         }];
-        let traced = futures::executor::block_on(judge_traced(&d, &q(), &history, &Tally::new()));
+        let traced = futures::executor::block_on(judge_traced(
+            &d,
+            &q(),
+            &Preceding::Thread(history.clone()),
+            &Tally::new(),
+        ));
         assert!(traced.result.is_ok(), "{:?}", traced.result);
         let ctx = traced
             .context
@@ -764,7 +987,8 @@ mod tests {
         assert_eq!(ctx.history.len(), 1);
         assert_eq!(ctx.tool_round.len(), 1, "the lookup round's rules are kept");
         let (d, _) = deps_from(Source::OutOfScope, vec![]);
-        let traced = futures::executor::block_on(judge_traced(&d, &q(), &[], &Tally::new()));
+        let traced =
+            futures::executor::block_on(judge_traced(&d, &q(), &Preceding::none(), &Tally::new()));
         assert!(traced.context.is_none());
         Ok(())
     }
@@ -772,7 +996,7 @@ mod tests {
     #[test]
     fn empty_verdict_retries_once_like_a_bad_citation() -> Result<(), JudgeError> {
         let (d, synth) = deps(vec!["", "gain that much life"]);
-        let v = futures::executor::block_on(judge(&d, &q(), &[], &Tally::new()))?;
+        let v = futures::executor::block_on(judge(&d, &q(), &Preceding::none(), &Tally::new()))?;
         assert_eq!(v.citations().len(), 1);
         let seen = synth.seen();
         assert_eq!(seen.len(), 2);
@@ -782,7 +1006,7 @@ mod tests {
         ));
 
         let (d, _) = deps(vec!["", ""]);
-        let r = futures::executor::block_on(judge(&d, &q(), &[], &Tally::new()));
+        let r = futures::executor::block_on(judge(&d, &q(), &Preceding::none(), &Tally::new()));
         assert!(matches!(
             r,
             Err(JudgeError::EmptyVerdict(EmptyVerdict::NoCitations))
@@ -794,7 +1018,8 @@ mod tests {
     #[test]
     fn a_double_failure_is_traced_with_each_attempts_answer() {
         let (d, _) = deps(vec!["", ""]);
-        let traced = futures::executor::block_on(judge_traced(&d, &q(), &[], &Tally::new()));
+        let traced =
+            futures::executor::block_on(judge_traced(&d, &q(), &Preceding::none(), &Tally::new()));
         assert_eq!(traced.attempts.len(), 2);
         let origin = crate::Origin::Discord {
             asker: crate::Asker::new(std::num::NonZeroU64::MIN, "urza"),
@@ -810,7 +1035,8 @@ mod tests {
         );
         // An answered call is not a failure.
         let (d, _) = deps(vec!["gain that much life"]);
-        let ok = futures::executor::block_on(judge_traced(&d, &q(), &[], &Tally::new()));
+        let ok =
+            futures::executor::block_on(judge_traced(&d, &q(), &Preceding::none(), &Tally::new()));
         assert!(ok.failure(&q(), &crate::Origin::Web).is_none());
     }
 
@@ -820,7 +1046,7 @@ mod tests {
     #[test]
     fn malformed_citation_retries_once_like_a_bad_citation() -> Result<(), JudgeError> {
         let (d, synth) = deps(vec![MALFORMED, "gain that much life"]);
-        let v = futures::executor::block_on(judge(&d, &q(), &[], &Tally::new()))?;
+        let v = futures::executor::block_on(judge(&d, &q(), &Preceding::none(), &Tally::new()))?;
         assert_eq!(v.citations().len(), 1);
         let seen = synth.seen();
         assert_eq!(seen.len(), 2, "exactly one retry");
@@ -837,7 +1063,7 @@ mod tests {
     #[test]
     fn malformed_citation_twice_is_an_error() {
         let (d, synth) = deps(vec![MALFORMED, MALFORMED]);
-        let r = futures::executor::block_on(judge(&d, &q(), &[], &Tally::new()));
+        let r = futures::executor::block_on(judge(&d, &q(), &Preceding::none(), &Tally::new()));
         assert!(matches!(r, Err(JudgeError::MalformedCitation(_))), "{r:?}");
         assert_eq!(synth.seen().len(), 2, "capped at one retry, no loop");
     }
@@ -845,7 +1071,7 @@ mod tests {
     #[test]
     fn bad_citation_twice_is_an_error() {
         let (d, synth) = deps(vec!["bad one", "bad two"]);
-        let r = futures::executor::block_on(judge(&d, &q(), &[], &Tally::new()));
+        let r = futures::executor::block_on(judge(&d, &q(), &Preceding::none(), &Tally::new()));
         assert!(
             matches!(r, Err(JudgeError::BadCitation(Citation::Rule { quote, .. })) if quote.as_ref() == "bad two")
         );
@@ -857,7 +1083,7 @@ mod tests {
     #[test]
     fn tool_misuse_retries_once_like_a_bad_citation() -> Result<(), JudgeError> {
         let (d, synth) = deps(vec![SECOND_ROUND, "gain that much life"]);
-        let v = futures::executor::block_on(judge(&d, &q(), &[], &Tally::new()))?;
+        let v = futures::executor::block_on(judge(&d, &q(), &Preceding::none(), &Tally::new()))?;
         assert_eq!(v.citations().len(), 1);
         let seen = synth.seen();
         assert!(
@@ -868,7 +1094,7 @@ mod tests {
         assert!(synth.retry_answers().is_empty(), "nothing to quote back");
 
         let (d, synth) = deps(vec![SECOND_ROUND, SECOND_ROUND]);
-        let r = futures::executor::block_on(judge(&d, &q(), &[], &Tally::new()));
+        let r = futures::executor::block_on(judge(&d, &q(), &Preceding::none(), &Tally::new()));
         assert!(matches!(r, Err(JudgeError::ToolMisuse(_))), "{r:?}");
         assert_eq!(synth.seen().len(), 2, "capped at one retry");
         Ok(())

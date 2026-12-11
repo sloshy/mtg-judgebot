@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use judge_core::{
     Ambiguous, Card, CardId, CardRef, Citation, Context, DiscordOperator, EXAMPLE_PREFIX, Earlier,
-    FeedbackCategory, Freshness, JudgeError, Locale, RuleChunk, RuleId, Ruling, Score, SourceOffer,
-    Validated, Verdict, source,
+    FeedbackCategory, Freshness, JudgeError, Locale, ReplyDepth, ReplyRefused, RuleChunk, RuleId,
+    Ruling, Score, SourceOffer, Validated, Verdict, source,
 };
 use nonempty::NonEmpty;
 
@@ -65,15 +65,28 @@ pub fn help(
     operator: &DiscordOperator,
     freshness: Option<&Freshness>,
     feed: Feed,
+    replies: ReplyDepth,
 ) -> [String; 2] {
     let m = catalog::messages(locale);
-    let mut privacy = vec![m.help_stored];
+    // What Discord sends the bot depends on whether it answers replies.
+    let receives = if replies.enabled() {
+        m.help_receives_replies
+    } else {
+        m.help_receives
+    };
+    let mut privacy = vec![format!("{}\n{receives}", m.help_stored)];
     if feed.is_on() {
-        privacy.push(m.help_feed);
+        privacy.push(m.help_feed.to_owned());
     }
+    // Said only where a reply is answered.
+    let replying = if replies.enabled() {
+        format!("{}\n\n", (m.help_replies)(replies.get()))
+    } else {
+        String::new()
+    };
     [
         format!(
-            "{}\n\n{}\n\n{}",
+            "{}\n\n{replying}{}\n\n{}",
             m.help_body,
             m.help_disclaimer,
             data(locale, freshness)
@@ -176,6 +189,39 @@ pub fn answer(
         content: with_header(locale, asker, question, &body, symbols),
         citations: fit_lines(locale, &lines, EMBED_DESCRIPTION_LIMIT),
         footer: footer(locale, v),
+    }
+}
+
+/// Render a reply's validated verdict, for a message posted in reply to the
+/// replier's own. Nothing is restated: Discord shows what it replies to. The
+/// citations are only what the reply adds; when it adds none, a line says
+/// the earlier answers' still apply, so the embed is never a footer alone.
+/// The footer ends with the note that a reply is not rated ([`reply_note`]).
+#[must_use]
+pub fn reply(
+    locale: Locale,
+    v: &Verdict<Validated>,
+    ctx: Option<&Context>,
+    symbols: &SymbolTable,
+) -> Answer {
+    let lines: Vec<Rendered> = v
+        .citations()
+        .iter()
+        .map(|c| citation_line(locale, c, ctx, symbols))
+        .collect();
+    let body = match unreleased_note(locale, v.cards()) {
+        Some(note) => format!("{note}{SEPARATOR}{}", v.answer()),
+        None => v.answer().to_owned(),
+    };
+    let citations = if lines.is_empty() {
+        catalog::messages(locale).reply_no_citations.to_owned()
+    } else {
+        fit_lines(locale, &lines, EMBED_DESCRIPTION_LIMIT)
+    };
+    Answer {
+        content: Rendered::substitute(&body, symbols).fit(CONTENT_LIMIT),
+        citations,
+        footer: format!("{}\n{}", footer(locale, v), reply_note(locale)),
     }
 }
 
@@ -766,6 +812,25 @@ pub fn error(locale: Locale, e: &JudgeError) -> String {
         | JudgeError::LlmRefused
         | JudgeError::Upstream(_) => m.failed.to_owned(),
     }
+}
+
+/// The message for a reply that was not admitted ([`judge_core::ReplyDepth::admit`]).
+/// Every interface says the same thing, as for [`error`].
+#[must_use]
+pub fn reply_refused(locale: Locale, refused: ReplyRefused) -> String {
+    let m = catalog::messages(locale);
+    match refused {
+        ReplyRefused::Off => m.replies_off.to_owned(),
+        ReplyRefused::NotFound => m.reply_not_found.to_owned(),
+        ReplyRefused::TooDeep { max } => (m.reply_too_deep)(max.get()),
+    }
+}
+
+/// The note under a reply's answer: it is not rated, and a wrong answer is
+/// reported on the original.
+#[must_use]
+pub fn reply_note(locale: Locale) -> &'static str {
+    catalog::messages(locale).reply_note
 }
 
 fn is_spend_cap(err: &anyhow::Error) -> bool {
@@ -2029,6 +2094,7 @@ mod info_tests {
             &operator,
             Some(&freshness),
             Feed::default(),
+            ReplyDepth::parse(Some("10")).map_err(|e| anyhow::anyhow!(e.0))?,
         );
         for part in &parts {
             assert!(
@@ -2052,6 +2118,9 @@ mod info_tests {
             "**Data.**\n- Comprehensive Rules: 2026-09-25\n- Last successful refresh: ",
             "**What is stored.**",
             "**The feed.**",
+            "**Replies.** Reply to one of my answers",
+            "up to 10 questions with their answers in a conversation",
+            "A reply is stored and listed like a `/judge` question.",
             " days ago\n- Latest refresh: failed",
         ] {
             assert!(help.contains(needle), "{needle}\n{help}");
@@ -2062,8 +2131,31 @@ mod info_tests {
                 .is_some_and(|p| p.ends_with(&license(Locale::En, &offer, &operator))),
             "the second part ends with what /license says"
         );
-        let off = super::help(Locale::En, &offer, &operator, None, Feed::Off).join("\n\n");
+        let off = super::help(
+            Locale::En,
+            &offer,
+            &operator,
+            None,
+            Feed::Off,
+            ReplyDepth::OFF,
+        )
+        .join("\n\n");
         assert!(off.contains("**What is stored.**") && !off.contains("**The feed.**"));
+        assert!(
+            !off.contains("**Replies.**"),
+            "said only where replies are on"
+        );
+        // What Discord sends the bot is said as it is, either way.
+        assert!(
+            off.contains("It receives only its own commands, buttons and forms.")
+                && !off.contains("Discord also sends the bot"),
+            "{off}"
+        );
+        assert!(
+            help.contains("Discord also sends the bot the messages of channels it can see.")
+                && !help.contains("It receives only its own commands"),
+            "{help}"
+        );
         // Without a support address the username stands alone.
         let alone = judge_core::Operator::new(
             Some(judge_core::DiscordUsername::try_new("somejudge")?),

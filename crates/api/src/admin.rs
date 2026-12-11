@@ -600,6 +600,8 @@ pub struct CallView {
     pub locale: String,
     /// The agent session that stored it.
     pub session: Option<Uuid>,
+    /// The call it replies to, for a reply: its page is `/admin/calls/<id>`.
+    pub reply_to: Option<Uuid>,
     /// The question, verbatim.
     pub question: String,
     /// The answer, verbatim.
@@ -643,6 +645,7 @@ pub fn call_view(m: &Messages, call: CallDetail, names: &Names) -> CallView {
         thread: call.thread,
         locale: call.locale,
         session: call.session,
+        reply_to: call.reply_to,
         question: call.question,
         answer: call.answer,
         confidence: call.confidence,
@@ -1051,6 +1054,7 @@ mod tests {
                         thread: "123".into(),
                         locale: "en".into(),
                         session: None,
+                        reply_to: None,
                         question: "a private question".into(),
                         answer: "No.".into(),
                         confidence: Confidence::High,

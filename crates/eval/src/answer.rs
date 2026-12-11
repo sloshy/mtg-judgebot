@@ -542,7 +542,7 @@ pub async fn run(
                 text: q.question.clone(),
             };
             let started = Instant::now();
-            let traced = judge_traced(deps, &question, &[], &tally).await;
+            let traced = judge_traced(deps, &question, &judge_core::Preceding::none(), &tally).await;
             let elapsed_ms = started.elapsed().as_millis();
             let model_calls = tally.count(judge_core::Stage::Extraction)
                 + tally.count(judge_core::Stage::Synthesis)

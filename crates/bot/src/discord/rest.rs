@@ -23,7 +23,8 @@ use reqwest::{Method, StatusCode};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use super::wire::{
-    ApplicationId, Body, CommandDef, EmojiId, GuildId, InteractionId, Response, RoleId, Token,
+    ApplicationId, Body, ChannelId, ChannelMessage, CommandDef, Created, EmojiId, GuildId,
+    InteractionId, MessageId, Response, RoleId, Token,
 };
 
 /// Discord's API, version 10.
@@ -85,6 +86,23 @@ pub struct Application {
     /// Its Interactions Endpoint URL, when one is set.
     #[serde(default)]
     pub interactions_endpoint_url: Option<String>,
+    /// Its public flags, which say which privileged intents it may ask for.
+    #[serde(default)]
+    pub flags: u64,
+}
+
+impl Application {
+    /// `GATEWAY_MESSAGE_CONTENT` (`1 << 18`, a verified application approved
+    /// for it) or `GATEWAY_MESSAGE_CONTENT_LIMITED` (`1 << 19`, the switch
+    /// in the Developer Portal for one in under 100 servers).
+    const MESSAGE_CONTENT: u64 = (1 << 18) | (1 << 19);
+
+    /// Whether Message Content Intent is enabled for the application, so
+    /// that identifying with it is not refused (close 4014).
+    #[must_use]
+    pub const fn may_read_message_content(&self) -> bool {
+        self.flags & Self::MESSAGE_CONTENT != 0
+    }
 }
 
 /// An application emoji.
@@ -210,6 +228,10 @@ impl Rest {
             }
             if let Some(b) = body {
                 req = req.json(b);
+            } else if method == Method::POST {
+                // Discord's edge refuses a POST with no length (411), and
+                // an empty body is sent with none unless it is said.
+                req = req.header(reqwest::header::CONTENT_LENGTH, 0);
             }
             let resp = req.send().await.map_err(RestError::transport)?;
             let status = resp.status();
@@ -279,8 +301,56 @@ impl Rest {
         token: &Token,
         body: &Body,
     ) -> Result<(), RestError> {
+        self.followup_created(application, token, body)
+            .await
+            .map(drop)
+    }
+
+    /// [`Self::followup`], returning the message's id as Discord's reply
+    /// names it: after a deferral that is the response the follow-up filled
+    /// in. `None` when the reply does not read; the message was sent.
+    ///
+    /// # Errors
+    /// [`RestError`].
+    pub async fn followup_created(
+        &self,
+        application: ApplicationId,
+        token: &Token,
+        body: &Body,
+    ) -> Result<Option<MessageId>, RestError> {
         let path = format!("/webhooks/{application}/{}", token.expose());
-        self.send(Method::POST, &path, Auth::Interaction, Some(body))
+        let sent = self
+            .send(Method::POST, &path, Auth::Interaction, Some(body))
+            .await?;
+        Ok(serde_json::from_slice::<Created>(&sent).ok().map(|m| m.id))
+    }
+
+    /// Post `message` to `channel` as the bot, in reply to another message.
+    /// Unlike an interaction's responses this needs the bot to be allowed
+    /// to send messages in the channel.
+    ///
+    /// # Errors
+    /// [`RestError`]: a 403 when it may not post there.
+    pub async fn create_message(
+        &self,
+        channel: ChannelId,
+        message: &ChannelMessage,
+    ) -> Result<MessageId, RestError> {
+        let path = format!("/channels/{channel}/messages");
+        let created: Created = self
+            .json(Method::POST, &path, Auth::Bot, Some(message))
+            .await?;
+        Ok(created.id)
+    }
+
+    /// Show "judgebot is typing…" in `channel` for the next ten seconds, or
+    /// until its next message.
+    ///
+    /// # Errors
+    /// [`RestError`].
+    pub async fn trigger_typing(&self, channel: ChannelId) -> Result<(), RestError> {
+        let path = format!("/channels/{channel}/typing");
+        self.send::<()>(Method::POST, &path, Auth::Bot, None)
             .await
             .map(drop)
     }
@@ -495,6 +565,47 @@ mod tests {
             .await?;
         r.edit_original(id(8), &token(), &Body::default().content("done"))
             .await?;
+        Ok(())
+    }
+
+    /// A reply's answer is a channel message sent as the bot, and the
+    /// typing indicator a POST with no body, which says so in its length.
+    #[tokio::test]
+    async fn channel_routes_send_the_token_and_an_empty_post_says_its_length() -> anyhow::Result<()>
+    {
+        use crate::discord::wire::ChannelMessage;
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/channels/300/typing"))
+            .and(header("authorization", "Bot bot-secret"))
+            .and(header("content-length", "0"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/channels/300/messages"))
+            .and(header("authorization", "Bot bot-secret"))
+            .and(body_json(json!({
+                "content": "No.",
+                "allowed_mentions": { "parse": [], "users": [], "roles": [] },
+                "message_reference": { "message_id": "200", "fail_if_not_exists": false },
+                "nonce": "200",
+                "enforce_nonce": true,
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "500" })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let r = rest(&server);
+        r.trigger_typing(id(300)).await?;
+        let sent = r
+            .create_message(
+                id(300),
+                &ChannelMessage::reply(id(200), Body::default().content("No.")),
+            )
+            .await?;
+        assert_eq!(sent, id(500));
         Ok(())
     }
 

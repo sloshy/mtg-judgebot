@@ -34,6 +34,7 @@ curl -s http://localhost:8787/api/judge \
 | `question` | string, required | Not blank, at most 1000 characters. `[[Full Card Name]]` matches that exact card. |
 | `session_id` | UUID, optional | Questions sharing one share history, so a follow-up works. Generate it on the client. Without one the question stands alone. |
 | `pins` | array, optional | Resolved ambiguities, at most 8: `{"span": "<as the ambiguous reply gave it>", "name": "<the full name chosen>"}`, each string at most 200 characters. |
+| `reply_to` | UUID, optional | The `call` of a stored answer: ask the question as a [reply](#replies) to it. |
 | `locale` | string, optional | The language for the reply's `message`s and citation `label`s, as a language tag such as `en-GB`. When it names no language the instance speaks, the `Accept-Language` header decides, then `JUDGE_LOCALE`. `kind` codes are never translated. The answer itself is English. A body that does not read is answered in `Accept-Language`'s language, then `JUDGE_LOCALE`, since its `locale` was not read. |
 
 An answer takes twenty to forty-five seconds. Every reply to a `POST` is JSON tagged by
@@ -56,16 +57,17 @@ An answer takes twenty to forty-five seconds. Every reply to a `POST` is JSON ta
     }
   ],
   "cards": [{ "name": "Dark Confidant", "url": "https://scryfall.com/search?q=oracleid%3A…", "status": "released" }],
-  "call": "0d3f…"
+  "call": "0d3f…",
+  "depth": 1
 }
 ```
 
 | `kind` | Status | Fields | Meaning |
 | --- | --- | --- | --- |
-| `answer` | 200 | `answer`, `confidence` (`low`/`medium`/`high`), `source` (`cr`/`commander`), `cr_version` (`YYYYMMDD`), `citations`, `cards`, `call` | A validated verdict. `call` is the stored call's id, to rate it or open `/calls/<id>`; `null` when the store failed to keep it. The other kinds store no call. Every citation's `quote` was checked verbatim against its source. A citation's `kind` is `rule`, `ruling`, `oracle_text`, `legality` (a card's status in a format, quoted as `Modern: banned`) or `prior_call`; its `label` is for display and may be translated. `url` is `null` for a prior call, which has no public page. Each of `cards` is `{"name", "url", "status"}`: `status` is `released`, `previewed` (not out, and the loaded CR is its set's update) or `unreleased` (not out, and the CR may not cover it: show a note naming it). |
+| `answer` | 200 | `answer`, `confidence` (`low`/`medium`/`high`), `source` (`cr`/`commander`), `cr_version` (`YYYYMMDD`), `citations`, `cards`, `call`, `depth`, `reply_to` | A validated verdict. `call` is the stored call's id, to rate it, reply to it or open `/calls/<id>`; `null` when the store failed to keep it. `depth` is the call's place in its conversation (1 for a question), and `reply_to` is there only on a reply ([Replies](#replies)). The other kinds store no call. Every citation's `quote` was checked verbatim against its source. A citation's `kind` is `rule`, `ruling`, `oracle_text`, `legality` (a card's status in a format, quoted as `Modern: banned`) or `prior_call`; its `label` is for display and may be translated. `url` is `null` for a prior call, which has no public page. Each of `cards` is `{"name", "url", "status"}`: `status` is `released`, `previewed` (not out, and the loaded CR is its set's update) or `unreleased` (not out, and the CR may not cover it: show a note naming it). |
 | `ambiguous` | 200 | `spans`: `[{"query", "choices", "truncated"}]` | A name matched several cards. Ask again with the same `question` and a `pins` entry per span. At most five `choices` each; `truncated` says there were more. |
 | `not_found` | 200 | `names` | Card names that matched nothing. |
-| `error` | 200 or 4xx | `message` | 200 for a question the judge declined or could not answer: out of scope, no verified answer, the spend cap. 400 for a body that is not JSON or a request over the limits above, 413 for a body over 2 MB, 415 for a missing `Content-Type` or one that is not JSON (`application/json` or `application/*+json`), 422 for JSON of the wrong shape (a missing `question`, a `session_id` that is not a UUID). |
+| `error` | 200 or 4xx | `message` | 200 for a question the judge declined or could not answer: out of scope, no verified answer, the spend cap. 400 for a body that is not JSON or a request over the limits above, and for a `reply_to` where replies are off or the conversation is full. 404 for a `reply_to` that names no call the public pages show. 413 for a body over 2 MB, 415 for a missing `Content-Type` or one that is not JSON (`application/json` or `application/*+json`), 422 for JSON of the wrong shape (a missing `question`, a `session_id` that is not a UUID). |
 | `busy` | 429 | `message` | Every judge slot is taken (`JUDGE_CONCURRENCY`). Retry shortly. |
 | `rate_limited` | 429 | `message` | This address used up its window (`API_RATE_LIMIT` per `API_RATE_WINDOW_SECS`). |
 | `maintenance` | 503 | `message`, `retry_after_secs` | The instance is migrating its database for a major upgrade, usually for a minute or two. Nothing was asked and nothing was counted against the window: send the same request again after `retry_after_secs` (also in the `Retry-After` header). |
@@ -79,6 +81,34 @@ curl -s http://localhost:8787/api/judge -H 'Content-Type: application/json' -d '
   "pins": [{"span": "Tibalt", "name": "Tibalt, the Fiend-Blooded"}]
 }'
 ```
+
+### Replies
+
+A question sent with `reply_to` is a reply to that stored call. `GET /api/about` says
+whether it can be: `reply_depth` is how many calls one conversation may hold, the first
+question counted, and 1 means replies are off. A call can be replied to while its `depth`
+is below `reply_depth`.
+
+```sh
+curl -s http://localhost:8787/api/judge -H 'Content-Type: application/json' -d '{
+  "question": "My friend says the damage still gets through. Are you sure?",
+  "reply_to": "0d3f…"
+}'
+```
+
+- The conversation the call ends is the question's context: its questions, answers,
+  citations and cards. `session_id` history is not read for a reply.
+- The reply is checked against the rules like any question. What it claims is not taken
+  as true, and an earlier answer that was wrong is corrected.
+- The answer's `citations` are the ones the reply adds. What the earlier answers cited is
+  not repeated, so the list may be empty. Show it with the conversation
+  (`GET /api/calls/{id}`).
+- The answer carries `reply_to` (the call replied to) and `depth`. A reply cannot be
+  rated: `POST /api/calls/{id}/feedback` answers 404 for one.
+- A reply is limited like a question: the same window, the same slots, the same spend
+  cap.
+- Every call of the conversation must be one the public pages show. A private call, or
+  one older than `JUDGE_FEED_DAYS`, is a 404.
 
 ## `GET /api/health`
 
@@ -97,7 +127,8 @@ listener serves the feed, `ratings` whether it takes ratings
 (`POST /api/calls/{id}/feedback`) and `public_feedback` whether raters' reasons are shown
 on the public pages (`JUDGE_PUBLIC_FEEDBACK`). `stats` is `null` where the dashboard is not served, and
 otherwise says what it shows beyond the counts: `{"cost": false, "models": false}`
-(`JUDGE_PUBLIC_COST`, `JUDGE_PUBLIC_MODELS`).
+(`JUDGE_PUBLIC_COST`, `JUDGE_PUBLIC_MODELS`). `reply_depth` is how many calls one
+conversation may hold (`JUDGE_REPLY_DEPTH`); 1 means `POST /api/judge` takes no `reply_to`.
 
 `freshness` says what the instance's data is:
 
@@ -160,13 +191,28 @@ role mentions become `@…`, channel mentions `#…`, and `@everyone` / `@here` 
 zero-width space after the `@`. A reason whose queue item the operator dismissed is left
 out. Without the setting there is no `reasons` field. Web counts are anonymous and
 trivially inflated (any new session is a new rater), which is why the web app hides them
-by default. `retired` is why the call no longer serves as an example, or `null`. A query that
-does not parse is a `400` `error`.
+by default. `retired` is why the call no longer serves as an example, or `null`.
+
+Replies are entries like any other, with three fields that place them: `depth` (1 for a
+question, 2 for a reply to one), `reply_to` on a reply only (`{"id", "question"}`: the
+call it replies to and that call's question) and `replies`, how many public replies were
+made to the entry directly. A reply's `citations` are the ones it adds to the earlier
+answers', and its `ratings` are always empty. A reply is as old as its conversation: it
+leaves the feed when the first question passes `JUDGE_FEED_DAYS`.
+
+A query that does not parse is a `400` `error`.
 
 ## `GET /api/calls/{id}`
 
-One entry, in the same shape. A private call, a call older than `JUDGE_FEED_DAYS` and an id
-that names nothing are the same `404` `error`.
+One entry, in the same shape, with the rest of its conversation in two more fields:
+
+- `earlier`: the calls it follows, the first question first. Empty for a question.
+- `later`: every reply under it, at any depth, oldest first, at most 50. Each one's
+  `reply_to` says which call it replies to. A reply stored by an agent session is not
+  among them, and not in `replies`: it has its own entry and page.
+
+A private call, a call older than `JUDGE_FEED_DAYS` and an id that names nothing are the
+same `404` `error`.
 
 Both routes answer `429` `rate_limited` past 120 reads a minute per address (a window of
 their own, apart from the questions') and `503` `maintenance` while a major upgrade

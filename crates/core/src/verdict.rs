@@ -31,8 +31,9 @@ use nutype::nutype;
 use regex::Regex;
 
 use crate::{
-    AnswerableSource, CardRef, Category, Citation, Confidence, Context, CrVersion, EmptyVerdict,
-    JudgeError, MalformedCitation, Quote, RuleId, Source, UncitedRules, quote,
+    AnswerableSource, CallId, CardRef, Category, Citation, Confidence, Context, CrVersion,
+    EmptyVerdict, JudgeError, MalformedCitation, Quote, Replied, RuleId, Source, UncitedRules,
+    quote,
 };
 
 /// An answer shorter than this (in characters, trimmed) is not an answer:
@@ -92,6 +93,15 @@ pub struct Validated {
     cr_version: CrVersion,
     source: AnswerableSource,
     cards: Vec<CardRef>,
+    /// The call this verdict replies to, when its question was a reply
+    /// ([`crate::reply`]). Stamped from the material, like the rest: an
+    /// interface cannot store or show a reply as a question of its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reply: Option<Replied>,
+    /// The calls of a reply's chain whose citations it leans on without
+    /// holding them itself. Empty for a question.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    rests_on: Vec<CallId>,
     /// Stub citations `validate` set aside (D21). A diagnostic for the eval
     /// harness, not part of the verdict any interface shows or stores.
     #[serde(skip)]
@@ -408,6 +418,14 @@ impl Verdict<Unvalidated> {
     /// (0) comes first deliberately: an unreadable element is also the likely
     /// reason the parsed citations are missing or thin, so reporting it beats
     /// reporting the symptom (`NoCitations`) it caused.
+    ///
+    /// A reply (`ctx.reply`) is checked like any answer: it cites at least
+    /// one source, and each citation passes (a)/(b). The citations its chain
+    /// was admitted with and `ctx` still supports ([`Context::inherited`])
+    /// then also cover a rule number in the prose, and a citation of the
+    /// reply's that one of them already shows is left out of the verdict,
+    /// so a reply that rests on what was already cited ends up holding
+    /// none. The verdict is stamped with the call it replies to.
     pub fn validate(
         self,
         ctx: &Context,
@@ -441,10 +459,45 @@ impl Verdict<Unvalidated> {
             return Err(JudgeError::EmptyVerdict(e));
         }
         let citations = requote(citations, ctx).map_err(JudgeError::BadCitation)?;
+        // A reply inherits what its chain cited and this material still
+        // supports (`reply` module docs). Inheriting does two things and no
+        // more: it covers a rule number in the prose (check (c)), and what
+        // the chain already shows is not kept a second time. It never
+        // stands in for citing: a reply passed checks (1), (a) and (b) on
+        // its own citations above, like any answer.
+        let inherited = ctx.inherited_by_call();
         // Check (c), last: only once every citation is known good is "the
         // prose names a rule nothing cites" the thing worth telling the model.
-        if let Some(uncited) = uncited_rules(self.data.answer.as_ref(), &citations) {
-            return Err(JudgeError::UncitedRules(uncited));
+        let named = named_rules(self.data.answer.as_ref());
+        let uncited: Vec<RuleId> = named
+            .iter()
+            .filter(|id| {
+                !citations.iter().any(|c| covers_rule(c, id))
+                    && !inherited.iter().any(|(_, c)| covers_rule(c, id))
+            })
+            .cloned()
+            .collect();
+        if let Some(uncited) = NonEmpty::from_vec(uncited) {
+            return Err(JudgeError::UncitedRules(UncitedRules::new(uncited)));
+        }
+        // After check (c), so a restated citation still covered the rule it
+        // named. This is how a reply that adds nothing comes to hold no
+        // citation: it cited, and all of it was already shown.
+        let (restated, citations): (Vec<Citation>, Vec<Citation>) = citations
+            .into_iter()
+            .partition(|c| inherited.iter().any(|(_, i)| i.restates(c)));
+        // The calls whose citations the reply leans on without keeping
+        // them: one it restated, or one that covers a rule the prose names
+        // and none of its kept citations does.
+        let mut rests_on: Vec<CallId> = Vec::new();
+        for (call, i) in &inherited {
+            let leans = restated.iter().any(|c| i.restates(c))
+                || named
+                    .iter()
+                    .any(|id| covers_rule(i, id) && !citations.iter().any(|c| covers_rule(c, id)));
+            if leans && !rests_on.contains(call) {
+                rests_on.push(*call);
+            }
         }
         let cr_version = ctx.cr_version().cloned().ok_or_else(|| {
             anyhow::anyhow!("context holds no CR chunks; cannot stamp cr_version")
@@ -461,6 +514,11 @@ impl Verdict<Unvalidated> {
                 cr_version,
                 source,
                 cards: ctx.cards.iter().map(CardRef::from).collect(),
+                reply: ctx.reply.as_ref().map(|to| Replied {
+                    to: to.parent(),
+                    depth: to.depth(),
+                }),
+                rests_on,
                 stubs_dropped: stubs.len(),
             },
         })
@@ -479,7 +537,7 @@ static PROSE_RULE_ID: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// `702.19b` → `702.19`; a rule-level id is its own rule.
-fn rule_of(id: &str) -> &str {
+pub(crate) fn rule_of(id: &str) -> &str {
     id.trim_end_matches(|c: char| c.is_ascii_lowercase())
 }
 
@@ -490,22 +548,23 @@ pub fn covers(cited: &str, named: &str) -> bool {
     cited == named || rule_of(cited) == named || cited == rule_of(named)
 }
 
-/// The rule numbers `answer` names that no rule citation covers, if any.
-/// A citation covers a number when it cites that id, its rule, or one of its
-/// sub-rules. A number that is part of a longer figure (`$100.50`, `1.702.19`)
-/// or that is not a well-formed rule id is not a rule number.
-fn uncited_rules(answer: &str, citations: &[Citation]) -> Option<UncitedRules> {
-    let cited: Vec<&str> = citations
-        .iter()
-        .filter_map(|c| match c {
-            Citation::Rule { id, .. } => Some(id.as_ref()),
-            Citation::ScryfallRuling { .. }
-            | Citation::PriorCall { .. }
-            | Citation::OracleText { .. }
-            | Citation::Legality { .. } => None,
-        })
-        .collect();
-    let mut missing: Vec<RuleId> = Vec::new();
+/// Whether `c` cites a rule that covers the rule number `named` ([`covers`]).
+fn covers_rule(c: &Citation, named: &RuleId) -> bool {
+    match c {
+        Citation::Rule { id, .. } => covers(id.as_ref(), named.as_ref()),
+        Citation::ScryfallRuling { .. }
+        | Citation::PriorCall { .. }
+        | Citation::OracleText { .. }
+        | Citation::Legality { .. } => false,
+    }
+}
+
+/// The rule numbers `answer` names, each once, in order. A number that is
+/// part of a longer figure (`$100.50`, `1.702.19`) or that is not a
+/// well-formed rule id is not a rule number. Every one of them must be
+/// covered by a rule citation: that id, its rule, or one of its sub-rules.
+fn named_rules(answer: &str) -> Vec<RuleId> {
+    let mut named: Vec<RuleId> = Vec::new();
     for m in PROSE_RULE_ID.find_iter(answer) {
         let before = answer.get(..m.start()).and_then(|s| s.chars().next_back());
         if before.is_some_and(|c| c == '$' || c == '.') {
@@ -514,12 +573,11 @@ fn uncited_rules(answer: &str, citations: &[Citation]) -> Option<UncitedRules> {
         let Ok(id) = RuleId::try_new(m.as_str().to_owned()) else {
             continue;
         };
-        let covered = cited.iter().any(|c| covers(c, id.as_ref()));
-        if !covered && !missing.contains(&id) {
-            missing.push(id);
+        if !named.contains(&id) {
+            named.push(id);
         }
     }
-    NonEmpty::from_vec(missing).map(UncitedRules::new)
+    named
 }
 
 /// Quotes a model writes when it has nothing to quote. Compared after
@@ -735,6 +793,24 @@ impl Verdict<Validated> {
     #[must_use]
     pub fn cards(&self) -> &[CardRef] {
         &self.state.cards
+    }
+    /// The call this verdict replies to and its own depth, when its
+    /// question was a reply. Its [`Self::citations`] are then only what it
+    /// adds to its chain's, and may be none: it cited something, and its
+    /// chain already showed all of it. A reply is never rated.
+    #[must_use]
+    pub const fn in_reply_to(&self) -> Option<Replied> {
+        self.state.reply
+    }
+    /// The calls of the chain this reply rests on: those with a citation
+    /// it restated (and so does not hold), or one that covers a rule number
+    /// in its prose that none of its own citations covers. While those
+    /// calls' citations hold, so does what this answer drew from them;
+    /// the retirement pass retires it with any of them. Empty for a
+    /// question, and for a reply that stands on its own citations.
+    #[must_use]
+    pub fn rests_on(&self) -> &[CallId] {
+        &self.state.rests_on
     }
     /// How many stub citations (quoting nothing) were dropped rather than
     /// rejected (D21). Only this verdict's: a rejected earlier attempt's
@@ -1515,6 +1591,190 @@ mod tests {
                 "{pad}It costs $100.50, or 1.702.15 in some notation; section 702 covers it, as of 2026.08, v1.0.0."
             ))?
             .is_empty()
+        );
+        Ok(())
+    }
+
+    /// `c` as the material of a reply to a one-call chain that cited
+    /// `earlier`, with replies allowed.
+    fn replying(
+        mut c: Context,
+        earlier: Vec<Citation>,
+    ) -> Result<Context, Box<dyn std::error::Error>> {
+        let turn = crate::Turn {
+            call: CallId::new(Uuid::from_u128(40)),
+            question: "does lifelink trigger?".into(),
+            answer: "No: the life gain happens as the damage is dealt.".into(),
+            citations: earlier,
+        };
+        let chain = crate::Chain::new(NonEmpty::new(turn), vec![], false, "t".into());
+        let to = crate::ReplyDepth::parse(Some("2"))
+            .map_err(|e| e.0)?
+            .admit(chain, &crate::Origin::Web, "t")?;
+        c.reply = Some(to);
+        Ok(c)
+    }
+
+    /// A reply cites like any answer. One that rests on what its chain
+    /// already cited cites that again, and ends up holding nothing: what the
+    /// reader has is not kept twice. The verdict says what it replies to.
+    #[test]
+    fn a_reply_must_cite_and_keeps_nothing_its_chain_already_shows()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let c = replying(ctx()?, vec![good_citation()?])?;
+        let v = verdict(vec![good_citation()?])
+            .validate(&c, CR)
+            .map_err(|e| e.to_string())?;
+        assert!(v.citations().is_empty());
+        let replied = v
+            .in_reply_to()
+            .ok_or("a reply's verdict names its parent")?;
+        assert_eq!(replied.to, CallId::new(Uuid::from_u128(40)));
+        assert_eq!(replied.depth.get(), 2);
+        assert_eq!(v.rests_on(), [replied.to], "it leans on what it restated");
+        // Citing nothing is as empty for a reply as for a question: what the
+        // chain cited does not stand in for it.
+        for ctx in [c, ctx()?] {
+            let r = verdict(vec![]).validate(&ctx, CR);
+            assert!(
+                matches!(r, Err(JudgeError::EmptyVerdict(EmptyVerdict::NoCitations))),
+                "{r:?}"
+            );
+        }
+        let ok = verdict(vec![good_citation()?])
+            .validate(&ctx()?, CR)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(ok.in_reply_to(), None);
+        assert_eq!(ok.citations().len(), 1, "a question keeps what it cites");
+        assert!(ok.rests_on().is_empty());
+        Ok(())
+    }
+
+    /// What the chain cited is inherited only while today's material
+    /// supports it: a reworded rule, or one that is not there, covers
+    /// nothing, and a citation of the reply's that restates it is kept.
+    #[test]
+    fn a_reply_inherits_nothing_the_material_no_longer_supports()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let reworded = Citation::Rule {
+            id: RuleId::try_new("702.15b".to_owned())?,
+            quote: Quote::try_new("gains life equal to the damage")?,
+        };
+        let gone = Citation::Rule {
+            id: RuleId::try_new("119.3".to_owned())?,
+            quote: Quote::try_new("gain that much life")?,
+        };
+        let c = replying(ctx()?, vec![reworded, gone])?;
+        assert!(c.inherited().is_empty());
+        // A stub alone is reported as the stub it is, as for any answer.
+        let stub = Citation::Rule {
+            id: RuleId::try_new("702.15b".to_owned())?,
+            quote: Quote::try_new("n/a")?,
+        };
+        let r = verdict(vec![stub]).validate(&c, CR);
+        assert!(matches!(r, Err(JudgeError::MalformedCitation(_))), "{r:?}");
+        // Nothing is inherited, so nothing is restated: the citation is kept.
+        let v = verdict(vec![good_citation()?])
+            .validate(&c, CR)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(v.citations().len(), 1);
+        assert!(v.rests_on().is_empty(), "it stands on its own citation");
+        // And a rule the chain cited only in words that are gone covers no number.
+        let pad = "That still holds: the life is gained as the damage is dealt. ";
+        let r = answering(&format!("{pad}See 119.3."), vec![good_citation()?]).validate(&c, CR);
+        assert!(matches!(r, Err(JudgeError::UncitedRules(_))), "{r:?}");
+        Ok(())
+    }
+
+    /// An inherited citation covers a rule number in the reply's prose, and
+    /// only the rule it cites.
+    #[test]
+    fn an_inherited_citation_covers_the_rule_it_cites() -> Result<(), Box<dyn std::error::Error>> {
+        let c = replying(ctx()?, vec![good_citation()?])?;
+        let pad = "That still holds: the life is gained as the damage is dealt. ";
+        // The reply's own citation is of a ruling, which covers no rule number.
+        let own = || -> Result<Vec<Citation>, Box<dyn std::error::Error>> {
+            Ok(vec![Citation::ScryfallRuling {
+                card: CardId::new(Uuid::from_u128(7)),
+                ruling: ruling_key("2020-01-01", "Lifelink is not a triggered ability."),
+                quote: Quote::try_new("not a triggered ability")?,
+            }])
+        };
+        let v = answering(&format!("{pad}See 702.15b."), own()?)
+            .validate(&c, CR)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(v.citations().len(), 1, "its own ruling citation is kept");
+        assert_eq!(
+            v.rests_on(),
+            [CallId::new(Uuid::from_u128(40))],
+            "the rule its prose names is the earlier call's citation"
+        );
+        // Without naming the rule it leans on nothing.
+        let v = answering(pad, own()?)
+            .validate(&c, CR)
+            .map_err(|e| e.to_string())?;
+        assert!(v.rests_on().is_empty());
+        let r = answering(&format!("{pad}See 702.15b."), own()?).validate(&ctx()?, CR);
+        assert!(
+            matches!(r, Err(JudgeError::UncitedRules(_))),
+            "a question inherits nothing: {r:?}"
+        );
+        let r = answering(&format!("{pad}See 702.15b and 510.2."), own()?).validate(&c, CR);
+        assert!(
+            matches!(&r, Err(JudgeError::UncitedRules(u)) if u.ids().len() == 1),
+            "{r:?}"
+        );
+        Ok(())
+    }
+
+    /// A citation the chain already shows is not kept a second time; one
+    /// that adds to it is, and so is a wider quote of the same rule.
+    #[test]
+    fn a_reply_keeps_only_the_citations_it_adds() -> Result<(), Box<dyn std::error::Error>> {
+        let earlier = Citation::Rule {
+            id: RuleId::try_new("702.15b".to_owned())?,
+            quote: Quote::try_new("controller to gain that much life")?,
+        };
+        let c = replying(ctx()?, vec![earlier])?;
+        let within = good_citation()?;
+        let wider = Citation::Rule {
+            id: RuleId::try_new("702.15b".to_owned())?,
+            quote: Quote::try_new("causes that source's controller to gain that much life")?,
+        };
+        let new = Citation::ScryfallRuling {
+            card: CardId::new(Uuid::from_u128(7)),
+            ruling: ruling_key("2020-01-01", "Lifelink is not a triggered ability."),
+            quote: Quote::try_new("not a triggered ability")?,
+        };
+        let v = verdict(vec![within, wider.clone(), new.clone()])
+            .validate(&c, CR)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(v.citations(), [wider, new]);
+        // Restating is all a reply did: it is left with none, and is still an answer.
+        let v = verdict(vec![good_citation()?])
+            .validate(&c, CR)
+            .map_err(|e| e.to_string())?;
+        assert!(v.citations().is_empty());
+        Ok(())
+    }
+
+    /// Inheriting relaxes nothing about what a reply itself cites.
+    #[test]
+    fn what_a_reply_cites_itself_is_checked_like_any() -> Result<(), Box<dyn std::error::Error>> {
+        let c = replying(ctx()?, vec![good_citation()?])?;
+        let invented = Citation::Rule {
+            id: RuleId::try_new("702.15b".to_owned())?,
+            quote: Quote::try_new("lifelink stacks with itself")?,
+        };
+        let r = verdict(vec![invented]).validate(&c, CR);
+        assert!(matches!(r, Err(JudgeError::BadCitation(_))), "{r:?}");
+        let r = answering("ok", vec![good_citation()?]).validate(&c, CR);
+        assert!(
+            matches!(
+                r,
+                Err(JudgeError::EmptyVerdict(EmptyVerdict::ShortAnswer { .. }))
+            ),
+            "{r:?}"
         );
         Ok(())
     }

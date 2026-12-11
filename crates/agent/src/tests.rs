@@ -77,6 +77,7 @@ pub(crate) fn options(quota: Option<Quota>) -> Options {
         permits: Arc::new(Semaphore::new(1)),
         judge_quota: quota,
         history_len: 5,
+        reply_depth: judge_core::ReplyDepth::OFF,
         offer: judge_core::SourceOffer::upstream(judge_core::Commit::Unknown),
         operator: judge_core::Operator::default(),
     }
@@ -114,6 +115,7 @@ async fn a_session_through_the_ops_layer(pool: PgPool) -> anyhow::Result<()> {
             thread: None,
             pins: vec![],
             private: false,
+            reply_to: None,
         })
         .await?,
         JudgeReply::Unavailable { .. }
@@ -124,6 +126,7 @@ async fn a_session_through_the_ops_layer(pool: PgPool) -> anyhow::Result<()> {
             question: "does bolt's damage gain me life?".into(),
             thread: None,
             private: false,
+            reply_to: None,
         })
         .await?;
     let ExtractionReply::Ready { prompt } = t
@@ -245,6 +248,7 @@ async fn a_session_through_the_ops_layer(pool: PgPool) -> anyhow::Result<()> {
             question: "and with lifelink?".into(),
             thread: Some(begun.thread.clone()),
             private: true,
+            reply_to: None,
         })
         .await?;
     assert!(
@@ -297,6 +301,7 @@ async fn a_session_through_the_ops_layer(pool: PgPool) -> anyhow::Result<()> {
             question: "and with deathtouch?".into(),
             thread: Some(begun.thread.clone()),
             private: false,
+            reply_to: None,
         })
         .await?;
     assert!(!public.extraction.user.contains("and with lifelink?"));
@@ -305,9 +310,154 @@ async fn a_session_through_the_ops_layer(pool: PgPool) -> anyhow::Result<()> {
             question: "and with deathtouch?".into(),
             thread: Some(begun.thread),
             private: true,
+            reply_to: None,
         })
         .await?;
     assert!(own.extraction.user.contains("and with lifelink?"));
+    Ok(())
+}
+
+/// A session begun with `reply_to` is a reply: its prompts carry the
+/// conversation, its verdict keeps only what it adds, and its call is stored
+/// under the call it replies to, as far as `JUDGE_REPLY_DEPTH` allows.
+#[sqlx::test(migrations = "../bot/migrations")]
+async fn a_session_replies_to_a_stored_call(pool: PgPool) -> anyhow::Result<()> {
+    seed(&pool).await?;
+    let with_depth = |depth: &str| -> anyhow::Result<Toolbox> {
+        Ok(Toolbox::new(
+            pool.clone(),
+            Options {
+                reply_depth: judge_core::ReplyDepth::parse(Some(depth))
+                    .map_err(|e| anyhow::anyhow!(e.0))?,
+                ..options(None)
+            },
+        ))
+    };
+    let t = with_depth("2")?;
+    let cite = || -> anyhow::Result<Vec<Citation>> {
+        Ok(vec![Citation::Rule {
+            id: rid("702.15")?,
+            quote: judge_core::Quote::try_new(BODY)?,
+        }])
+    };
+    // Ask, or reply to `to`, and persist; the accepted answer and its call.
+    let ask = |question: &'static str, to: Option<judge_core::CallId>| {
+        let t = &t;
+        async move {
+            let begun = t
+                .begin_session(BeginInput {
+                    question: question.into(),
+                    thread: None,
+                    private: false,
+                    reply_to: to,
+                })
+                .await?;
+            let ExtractionReply::Ready { prompt } = t
+                .submit_extraction(crate::ops::ExtractionInput {
+                    session: begun.session,
+                    extraction: extraction(),
+                })
+                .await?
+            else {
+                anyhow::bail!("expected ready");
+            };
+            let VerdictReply::Accepted {
+                answer,
+                call: Some(call),
+                ..
+            } = t
+                .submit_verdict(VerdictInput {
+                    session: begun.session,
+                    verdict: Verdict::new(
+                        "No: lifelink would have to be on the source of the damage.".into(),
+                        Confidence::High,
+                        cite()?,
+                        Category::Combat,
+                    ),
+                    persist: true,
+                })
+                .await?
+            else {
+                anyhow::bail!("expected a stored call");
+            };
+            anyhow::Ok((begun, prompt, answer, call))
+        }
+    };
+    let (_, _, first, root) = ask("does bolt's damage gain me life?", None).await?;
+    assert_eq!(first.reply_to, None);
+    assert_eq!(first.citations.len(), 1);
+
+    let (begun, prompt, reply, stored) = ask("not even with two bolts?", Some(root)).await?;
+    assert!(
+        begun
+            .extraction
+            .user
+            .contains("## The conversation being replied to")
+            && begun
+                .extraction
+                .user
+                .contains("Q: does bolt's damage gain me life?"),
+        "{}",
+        begun.extraction.user
+    );
+    assert!(
+        prompt
+            .material
+            .contains("Already cited by A1:\n- rule 702.15:"),
+        "{}",
+        prompt.material
+    );
+    assert!(
+        prompt.question.contains("# Replying"),
+        "{}",
+        prompt.question
+    );
+    assert_eq!(reply.reply_to, Some(root));
+    assert!(
+        reply.citations.is_empty(),
+        "what the conversation already cites is not kept twice"
+    );
+    let row: (Option<uuid::Uuid>, i16) =
+        sqlx::query_as("SELECT reply_to, depth FROM calls WHERE id = $1")
+            .bind(stored.into_inner())
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(row, (Some(root.into_inner()), 2));
+
+    // The conversation is full at two; no such call; replies off.
+    let refused = |t: Toolbox, to: judge_core::CallId| async move {
+        t.begin_session(BeginInput {
+            question: "and three?".into(),
+            thread: None,
+            private: false,
+            reply_to: Some(to),
+        })
+        .await
+        .err()
+        .map(|e| e.to_string())
+    };
+    let full = refused(with_depth("2")?, stored).await;
+    assert!(
+        full.as_deref().is_some_and(|e| e.contains("limit of 2")),
+        "{full:?}"
+    );
+    let missing = refused(
+        with_depth("2")?,
+        judge_core::CallId::new(uuid::Uuid::from_u128(99)),
+    )
+    .await;
+    assert!(
+        missing.as_deref().is_some_and(|e| e.contains("not found")),
+        "{missing:?}"
+    );
+    let off = refused(toolbox(pool.clone(), None), root).await;
+    assert_eq!(off.as_deref(), Some("replies are off"));
+    // A deeper setting admits it.
+    assert!(refused(with_depth("3")?, stored).await.is_none());
+    let sessions: (i64,) = sqlx::query_as("SELECT count(*) FROM calls")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(sessions.0, 2, "a refused reply stores nothing");
     Ok(())
 }
 
@@ -370,6 +520,7 @@ async fn lookups_are_bounded_and_the_judge_quota_counts(pool: PgPool) -> anyhow:
         thread: None,
         pins: vec![],
         private: false,
+        reply_to: None,
     };
     assert!(matches!(
         t.judge(q()).await?,

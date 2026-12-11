@@ -125,7 +125,8 @@ Discord message (+ last N Q&A in the same thread)
     - Nightmare notes
     - Format legality of each resolved card (Scryfall's, as stored by the cards
       step), only when one of the question's categories is `format_legality` (D44)
-    - Thread history (last N Q&A)
+    - Thread history (last N Q&A), or, for a reply, the conversation it
+      continues with the rules that conversation cited (D48, below)
   │
   ▼
 [5] Synthesis (LLM, the model's measured effort: medium on Opus 5.5, high
@@ -351,7 +352,8 @@ Three interfaces share this pipeline through the same composition root
     the fields used; a modal's components kept as sent), `discord::rest` the REST
     calls (a 429 waited out within a bound, nothing else retried, no token in an
     error), `discord::shard` the gateway connection (zero intents, `READY` and
-    `INTERACTION_CREATE` only; rustls 0.23 with an explicit `aws-lc-rs` provider), and
+    `INTERACTION_CREATE` only, unless replies are on, when it also asks for server
+    messages; rustls 0.23 with an explicit `aws-lc-rs` provider), and
     `endpoint::Verifier` the Ed25519 check over `ed25519-dalek`.
   - Every interface hands the store an `Origin` (`judge_core::origin`, D31): the
     interface, the Discord asker (id and username) and whether the call is private.
@@ -592,6 +594,59 @@ Three interfaces share this pipeline through the same composition root
   - Read-only lookups (resolve a card, rules by id or search, rulings, notes,
     glossary) are the rest of the surface (`PgLibrary`).
 
+**Replies** (D48, `judge_core::reply`). A question can be asked as a reply to a stored
+call where `JUDGE_REPLY_DEPTH` is above 1: the most calls one conversation may hold, the
+first question counted.
+
+- **Admission.** `CallStore::chain` reads the conversation the call ends (`Chain`: each
+  call's question, answer and citations, and the cards the last was answered from).
+  `ReplyDepth::admit` turns it into a `ReplyTo`, or refuses: replies off, no such call,
+  or the conversation full. A private call is replied to only privately, in its own
+  thread, on an interface whose threads belong to one caller. `judge_bot::reply::admit`
+  is both steps, for every interface. `run::run` and the INSERT check the privacy rule
+  again against the origin the reply runs and is stored under.
+- **Pipeline.** `judge()` takes `Preceding::Thread(history)` or `Preceding::Reply(to)`.
+  For a reply the extractor is shown the conversation, the conversation's cards join the
+  resolved ones (at most `MAX_CHAIN_CARDS`), and `continue_chain` puts the rules the
+  conversation cited at the front of the retrieved ones (at most `MAX_CHAIN_RULES`),
+  takes the conversation's own calls out of the prior-call examples and sets
+  `Context::reply`. The material then shows the conversation in place of the thread
+  history, with the citations each answer made that the material still supports, and
+  `synth::REPLY_RULES` sits above the question. The system prompt is unchanged.
+- **Validation.** A reply cites at least one source, checked like any citation. What the
+  conversation cited and the material still supports is inherited
+  (`Context::inherited`): it covers a rule number in the reply's prose, and a citation
+  that restates one is dropped from the verdict. The verdict is stamped with the call it
+  replies to, its depth, and the calls it rests on (`Verdict::in_reply_to`, `rests_on`).
+- **Storage.** `calls.reply_to`, `depth` (the parent's plus one, read in the INSERT) and
+  `conversation_at` (when the first question was asked). A reply is not embedded, is
+  never a prior-call example, is left out of thread history, cannot be rated (the store
+  refuses, `feed::rateable` says no), and is deleted with the call it replies to. The
+  retirement pass retires it when a call it rests on is retired.
+- **Interfaces.**
+  - *Discord*: replying to one of the bot's answers. The gateway connection identifies
+    with `GUILD_MESSAGES` (and `MESSAGE_CONTENT` with `DISCORD_MESSAGE_CONTENT=true`) only
+    when replies are on. `message::hear` reads a `MESSAGE_CREATE` as a reply to a message
+    of the bot's. The call that message shows is in `discord_messages`, or named by the
+    message's rating buttons. `reply_claims` makes each reply answered once.
+    `gateway_intents` leaves the privileged intent out when the application's flags do
+    not carry it. A process closed for an upgrade ignores messages. The typing
+    indicator is shown first, and a refusal of it ends the reply before anything is
+    run. `Data::answer_reply` runs it and the answer is posted in reply (`POST
+    /channels/{id}/messages`, with an enforced nonce; on its own when replying is
+    refused), with no rating buttons. A notice instead of an answer is limited per
+    member (`NOTICE_LIMIT`) and recorded as showing the call replied to. With `DISCORD_INTERACTIONS=http`
+    each process holds a gateway connection for messages alone, with no lease
+    (`discord::messages`), ready or waited for (`MESSAGES_WAIT`) before the endpoint
+    opens.
+  - *HTTP API and web*: `POST /api/judge` takes `reply_to`. Every call of the
+    conversation must be one the public pages show. `/api/about` carries `reply_depth`,
+    an answer `depth` and `reply_to`, a feed entry `depth`, `reply_to` and `replies`, and
+    `GET /api/calls/{id}` the rest of the conversation (`earlier`, `later`). The page has
+    a Reply button under each answer and shows a call's conversation on its page.
+  - *Agent tools*: `judge` and `begin_session` take `reply_to` (`--reply-to` on
+    `judge-cli`). A session's two prompts carry the conversation.
+
 The Discord and web interfaces draw Magic's card symbols (`{W}`, `{2/U}`, `{T}`) as
 pictures, from one set of names:
 
@@ -646,7 +701,9 @@ pictures, from one set of names:
 | Curated list sources | written by each alias or note load, in its transaction | `curated_lists` (list, source `builtin`/`file`, digest, loaded_at): the refresh's `lists` step reloads only a `builtin` list whose digest is not the binary's (`judge_bot::ingest::lists`) |
 | CR section titles | with each CR load | `rule_sections` (id, title, part, cr_version): what the taxonomy's titles are looked up in |
 | Categories → sections | YAML (single source of truth; the enum is generated from it), naming sections by title; the numbers are looked up at each CR load and each refresh (D46) | `categories` (id, label, subsections — the rule numbers resolved —, unresolved — the entries that name nothing in the loaded CR) |
-| Calls | continuous; `retired_at`/`retired_reason` recomputed on each refresh from citation validity; deleted with their ratings past `JUDGE_CALL_RETENTION_DAYS` by the refresh's `prune` step (D34) | `calls` (id, thread_id, interface, asker_id, asker_name, private, locale, question, answer, category, citations jsonb, source, cr_version, retired_at, retired_reason, embedding, unreleased_cards — the cards its reply noted as unreleased, D42; a private call has no embedding) |
+| Calls | continuous; `retired_at`/`retired_reason` recomputed on each refresh from citation validity; deleted with their ratings past `JUDGE_CALL_RETENTION_DAYS` by the refresh's `prune` step (D34) | `calls` (id, thread_id, interface, asker_id, asker_name, private, locale, question, answer, category, citations jsonb, source, cr_version, retired_at, retired_reason, embedding, unreleased_cards — the cards its reply noted as unreleased, D42 —, reply_to, depth, conversation_at — a reply's parent, its place in the conversation and when the conversation began, D48; a private call and a reply have no embedding) |
+| Discord messages | written when the bot posts a public answer, where replies are on (D48) | `discord_messages` (message_id, call_id, posted_at): which call a message shows, for a reply to it |
+| Reply claims | one row per Discord reply taken to answer; pruned to a day on write | `reply_claims` (message_id, claimed_at) |
 | Failed calls | on each operator failure; pruned to 30 days / 500 rows on write | `failed_calls` (thread_id, interface, asker_id, asker_name, private, question, error, first_rejection, attempts) |
 | Judge runs | one row per built-in pipeline run, any outcome (D33) | `judge_runs` (started_at, finished_at, interface, private, outcome, retried, tool_round, call_id, failed_call_id) + `judge_run_charges` (run_id, seq, stage, provider, model, tokens, micro_usd, cost_estimated) |
 | Ratings | continuous; a web rating's address and user agent cleared past `FEEDBACK_IP_DAYS` by every rating write and the refresh's `sweep` step (D38) | `ratings` (call_id, user_id, score, is_judge, ts, rater_kind `discord`/`web`, category, what_wrong, right_answer, web_name, ip, user_agent) |
@@ -779,9 +836,15 @@ Quote         non-blank text; compared to its source with typographic punctuatio
 Citation      Rule(id, quote) | ScryfallRuling(card, rulingKey, quote)
               | OracleText(card, quote) | PriorCall(id, quote)
               | Legality(card, quote)   one whole "Format: status" entry (D44)
-Context       { cards, rules, rulings, glossary, prior, notes, legality, history }
-Verdict<S>    { answer, confidence, citations, category, source, crVersion, cards }
+Context       { cards, rules, rulings, glossary, prior, notes, legality, history, reply }
+Verdict<S>    { answer, confidence, citations, category, source, crVersion, cards,
+                inReplyTo, restsOn }
               S = Unvalidated | Validated; only Verdict<Validated> can be stored or shown
+ReplyDepth    1..=10 calls in a conversation; 1 = no replies (D48)
+Chain         the calls a reply would continue: NonEmpty[Turn { call, question, answer,
+              citations }], the last call's cards, whether it is private, its thread
+ReplyTo       a Chain admitted by ReplyDepth.admit(chain, origin, thread)
+Preceding     Thread(history) | Reply(ReplyTo)
 Rejection     BadCitation(citation) | Malformed(what) | Empty(why) | Uncited(rule ids)
               | Tool(SecondRound(ids) | Unreadable(what)) | Oversized { chars }
 RejectedAttempt  { answer, rejection }   — quoted back to the retry as a blockquote
@@ -790,7 +853,7 @@ JudgeError    AmbiguousCards(...) | CardsNotFound(...) | OutOfScope(source)
               | ToolMisuse | LlmRefused | Upstream(err)
 
 Ports:  Extractor, Resolver, Retriever, Synthesizer, Embedder, CallStore
-judge : Question -> IO[Either[JudgeError, Verdict]]
+judge : (Question, Preceding) -> IO[Either[JudgeError, Verdict]]
 ```
 
 ## 6. Build order

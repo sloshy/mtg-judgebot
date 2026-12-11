@@ -90,11 +90,12 @@ const TARGETS: [Target; 3] = [
         count: "SELECT count(*) FROM glossary WHERE embedding IS NULL",
         update: "UPDATE glossary SET embedding = $1 WHERE term = $2 AND embedding IS NULL",
     },
-    // A private call is never a prior-call example, so it is never embedded.
+    // A private call and a reply are never prior-call examples, so neither is
+    // embedded.
     Target {
         name: "calls",
-        select: "SELECT id::text AS key, question || E'\\n' || answer AS txt FROM calls WHERE embedding IS NULL AND NOT private ORDER BY id LIMIT $1",
-        count: "SELECT count(*) FROM calls WHERE embedding IS NULL AND NOT private",
+        select: "SELECT id::text AS key, question || E'\\n' || answer AS txt FROM calls WHERE embedding IS NULL AND NOT private AND reply_to IS NULL ORDER BY id LIMIT $1",
+        count: "SELECT count(*) FROM calls WHERE embedding IS NULL AND NOT private AND reply_to IS NULL",
         update: "UPDATE calls SET embedding = $1 WHERE id = $2::uuid AND embedding IS NULL",
     },
 ];

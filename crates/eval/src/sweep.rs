@@ -717,7 +717,11 @@ async fn extract_scored(
     } else {
         Vec::new()
     };
-    let e = match deps.extractor.extract(&question, &[], tally).await {
+    let e = match deps
+        .extractor
+        .extract(&question, &judge_core::Preceding::none(), tally)
+        .await
+    {
         Ok(e) => e,
         Err(e) => {
             let capped = matches!(&e, judge_core::JudgeError::Upstream(u)

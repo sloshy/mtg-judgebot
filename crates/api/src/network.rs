@@ -348,8 +348,10 @@ fn routes(
     .with_data_status(Arc::new(FreshnessReader::new(pool.clone())))
     .with_public_feedback(matches!(judge.public_feedback(), Reasons::Shown));
     // Rating sits beside `POST /api/judge`: served where questions are.
+    // Replying is asking: served there too, within `JUDGE_REPLY_DEPTH`.
     let app = if interfaces.api() {
         app.with_ratings(rateable(judge.feed(), pool))
+            .with_replies(judge.reply_depth(), rateable(judge.feed(), pool))
     } else {
         app
     };
@@ -386,6 +388,7 @@ fn routes(
                     window: cfg.mcp_judge_window,
                 }),
                 history_len: cfg.history_len,
+                reply_depth: judge.reply_depth(),
                 offer: judge.source_offer().clone(),
                 operator: operator.operator().clone(),
             },

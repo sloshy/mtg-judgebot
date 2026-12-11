@@ -4,11 +4,12 @@
 //! (`render::{rule_url, scryfall_url, error}`, `question::pin_card`); this
 //! module only decides the wire shape the web client sees.
 
+use axum::http::StatusCode;
 use judge_bot::discord::{question, render};
 use judge_bot::feed::Names;
 use judge_core::{
-    Ambiguous, CardId, CardRef, CardStatus, Citation, Confidence, Context, JudgeError, Locale,
-    RulingKey, Source, Validated, Verdict,
+    Ambiguous, CardId, CardRef, CardStatus, Citation, Confidence, Context, Depth, JudgeError,
+    Locale, ReplyRefused, RulingKey, Source, Validated, Verdict,
 };
 
 use crate::catalog::{self, Messages};
@@ -39,6 +40,12 @@ pub struct JudgeRequest {
     /// (a BCP 47 tag such as `en-GB`), ahead of `Accept-Language`.
     #[serde(default)]
     pub locale: Option<String>,
+    /// The stored call this question replies to (an answer's `call`), where
+    /// `/api/about`'s `reply_depth` is above that call's `depth`. The
+    /// conversation it ends is then the question's context, in place of
+    /// the session's history.
+    #[serde(default)]
+    pub reply_to: Option<Uuid>,
 }
 
 /// The language a request is answered in: the body's `locale`, then
@@ -123,9 +130,19 @@ pub enum ApiReply {
         citations: Vec<CitationView>,
         /// The cards the question's names were resolved to.
         cards: Vec<CardView>,
-        /// The stored call, to rate it (`POST /api/calls/{id}/feedback`) or
-        /// link its page; `null` when it was not stored (the store failed).
+        /// The stored call, to rate it (`POST /api/calls/{id}/feedback`),
+        /// reply to it (`reply_to`) or link its page; `null` when it was
+        /// not stored (the store failed).
         call: Option<uuid::Uuid>,
+        /// Where the call sits in its conversation: 1 for a question, 2 for
+        /// a reply to one. It can be replied to while this is below
+        /// `/api/about`'s `reply_depth`.
+        depth: Depth,
+        /// The call this answer replies to, when the question was a reply.
+        /// Its `citations` are then only what it adds to the earlier
+        /// answers', and may be none; a reply is not rated.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reply_to: Option<uuid::Uuid>,
     },
     /// Card spans that matched several cards; re-ask with `pins`.
     Ambiguous {
@@ -273,7 +290,22 @@ pub fn answer(
             .collect(),
         cards: v.cards().iter().map(card_view).collect(),
         call: call.map(judge_core::CallId::into_inner),
+        depth: v.in_reply_to().map_or(Depth::ROOT, |r| r.depth),
+        reply_to: v.in_reply_to().map(|r| r.to.into_inner()),
     }
+}
+
+/// Shape a reply that was not admitted, with its status: replies off and a
+/// full conversation are the request's fault (400), a call that is not
+/// there is a 404.
+#[must_use]
+pub fn reply_refused(locale: Locale, refused: ReplyRefused) -> (StatusCode, ApiReply) {
+    let status = match refused {
+        ReplyRefused::Off | ReplyRefused::TooDeep { .. } => StatusCode::BAD_REQUEST,
+        ReplyRefused::NotFound => StatusCode::NOT_FOUND,
+    };
+    let message = render::reply_refused(locale, refused);
+    (status, ApiReply::Error { message })
 }
 
 /// A resolved card, linked.
@@ -424,6 +456,7 @@ mod tests {
             session_id: None,
             pins: vec![],
             locale: None,
+            reply_to: None,
         }
     }
 

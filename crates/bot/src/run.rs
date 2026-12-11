@@ -21,7 +21,7 @@ use std::{
 };
 
 use judge_core::{
-    CallId, CallStore, Context, Cost, Deps, JudgeError, Left, Origin, Outcome, Qa, Question,
+    CallId, CallStore, Context, Cost, Deps, JudgeError, Left, Origin, Outcome, Preceding, Question,
     RunRecord, Stage, Tally, Traced, Validated, Verdict, judge_traced,
 };
 use tokio::sync::oneshot;
@@ -46,7 +46,8 @@ pub struct Ran {
     pub elapsed: Duration,
 }
 
-/// Run the pipeline for `q`, asked from `origin` with thread `history`, on
+/// Run the pipeline for `q`, asked from `origin` after `preceding` (its
+/// thread's history, or the chain it replies to), on
 /// a task of its own that holds `slot` (the caller's judge slot, so a run
 /// whose caller went away still counts against the concurrency limit) until
 /// the answer is stored.
@@ -60,7 +61,7 @@ pub async fn run<H: Send + 'static>(
     store: &Arc<dyn CallStore>,
     q: &Question,
     origin: &Origin,
-    history: Vec<Qa>,
+    preceding: Preceding,
     slot: H,
 ) -> Ran {
     let t0 = Instant::now();
@@ -68,7 +69,7 @@ pub async fn run<H: Send + 'static>(
     let (mut tx, rx) = oneshot::channel();
     tokio::spawn(async move {
         let tally = Tally::new();
-        let work = judge_and_store(&deps, store.as_ref(), &q, &origin, &history, &tally, t0);
+        let work = judge_and_store(&deps, store.as_ref(), &q, &origin, &preceding, &tally, t0);
         tokio::pin!(work);
         let (ran, record) = tokio::select! {
             done = &mut work => done,
@@ -109,11 +110,26 @@ async fn judge_and_store(
     store: &dyn CallStore,
     q: &Question,
     origin: &Origin,
-    history: &[Qa],
+    preceding: &Preceding,
     tally: &Tally,
     t0: Instant,
 ) -> (Ran, RunRecord) {
-    let traced = judge_traced(deps, q, history, tally).await;
+    let traced = match preceding.reply() {
+        // The chain was admitted for some asker and thread; this is the
+        // asker and thread the run is stored under. They are the same
+        // unless an interface admitted with one pair and runs with another,
+        // which would put a private call into a public answer.
+        Some(to) if !to.open_to(origin, &q.thread_id) => Traced {
+            result: Err(anyhow::anyhow!(
+                "a reply was admitted for another asker or thread than it is run for"
+            )
+            .into()),
+            first_rejection: None,
+            attempts: Vec::new(),
+            context: None,
+        },
+        _ => judge_traced(deps, q, preceding, tally).await,
+    };
     let mut left = Left::Nothing;
     // A run stopped because its caller left has nothing for an operator to
     // diagnose; its `judge_runs` row says how it ended.
@@ -183,7 +199,7 @@ mod tests {
 
     use async_trait::async_trait;
     use judge_core::{
-        Card, Charge, Extraction, Extractor, FailedCall, FailedCallId, Forgotten, HistoryScope,
+        Card, Charge, Extraction, Extractor, FailedCall, FailedCallId, Forgotten, HistoryScope, Qa,
         RejectedAttempt, Resolution, Resolver, Retriever, RuleChunk, RuleId, Synthesizer,
         Unvalidated,
     };
@@ -199,7 +215,7 @@ mod tests {
         async fn extract(
             &self,
             _q: &Question,
-            _h: &[Qa],
+            _p: &Preceding,
             tally: &Tally,
         ) -> Result<Extraction, JudgeError> {
             tally.charge(Charge {
@@ -303,6 +319,9 @@ mod tests {
         ) -> Result<Vec<Qa>, JudgeError> {
             Ok(vec![])
         }
+        async fn chain(&self, _c: CallId) -> Result<Option<judge_core::Chain>, JudgeError> {
+            Ok(None)
+        }
         async fn forget_user(&self, _u: &str) -> Result<Forgotten, JudgeError> {
             Ok(Forgotten::default())
         }
@@ -316,6 +335,61 @@ mod tests {
                 .push(run.clone());
             Ok(())
         }
+    }
+
+    /// A chain admitted for one asker is not run for another: the question
+    /// never reaches the pipeline, so a private call never reaches a public
+    /// answer's prompt.
+    #[tokio::test]
+    async fn a_reply_admitted_for_another_asker_is_not_run() -> anyhow::Result<()> {
+        use judge_core::{Chain, ReplyDepth, Turn, Visibility};
+        let deps = Deps {
+            extractor: Arc::new(Extract(Arc::new(Notify::new()))),
+            resolver: Arc::new(Unused),
+            retriever: Arc::new(Unused),
+            synthesizer: Arc::new(Unused),
+        };
+        let store = Arc::new(Store::default());
+        let calls: Arc<dyn CallStore> = Arc::clone(&store) as Arc<dyn CallStore>;
+        let turn = Turn {
+            call: CallId::new(uuid::Uuid::from_u128(1)),
+            question: "a private question".into(),
+            answer: "a private answer".into(),
+            citations: vec![],
+        };
+        let chain = Chain::new(
+            nonempty::NonEmpty::new(turn),
+            vec![],
+            true,
+            "agent:mine".into(),
+        );
+        let owner = Origin::Mcp(Visibility::Private);
+        let to = ReplyDepth::parse(Some("2"))
+            .map_err(|e| anyhow::anyhow!(e.0))?
+            .admit(chain, &owner, "agent:mine")?;
+        let q = |thread: &str| Question {
+            thread_id: thread.into(),
+            text: "and then?".into(),
+        };
+        for (origin, thread) in [
+            (Origin::Web, "agent:mine"),
+            (Origin::Mcp(Visibility::Public), "agent:mine"),
+            (owner.clone(), "agent:other"),
+        ] {
+            let ran = run(
+                &deps,
+                &calls,
+                &q(thread),
+                &origin,
+                Preceding::Reply(to.clone()),
+                (),
+            )
+            .await;
+            let e = ran.result.err().map_or_default(|e| e.to_string());
+            assert!(e.contains("admitted for another asker"), "{origin:?}: {e}");
+            assert_eq!(ran.model_calls, 0, "nothing was sent to a model");
+        }
+        Ok(())
     }
 
     /// A caller that goes away mid-run leaves the run to finish its request
@@ -338,7 +412,7 @@ mod tests {
         };
         let slot = Arc::new(());
         tokio::select! {
-            _ = run(&deps, &calls, &q, &Origin::Web, vec![], Arc::clone(&slot)) => {
+            _ = run(&deps, &calls, &q, &Origin::Web, Preceding::none(), Arc::clone(&slot)) => {
                 anyhow::bail!("the run finished while its caller waited");
             }
             () = started.notified() => {}

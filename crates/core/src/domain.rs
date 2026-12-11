@@ -635,6 +635,60 @@ impl Citation {
         }
     }
 
+    /// Whether `other` cites the same rule, ruling, call, card face or
+    /// legality line, whatever either quotes.
+    #[must_use]
+    pub fn same_reference(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Citation::Rule { id: a, .. }, Citation::Rule { id: b, .. }) => a == b,
+            (
+                Citation::ScryfallRuling {
+                    card: a, ruling: x, ..
+                },
+                Citation::ScryfallRuling {
+                    card: b, ruling: y, ..
+                },
+            ) => a == b && x == y,
+            (Citation::PriorCall { id: a, .. }, Citation::PriorCall { id: b, .. }) => a == b,
+            (
+                Citation::OracleText {
+                    card: a, face: x, ..
+                },
+                Citation::OracleText {
+                    card: b, face: y, ..
+                },
+            ) => a == b && x == y,
+            (Citation::Legality { card: a, .. }, Citation::Legality { card: b, .. }) => a == b,
+            (
+                Citation::Rule { .. }
+                | Citation::ScryfallRuling { .. }
+                | Citation::PriorCall { .. }
+                | Citation::OracleText { .. }
+                | Citation::Legality { .. },
+                _,
+            ) => false,
+        }
+    }
+
+    /// Whether this citation already shows everything `other` would: the
+    /// same reference, and a quote that contains `other`'s. A reply's
+    /// citation that an earlier call of its chain restates is not stored or
+    /// shown again. A legality quote is one whole entry, so only an equal
+    /// one restates it (`Modern: banned` is not part of another format's).
+    #[must_use]
+    pub fn restates(&self, other: &Self) -> bool {
+        if !self.same_reference(other) {
+            return false;
+        }
+        match self {
+            Citation::Legality { .. } => self.quote() == other.quote(),
+            Citation::Rule { .. }
+            | Citation::ScryfallRuling { .. }
+            | Citation::PriorCall { .. }
+            | Citation::OracleText { .. } => self.quote().contains(other.quote()),
+        }
+    }
+
     /// The same reference with `span` as its quote. Validation uses this to
     /// store the source's own text (see [`quote::locate`](crate::quote::locate));
     /// the reference itself is untouched.
@@ -1275,8 +1329,14 @@ pub struct Context {
     /// about it, so every other question's material is unchanged.
     #[serde(default)]
     pub legality: Vec<crate::CardLegality>,
-    /// Last N Q&A in the same thread.
+    /// Last N Q&A in the same thread. Empty for a reply, whose context is
+    /// its chain.
     pub history: Vec<Qa>,
+    /// The chain a reply continues, when the question is a reply
+    /// ([`crate::reply`]): shown to the model with its citations, which the
+    /// verdict inherits where this material still supports them.
+    #[serde(default)]
+    pub reply: Option<crate::ReplyTo>,
     /// Ids of the chunks appended by the synthesizer's `lookup_rules` round;
     /// the retry after a `BadCitation` renders these regardless of its budget.
     #[serde(default)]
@@ -1291,6 +1351,46 @@ impl Context {
                 self.rules.push(c);
             }
         }
+    }
+
+    /// Put `chunks` first among the rules, ahead of what retrieval ranked:
+    /// the rules a reply's chain cites, which the synthesis budget then
+    /// shows before it cuts anything. A chunk already held moves to the
+    /// front.
+    pub fn lead_rules(&mut self, chunks: Vec<RuleChunk>) {
+        self.rules.retain(|r| !chunks.iter().any(|c| c.id == r.id));
+        let mut led: Vec<RuleChunk> = Vec::with_capacity(chunks.len() + self.rules.len());
+        for c in chunks {
+            if !led.iter().any(|l| l.id == c.id) {
+                led.push(c);
+            }
+        }
+        led.append(&mut self.rules);
+        self.rules = led;
+    }
+
+    /// The citations of the chain a reply continues that this material
+    /// still supports, oldest call first: what the reply's verdict inherits.
+    /// A citation whose rule was reworded, whose ruling is gone or whose
+    /// card text changed since is not inherited. Empty for a question that
+    /// replies to nothing.
+    #[must_use]
+    pub fn inherited(&self) -> Vec<&Citation> {
+        self.inherited_by_call()
+            .into_iter()
+            .map(|(_, c)| c)
+            .collect()
+    }
+
+    /// [`Self::inherited`], each citation with the call of the chain that
+    /// made it.
+    #[must_use]
+    pub fn inherited_by_call(&self) -> Vec<(CallId, &Citation)> {
+        self.reply
+            .iter()
+            .flat_map(crate::ReplyTo::cited)
+            .filter(|(_, c)| crate::citation_supported(c, self))
+            .collect()
     }
 
     /// The CR version of the retrieved rule chunks (authoritative for a verdict).

@@ -35,8 +35,8 @@ pub const fn messages(locale: Locale) -> &'static Messages {
 
 /// English.
 pub const EN: Messages = Messages {
-    usage: "usage: judge-cli <judge <question> [--thread T] [--pin span=Name]... [--private] \
-| begin <question> [--thread T] [--private] | prompt <session> | status <session> \
+    usage: "usage: judge-cli <judge <question> [--thread T] [--pin span=Name]... [--reply-to CALL] \
+[--private] | begin <question> [--thread T] [--reply-to CALL] [--private] | prompt <session> | status <session> \
 | extract <session> <file|-> | rules <session> <id>... | verdict <session> <file|-> [--persist] \
 | persist <session> | card <name> | card-info <uuid> | get-rules <id>... | search <query> [--limit N] \
 | glossary <term> | config | about \

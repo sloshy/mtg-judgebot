@@ -58,6 +58,7 @@ pub mod feedback;
 pub mod gateway;
 pub mod ids;
 pub mod mana;
+pub mod message;
 pub mod pick;
 pub mod question;
 pub mod render;
@@ -70,7 +71,7 @@ pub mod wire;
 use std::{
     num::{NonZeroU32, NonZeroU64},
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -79,8 +80,8 @@ use std::{
 use anyhow::Context as _;
 use judge_core::{
     Ambiguous, Asker, CallId, CallStore, Card, Deps, DiscordOperator, Earlier, Fault,
-    FeedbackCategory, JudgeError, Locale, Next, Origin, Question, Rated, Rater, RaterId, Rating,
-    Resolution, RuleId, Score, SourceOffer, Validated, Verdict, Visibility,
+    FeedbackCategory, JudgeError, Locale, Next, Origin, Preceding, Question, Rated, Rater, RaterId,
+    Rating, ReplyDepth, Resolution, RuleId, Score, SourceOffer, Validated, Verdict, Visibility,
     feedback::{next_step, replace_step},
 };
 use judge_llm::ApiKey;
@@ -88,9 +89,10 @@ use nonempty::NonEmpty;
 use tokio::sync::{Semaphore, SemaphorePermit};
 
 use crate::{
-    db::{PgLibrary, PickKey, claim_pick, release_pick},
+    db::{PgLibrary, PickKey, claim_pick, release_pick, replies},
     feed::Feed,
     maintenance::Availability,
+    reply::NotAdmitted,
     run,
     serving::Serving,
     shutdown::{Drained, Shutdown},
@@ -107,9 +109,70 @@ use render::{PickPrompt, RetryPrompt};
 use reply::{Ack, Message, Reply};
 use rest::{Rest, RestError};
 use wire::{
-    Base, Body, Button, CommandInteraction, ComponentInteraction, Embed, Footer, GuildId,
-    Interaction, Member, ModalInteraction, Response, Row, Style, User, UserId,
+    Base, Body, Button, ChannelMessage, CommandInteraction, ComponentInteraction, Embed, Footer,
+    GuildId, IncomingMessage, Interaction, Member, MessageId, ModalInteraction, Response, Row,
+    Style, User, UserId,
 };
+
+/// What a reply was answered with ([`Data::answer_reply`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Replied {
+    /// The answer.
+    Answer,
+    /// What the pipeline said in place of one (an unknown or ambiguous
+    /// card, out of scope, a failure). The run was paid for and counted
+    /// against the member's allowance, so it is always posted.
+    Ran,
+    /// A notice that cost nothing, limited per member ([`Data::notices`]).
+    Notice,
+    /// The same, where the call replied to is not there: nothing to record
+    /// the notice as showing.
+    NoCall,
+}
+
+/// Post `message` to `channel`, trying again where that can help: on its
+/// own when replying is refused (replying needs Read Message History, which
+/// sending does not), and once more after no answer or a failure of
+/// Discord's, which the message's nonce makes safe. At most four sends.
+async fn post(
+    rest: &Rest,
+    channel: wire::ChannelId,
+    mut message: ChannelMessage,
+) -> Result<MessageId, RestError> {
+    let mut resent = false;
+    loop {
+        match rest.create_message(channel, &message).await {
+            Err(RestError::Status {
+                status: 400 | 403, ..
+            }) if message.message_reference.is_some() => message = message.unthreaded(),
+            Err(RestError::Transport(_) | RestError::Status { status: 500.., .. }) if !resent => {
+                resent = true;
+            }
+            done => return done,
+        }
+    }
+}
+
+/// What the log says when a reply's answer cannot be posted.
+const POSTING_NEEDS: &str = "Replies need View Channels, Send Messages, Send Messages in Threads, \
+Embed Links and Read Message History for the bot in the channel";
+
+/// How often the typing indicator is renewed while a reply is answered:
+/// Discord shows it for ten seconds.
+const TYPING_EVERY: Duration = Duration::from_secs(8);
+
+/// The notices one member is sent per window for replies that get no answer
+/// ([`Data::notices`]).
+const NOTICE_LIMIT: UserLimit = UserLimit {
+    max: NonZeroU32::MIN.saturating_add(2),
+    window: Duration::from_mins(1),
+};
+
+/// How long `http` mode waits for its message connection to be ready before
+/// it opens the interactions endpoint, so that a new process is receiving
+/// replies before a deploy stops the old one. Past it the endpoint opens
+/// anyway: commands do not wait on Discord's gateway.
+const MESSAGES_WAIT: Duration = Duration::from_secs(10);
 
 /// How long a `/judge` (or a card pick) waits for a free slot before replying
 /// "busy". Under Discord's 3 s initial-response deadline, so short bursts queue
@@ -139,6 +202,12 @@ pub struct Config {
     pub user_limit: Option<UserLimit>,
     /// How Discord delivers interactions (`DISCORD_INTERACTIONS`).
     pub interactions: Delivery,
+    /// Whether to ask Discord for every message's text
+    /// (`DISCORD_MESSAGE_CONTENT`), so a reply is read even with its
+    /// mention switched off. A privileged intent: it must be enabled for
+    /// the application in the Developer Portal first. Read only where
+    /// replies are on (`JUDGE_REPLY_DEPTH`).
+    pub message_content: bool,
 }
 
 /// How Discord delivers this application's interactions: one way or the
@@ -214,6 +283,8 @@ impl Config {
     pub const DEFAULT_USER_LIMIT: u32 = 6;
     /// `JUDGE_USER_WINDOW_SECS` default.
     pub const DEFAULT_USER_WINDOW: Duration = Duration::from_mins(10);
+    /// The variable that asks for the message-content intent.
+    pub const MESSAGE_CONTENT_ENV: &'static str = "DISCORD_MESSAGE_CONTENT";
 
     /// Build from a variable lookup: `DISCORD_TOKEN` (required, non-blank),
     /// `GUILD_ID` (optional, non-zero integer), `JUDGE_ROLE` (default
@@ -287,6 +358,14 @@ impl Config {
             window: user_window,
         });
         let interactions = Delivery::parse(var(Delivery::ENV).as_deref())?;
+        let message_content = match var(Self::MESSAGE_CONTENT_ENV).as_deref() {
+            None | Some("false" | "0" | "no" | "off") => false,
+            Some("true" | "1" | "yes" | "on") => true,
+            Some(other) => anyhow::bail!(
+                "{} must be true or false, got {other:?}",
+                Self::MESSAGE_CONTENT_ENV
+            ),
+        };
         Ok(Self {
             token,
             guild_id,
@@ -296,7 +375,24 @@ impl Config {
             pick_ttl: pick::DEFAULT_TTL,
             user_limit,
             interactions,
+            message_content,
         })
+    }
+
+    /// What the gateway connection asks Discord to send: nothing beyond
+    /// interactions unless replies are on, then the server messages a
+    /// reply arrives as, with every message's text only if the operator
+    /// asked for it.
+    #[must_use]
+    pub const fn intents(&self, replies: ReplyDepth) -> shard::Intents {
+        if !replies.enabled() {
+            return shard::Intents::NONE;
+        }
+        if self.message_content {
+            shard::Intents::GUILD_MESSAGES.with(shard::Intents::MESSAGE_CONTENT)
+        } else {
+            shard::Intents::GUILD_MESSAGES
+        }
     }
 }
 
@@ -336,6 +432,20 @@ pub struct Data {
     /// Whether raters' reasons are shown on the public pages
     /// (`JUDGE_PUBLIC_FEEDBACK`), which the form and its confirmation say.
     public_feedback: bool,
+    /// How long a conversation of replies may be (`JUDGE_REPLY_DEPTH`).
+    reply_depth: ReplyDepth,
+    /// The bot's own user id, from the gateway's `READY`: a reply is one to
+    /// a message of this user's. Unset until a connection is ready, and
+    /// messages are only delivered after that.
+    me: OnceLock<UserId>,
+    /// Whether the connection asked for every message's text
+    /// ([`gateway_intents`]): what a reply with no text is told.
+    reads_all_text: AtomicBool,
+    /// The notices a member may be sent in reply to replies that are not
+    /// answered (unreadable, too long, a full conversation, busy, the
+    /// allowance used up). They are ordinary channel messages, so past
+    /// [`NOTICE_LIMIT`] a member's further replies get none.
+    notices: Cooldowns,
 }
 
 impl std::fmt::Debug for Data {
@@ -383,6 +493,10 @@ impl Data {
             locale,
             feed,
             public_feedback,
+            reply_depth: serving.judge().reply_depth(),
+            me: OnceLock::new(),
+            reads_all_text: AtomicBool::new(false),
+            notices: Cooldowns::new(NOTICE_LIMIT),
         }
     }
 
@@ -430,7 +544,15 @@ impl Data {
         };
         // An interaction runs on a task of its own, so the caller's permit
         // (held until this returns) already outlives the run's result.
-        let ran = run::run(&self.deps, &self.store, q, &origin, history, ()).await;
+        let ran = run::run(
+            &self.deps,
+            &self.store,
+            q,
+            &origin,
+            Preceding::Thread(history),
+            (),
+        )
+        .await;
         tracing::info!(
             user = %asker,
             thread = %q.thread_id,
@@ -479,6 +601,7 @@ impl Data {
                         ),
                         embed: None,
                         components: vec![],
+                        call: None,
                     }
                 })
             }
@@ -504,7 +627,262 @@ impl Data {
                     ),
                     embed: None,
                     components: vec![],
+                    call: None,
                 }
+            }
+        }
+    }
+
+    /// Record that the bot's message `message` shows `call`, so a reply to
+    /// it is a reply to that call ([`replies`]). Only where replies are on.
+    /// A failure is logged and nothing more: the message was sent, and an
+    /// answer's rating buttons still name its call.
+    async fn remember(&self, message: Option<MessageId>, call: Option<CallId>) {
+        let (Some(message), Some(call)) = (message, call) else {
+            return;
+        };
+        if !self.reply_depth.enabled() {
+            return;
+        }
+        if let Err(e) = replies::record_message(self.library.pool(), message.get(), call).await {
+            tracing::warn!(
+                error = format_args!("{e:#}"),
+                %call,
+                "could not record which call a message shows; a reply to it may go unanswered"
+            );
+        }
+    }
+
+    /// A message from the gateway (`MESSAGE_CREATE`): answered when it is a
+    /// reply to a message of the bot's that shows a stored call
+    /// ([`message::hear`]), ignored otherwise without a word. A reply to a
+    /// `/card`, a "did you mean…?" or an error is not a reply to an answer.
+    ///
+    /// Each reply is answered once ([`replies::claim_reply`]): with
+    /// `DISCORD_INTERACTIONS=http` the old and the new process both receive
+    /// it during a deploy. A process closed for a major upgrade leaves it to
+    /// one that is open, and touches no table. The answer is posted in reply
+    /// to the replier's message, as the bot, so nothing is run in a channel
+    /// the bot cannot send in.
+    async fn on_message(&self, rest: &Arc<Rest>, raw: serde_json::Value) {
+        // Before any read: the tables may be migrating, and another process
+        // of an older release may be open and answer it.
+        if !self.availability.is_open() {
+            return;
+        }
+        let Some(me) = self.me.get().copied() else {
+            return;
+        };
+        let message = match IncomingMessage::from_value(raw) {
+            Ok(m) => m,
+            Err(e) => {
+                tracing::debug!(error = %e, "a gateway message does not read");
+                return;
+            }
+        };
+        let Some(heard) = message::hear(message, me) else {
+            return;
+        };
+        let pool = self.library.pool();
+        // What was recorded when the message was posted; else the call its
+        // rating buttons name (an answer older than the record).
+        let recorded = match replies::call_shown(pool, heard.to.get()).await {
+            Ok(call) => call,
+            Err(e) => {
+                tracing::warn!(
+                    error = format_args!("{e:#}"),
+                    "could not read which call a message shows"
+                );
+                None
+            }
+        };
+        let Some(call) = recorded.or(heard.rated) else {
+            return;
+        };
+        match replies::claim_reply(pool, heard.message.get()).await {
+            Ok(true) => {}
+            // Another connection of this bot has it.
+            Ok(false) => return,
+            Err(e) => {
+                tracing::error!(
+                    error = format_args!("{e:#}"),
+                    "reply: claim failed; not answering"
+                );
+                return;
+            }
+        }
+        // The typing indicator needs the permission a message does. Refused,
+        // the answer could not be posted either: nothing is run or billed.
+        if let Err(RestError::Status {
+            status: 403 | 404,
+            message,
+        }) = rest.trigger_typing(heard.channel).await
+        {
+            tracing::warn!(
+                channel = %heard.channel,
+                error = %message,
+                "a reply is not answered: the bot cannot send in that channel. {POSTING_NEEDS}"
+            );
+            return;
+        }
+        let (out, kind) = self.answer_reply(rest, &heard, call).await;
+        // A notice is a channel message like any other: a member is sent a
+        // few a minute, and none past that. Only what cost nothing: the
+        // outcome of a run is always posted.
+        if matches!(kind, Replied::Notice | Replied::NoCall)
+            && self
+                .notices
+                .take(heard.author.id.get(), Instant::now())
+                .is_err()
+        {
+            return;
+        }
+        // A reply to a notice is a reply to what the refused reply aimed
+        // at: "send it again" then works by replying to the bot's note.
+        // Not where that call is not there to reply to.
+        let shown = match kind {
+            Replied::NoCall => None,
+            Replied::Answer | Replied::Ran | Replied::Notice => out.call.or(Some(call)),
+        };
+        let answered = kind == Replied::Answer;
+        let body = ChannelMessage::reply(heard.message, out.into_edit());
+        let sent = post(rest, heard.channel, body).await;
+        match sent {
+            Ok(sent) => self.remember(Some(sent), shown).await,
+            Err(e) => tracing::warn!(
+                error = %e,
+                channel = %heard.channel,
+                answered,
+                "could not post a reply's answer. {POSTING_NEEDS}"
+            ),
+        }
+    }
+
+    /// The answer to a reply to `call`, or the notice that says why there
+    /// is none, and which it is ([`Replied`]). In the instance's language: a
+    /// message carries no locale.
+    ///
+    /// The order is `/judge`'s: what costs nothing to refuse (no text, too
+    /// long, not admitted), then a slot, then the replier's allowance, so a
+    /// "busy" is free and everything past it counts.
+    async fn answer_reply(
+        &self,
+        rest: &Arc<Rest>,
+        heard: &message::Heard,
+        call: CallId,
+    ) -> (Outgoing, Replied) {
+        let locale = self.locale;
+        let m = catalog::messages(locale);
+        let notice = |text: &str| (Outgoing::text(text), Replied::Notice);
+        if heard.text.is_empty() {
+            // With every message's text asked for, an empty one is empty;
+            // without, the text may have been withheld.
+            return notice(if self.reads_all_text.load(Ordering::Relaxed) {
+                m.reply_empty
+            } else {
+                m.reply_unread
+            });
+        }
+        let limit = usize::from(QUESTION_MAX_CHARS);
+        if heard.text.chars().count() > limit {
+            return notice(&(m.reply_too_long)(limit));
+        }
+        let asker = heard.author.id;
+        let origin = Origin::Discord {
+            asker: Asker::new(asker.into(), &heard.author.name),
+            visibility: Visibility::Public,
+        };
+        let q = Question {
+            thread_id: heard.channel.to_string(),
+            text: heard.text.clone(),
+        };
+        let admitted = crate::reply::admit(
+            self.store.as_ref(),
+            self.reply_depth,
+            call,
+            &origin,
+            &q.thread_id,
+        )
+        .await;
+        let to = match admitted {
+            Ok(to) => to,
+            Err(NotAdmitted::Refused(refused)) => {
+                let text = Outgoing::text(render::reply_refused(locale, refused));
+                return match refused {
+                    judge_core::ReplyRefused::NotFound => (text, Replied::NoCall),
+                    judge_core::ReplyRefused::Off | judge_core::ReplyRefused::TooDeep { .. } => {
+                        (text, Replied::Notice)
+                    }
+                };
+            }
+            Err(NotAdmitted::Store(e)) => {
+                tracing::warn!(
+                    error = format_args!("{e:#}"),
+                    "a reply's conversation could not be read"
+                );
+                return notice(m.failed);
+            }
+        };
+        let Some(_permit) = self.acquire().await else {
+            return notice(m.busy);
+        };
+        if let Some(cooldowns) = &self.cooldowns
+            && let Err(wait) = cooldowns.take(asker.get(), Instant::now())
+        {
+            return notice(&render::cooling_down(locale, cooldowns.limit(), wait));
+        }
+        // "judgebot is typing…" for as long as the answer takes: there is
+        // no deferred response to show on a message.
+        let _typing = AbortTask(tokio::spawn({
+            let (rest, channel) = (Arc::clone(rest), heard.channel);
+            async move {
+                loop {
+                    tokio::time::sleep(TYPING_EVERY).await;
+                    if let Err(e) = rest.trigger_typing(channel).await {
+                        tracing::debug!(error = %e, "typing indicator not shown");
+                    }
+                }
+            }
+        }));
+        let ran = run::run(
+            &self.deps,
+            &self.store,
+            &q,
+            &origin,
+            Preceding::Reply(to),
+            (),
+        )
+        .await;
+        tracing::info!(
+            user = %asker,
+            thread = %q.thread_id,
+            reply_to = %call,
+            elapsed_ms = ran.elapsed.as_millis(),
+            usd = format_args!("{:.4}", ran.cost.usd()),
+            worst_case = ran.cost.is_estimate(),
+            llm_calls = ran.model_calls,
+            outcome = %ran.outcome,
+            "reply"
+        );
+        match ran.result {
+            Ok(v) => (
+                Outgoing::reply(
+                    locale,
+                    &v,
+                    ran.context.as_ref(),
+                    ran.call,
+                    &self.symbols.get(),
+                ),
+                Replied::Answer,
+            ),
+            // An ambiguous card is listed without buttons: a pick is an
+            // interaction on the bot's own message, and would ask the
+            // question again as a question, not as this reply.
+            Err(e) => {
+                if e.is_operator_failure() {
+                    tracing::warn!(error = format_args!("{e:#}"), "reply failed");
+                }
+                (Outgoing::text(render::error(locale, &e)), Replied::Ran)
             }
         }
     }
@@ -953,6 +1331,7 @@ impl Data {
             text,
         };
         let out = self.answer(pick.locale, &q, &c.user, audience).await;
+        let shown = out.shown(audience);
         if let Err(e) = http
             .edit_original(c.application_id, &c.token, &out.into_edit())
             .await
@@ -966,6 +1345,8 @@ impl Data {
                 .context("report failed edit after pick")?;
             return Err(anyhow::Error::from(e).context("edit picked reply"));
         }
+        // The answer replaced the prompt in the message the buttons were on.
+        self.remember(Some(c.message.id), shown).await;
         Ok(())
     }
 }
@@ -1093,6 +1474,7 @@ impl Data {
             text: prompt.question().to_owned(),
         };
         let out = self.answer(retry.locale, &q, &c.user, audience).await;
+        let shown = out.shown(audience);
         if let Err(e) = http
             .edit_original(c.application_id, &c.token, &out.into_edit())
             .await
@@ -1103,6 +1485,7 @@ impl Data {
                 .context("report failed edit after retry")?;
             return Err(anyhow::Error::from(e).context("edit retried reply"));
         }
+        self.remember(Some(c.message.id), shown).await;
         Ok(())
     }
 }
@@ -1142,6 +1525,10 @@ struct Outgoing {
     content: String,
     embed: Option<Embed>,
     components: Vec<Row>,
+    /// The stored call an answer shows, so that a reply to the message it
+    /// is sent as can be matched to it ([`Data::remember`]). `None` for
+    /// anything but a stored answer.
+    call: Option<CallId>,
 }
 
 impl Outgoing {
@@ -1167,7 +1554,49 @@ impl Outgoing {
                 .map(|call| rating_row(locale, call))
                 .into_iter()
                 .collect(),
+            call,
         }
+    }
+
+    /// A reply's answer, for a message posted in reply to the replier's
+    /// own: the answer, the citations it adds (when it adds any) and no
+    /// rating buttons, since a reply is not rated.
+    fn reply(
+        locale: Locale,
+        v: &Verdict<Validated>,
+        ctx: Option<&judge_core::Context>,
+        call: Option<CallId>,
+        symbols: &SymbolTable,
+    ) -> Self {
+        let a = render::reply(locale, v, ctx, symbols);
+        let embed = Embed {
+            description: (!a.citations.is_empty()).then_some(a.citations),
+            footer: Some(Footer { text: a.footer }),
+            ..Embed::default()
+        };
+        Self {
+            content: a.content,
+            embed: Some(embed),
+            components: vec![],
+            call,
+        }
+    }
+
+    /// A line of text and nothing else.
+    fn text(content: impl Into<String>) -> Self {
+        Self {
+            content: content.into(),
+            embed: None,
+            components: vec![],
+            call: None,
+        }
+    }
+
+    /// The call this message shows to everyone in the channel, if it shows
+    /// one: nothing for an answer its asker alone sees, which cannot be
+    /// replied to.
+    fn shown(&self, audience: Audience) -> Option<CallId> {
+        self.call.filter(|_| !audience.is_private())
     }
 
     /// The "did you mean…?" with buttons for the first ambiguous span, or
@@ -1204,6 +1633,7 @@ impl Outgoing {
             content,
             embed: None,
             components: vec![pick_row(base, &first.candidates)],
+            call: None,
         })
     }
 
@@ -1490,9 +1920,11 @@ impl Data {
             text: question,
         };
         let out = self.answer(locale, &q, &c.user, audience).await;
-        reply
-            .send(out.into_message().ephemeral(audience.is_private()))
+        let shown = out.shown(audience);
+        let sent = reply
+            .send_created(out.into_message().ephemeral(audience.is_private()))
             .await?;
+        self.remember(sent, shown).await;
         Ok(())
     }
 
@@ -1575,6 +2007,7 @@ impl Data {
             &self.operator,
             freshness.as_ref(),
             self.feed,
+            self.reply_depth,
         ) {
             reply.send(Message::default().content(part)).await?;
         }
@@ -1731,6 +2164,30 @@ pub async fn serve(
             };
             let verifier = endpoint::verifier(&app.verify_key)?;
             let url = app.interactions_endpoint_url.clone();
+            // Replies arrive as messages, which only the gateway carries:
+            // with them on, a connection for those alone, for the life of
+            // the role, ready (or waited for) before the endpoint opens.
+            let _messages = if data.reply_depth.enabled() {
+                let ready = Arc::new(tokio::sync::Notify::new());
+                let task = AbortTask(tokio::spawn(messages(
+                    cfg.clone(),
+                    Arc::clone(&data),
+                    Arc::clone(&http),
+                    shutdown.clone(),
+                    Arc::clone(&ready),
+                )));
+                tokio::select! {
+                    () = ready.notified() => {}
+                    () = tokio::time::sleep(MESSAGES_WAIT) => tracing::warn!(
+                        waited_secs = MESSAGES_WAIT.as_secs(),
+                        "the gateway connection for replies is not ready yet; opening the endpoint without it"
+                    ),
+                    () = shutdown.requested() => {}
+                }
+                Some(task)
+            } else {
+                None
+            };
             // Off the path to opening: an alert webhook may take its time.
             let _report = AbortTask(tokio::spawn(async move {
                 report_delivery(Delivery::Http, url.as_deref(), alert.as_ref()).await;
@@ -1755,7 +2212,8 @@ pub async fn serve(
             );
             tracing::info!(
                 path = endpoint::PATH,
-                "receiving Discord interactions over HTTP; no gateway connection"
+                replies = data.reply_depth.enabled(),
+                "receiving Discord interactions over HTTP; a gateway connection only for replies, when they are on"
             );
             shutdown.requested().await;
             // The endpoint stays open while the listener drains: a request
@@ -1923,9 +2381,18 @@ pub async fn run(
     // callback that holds it), so reconnects never stack watchers.
     let mut watcher: Option<AbortTask> = None;
     let guild = cfg.guild_id;
+    // Before connecting, and given up on a stop: the lease may be lost, or
+    // the process leaving, while Discord is slow to answer.
+    let intents = tokio::select! {
+        biased;
+        () = stop.requested() => return Ok(()),
+        intents = gateway_intents(&cfg, &data, &rest) => intents,
+    };
     let on_event = move |event| match event {
-        shard::Event::Ready { user, guilds } => {
-            tracing::info!(%user, guilds, "connected to Discord");
+        shard::Event::Ready { id, user, guilds } => {
+            tracing::info!(%user, guilds, replies = data.reply_depth.enabled(), "connected to Discord");
+            // Whose messages a reply is to. Set before any message arrives.
+            let _ = data.me.set(id);
             if watcher.is_some() {
                 return;
             }
@@ -1951,17 +2418,143 @@ pub async fn run(
                 Err(e) => tracing::warn!(error = %e, "a gateway interaction does not read"),
             }
         }
+        shard::Event::Message(raw) => spawn_message(&data, &rest, &shutdown, raw),
     };
     let config = shard::Config {
         token: cfg.token.clone(),
         connect: shard::Connect::Discover {
             api_base: rest::API_BASE.to_owned(),
         },
+        intents,
     };
     // Boxed: the connection's state is large, and lives as long as it does.
     Box::pin(shard::run(config, on_event, stop.requested()))
         .await
         .context("Discord gateway")
+}
+
+/// The intents to identify with: [`Config::intents`], less the privileged
+/// message-content intent when the application may not ask for it.
+///
+/// Discord closes a connection that asks for an intent the application has
+/// not enabled (4014), for good: in `gateway` mode that would end the role
+/// after its deploy had passed. So with `DISCORD_MESSAGE_CONTENT=true` the
+/// application is asked first (`GET /applications/@me`), and the intent is
+/// left out, with an ERROR, when its flags do not carry it or cannot be
+/// read. Replies then work as without the setting.
+async fn gateway_intents(cfg: &Config, data: &Data, rest: &Rest) -> shard::Intents {
+    let wanted = cfg.intents(data.reply_depth);
+    if !wanted.has(shard::Intents::MESSAGE_CONTENT) {
+        return wanted;
+    }
+    let allowed = match tokio::time::timeout(APPLICATION_TIMEOUT, rest.application()).await {
+        Ok(Ok(app)) => {
+            if !app.may_read_message_content() {
+                tracing::error!(
+                    "{}=true, but Message Content Intent is not enabled for the application (Developer \
+                     Portal > Bot). Connecting without it: a reply is read only when it mentions the bot",
+                    Config::MESSAGE_CONTENT_ENV
+                );
+            }
+            app.may_read_message_content()
+        }
+        Ok(Err(e)) => {
+            tracing::error!(
+                error = %e,
+                "could not check that Message Content Intent is enabled; connecting without it"
+            );
+            false
+        }
+        Err(_) => {
+            tracing::error!(
+                "no answer when checking that Message Content Intent is enabled; connecting without it"
+            );
+            false
+        }
+    };
+    data.reads_all_text.store(allowed, Ordering::Relaxed);
+    if allowed {
+        wanted
+    } else {
+        cfg.intents(data.reply_depth)
+            .without(shard::Intents::MESSAGE_CONTENT)
+    }
+}
+
+/// Answer a gateway message on a task of its own, counted as work in flight
+/// for `shutdown` from the moment it arrives, like an interaction. A panic in
+/// the handler is caught and logged; there is no one to tell.
+fn spawn_message(data: &Arc<Data>, rest: &Arc<Rest>, shutdown: &Shutdown, raw: serde_json::Value) {
+    // Nearly every message is not a reply: those cost no task.
+    if !message::may_be_reply(&raw) {
+        return;
+    }
+    let work = shutdown.work();
+    let (data, rest) = (Arc::clone(data), Arc::clone(rest));
+    tokio::spawn(async move {
+        let _work = work;
+        let handled = tokio::spawn(async move { data.on_message(&rest, raw).await });
+        if let Err(e) = handled.await {
+            tracing::error!(error = %e, "a reply's handler panicked");
+        }
+    });
+}
+
+/// `http` mode's gateway connection, for message events alone: interactions
+/// arrive at the endpoint, so this one registers nothing and takes no lease.
+/// Every process of the bot has its own, and each reply is answered by the
+/// first to claim it ([`replies::claim_reply`]), which is what lets a new
+/// process connect beside the old one during a deploy. `ready` is notified
+/// on its first `READY`.
+///
+/// It runs until the shutdown is requested, then closes. A connection
+/// Discord refuses for good ends it with an ERROR and the role goes on
+/// without replies: commands do not depend on it.
+async fn messages(
+    cfg: Config,
+    data: Arc<Data>,
+    rest: Arc<Rest>,
+    shutdown: Shutdown,
+    ready: Arc<tokio::sync::Notify>,
+) {
+    let intents = gateway_intents(&cfg, &data, &rest).await;
+    let token = cfg.token.clone();
+    let on_event = {
+        let shutdown = shutdown.clone();
+        move |event| match event {
+            shard::Event::Ready { id, user, guilds } => {
+                tracing::info!(%user, guilds, "connected to Discord for replies");
+                let _ = data.me.set(id);
+                ready.notify_one();
+            }
+            // Discord sends these to the endpoint while the application has
+            // an Interactions Endpoint URL; one here would be answered twice.
+            shard::Event::Interaction(_) => {
+                tracing::debug!(
+                    "an interaction arrived on the message connection; left to the endpoint"
+                );
+            }
+            shard::Event::Message(raw) => spawn_message(&data, &rest, &shutdown, raw),
+        }
+    };
+    let config = shard::Config {
+        token,
+        connect: shard::Connect::Discover {
+            api_base: rest::API_BASE.to_owned(),
+        },
+        intents,
+    };
+    let stop = {
+        let shutdown = shutdown.clone();
+        async move { shutdown.requested().await }
+    };
+    if let Err(e) = Box::pin(shard::run(config, on_event, stop)).await {
+        tracing::error!(
+            error = %e,
+            "the gateway connection for replies ended and will not be retried; replies on Discord are off \
+             until the next start"
+        );
+    }
 }
 
 /// How long registering the slash commands may take on a connection before
@@ -2328,6 +2921,691 @@ mod tests {
             Outgoing::pick(Locale::En, asker, Audience::Channel, &long, &spans("q")).err(),
             Some(NoPick::TooLong)
         );
+    }
+
+    // ---- a native reply, end to end: gateway message in, channel message out ----
+
+    use async_trait::async_trait;
+    use judge_core::{
+        Category, CategoryGuess, Citation, Confidence, Context, CrVersion, Extraction, Extractor,
+        Quote, RejectedAttempt, Resolver, Retriever, RuleChunk, Source, Synthesizer, Tally,
+        Unvalidated,
+    };
+    use serde_json::{Value, json};
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{body_partial_json, header, method, path},
+    };
+
+    const RULE: &str =
+        "Damage dealt by a source with lifelink causes its controller to gain that much life.";
+
+    /// The pipeline with no model: every question is about lifelink, and
+    /// the answer cites the lifelink rule. One that asks a price is out of
+    /// scope, as the extractor would file it.
+    struct Lifelink;
+    #[async_trait]
+    impl Extractor for Lifelink {
+        async fn extract(
+            &self,
+            q: &Question,
+            _p: &Preceding,
+            _t: &Tally,
+        ) -> Result<Extraction, JudgeError> {
+            Ok(Extraction {
+                card_spans: vec![],
+                concepts: vec!["lifelink".into()],
+                primary: CategoryGuess {
+                    category: Category::KeywordAbilities,
+                    confidence: Confidence::High,
+                },
+                secondary: vec![],
+                source: if q.text.contains("price") {
+                    Source::OutOfScope
+                } else {
+                    Source::Cr
+                },
+            })
+        }
+    }
+    #[async_trait]
+    impl Resolver for Lifelink {
+        async fn resolve(&self, span: &str) -> Result<Resolution, JudgeError> {
+            Ok(Resolution::NotFound {
+                query: span.to_owned(),
+            })
+        }
+    }
+    fn lifelink_rule() -> Result<RuleChunk, JudgeError> {
+        Ok(RuleChunk {
+            id: RuleId::try_new("702.15b".to_owned()).map_err(anyhow::Error::from)?,
+            parent_id: None,
+            subsection: RuleId::try_new("702".to_owned()).map_err(anyhow::Error::from)?,
+            heading: "Lifelink".into(),
+            body: RULE.into(),
+            examples: vec![],
+            cr_version: CrVersion::try_new("20260819".to_owned()).map_err(anyhow::Error::from)?,
+        })
+    }
+    #[async_trait]
+    impl Retriever for Lifelink {
+        async fn retrieve(
+            &self,
+            _q: &Question,
+            _c: &[Card],
+            _e: &Extraction,
+            _t: &Tally,
+        ) -> Result<Context, JudgeError> {
+            Ok(Context {
+                rules: vec![lifelink_rule()?],
+                ..Context::default()
+            })
+        }
+        async fn lookup_rules(&self, _ids: &[RuleId]) -> Result<Vec<RuleChunk>, JudgeError> {
+            Ok(vec![lifelink_rule()?])
+        }
+    }
+    #[async_trait]
+    impl Synthesizer for Lifelink {
+        async fn answer(
+            &self,
+            _q: &Question,
+            _ctx: &mut Context,
+            _r: Option<&RejectedAttempt>,
+            _t: &Tally,
+        ) -> Result<Verdict<Unvalidated>, JudgeError> {
+            Ok(Verdict::new(
+                "No. Two instances of lifelink are redundant, whoever says otherwise.".into(),
+                Confidence::High,
+                vec![Citation::Rule {
+                    id: RuleId::try_new("702.15b".to_owned()).map_err(anyhow::Error::from)?,
+                    quote: Quote::try_new("gain that much life").map_err(anyhow::Error::from)?,
+                }],
+                Category::KeywordAbilities,
+            ))
+        }
+    }
+
+    /// The role's state over `pool`, replying in conversations of `depth`
+    /// calls, as the bot whose user id is 42.
+    fn replying(pool: &sqlx::PgPool, depth: &str) -> anyhow::Result<Arc<Data>> {
+        replying_while(pool, depth, Availability::open())
+    }
+
+    /// [`replying`], open or closed for an upgrade.
+    fn replying_while(
+        pool: &sqlx::PgPool,
+        depth: &str,
+        availability: Availability,
+    ) -> anyhow::Result<Arc<Data>> {
+        let stub = Arc::new(Lifelink);
+        let me = OnceLock::new();
+        let _ = me.set(UserId::new(NonZeroU64::MIN.saturating_add(41)));
+        Ok(Arc::new(Data {
+            deps: Deps {
+                extractor: stub.clone(),
+                resolver: stub.clone(),
+                retriever: stub.clone(),
+                synthesizer: stub,
+            },
+            store: Arc::new(crate::db::PgCallStore::new(pool.clone())),
+            pick_ttl: pick::DEFAULT_TTL,
+            permits: Semaphore::new(2),
+            judge_role: "Judge".into(),
+            history_len: 5,
+            symbols: Arc::new(SharedSymbols::default()),
+            offer: SourceOffer::upstream(judge_core::Commit::Unknown),
+            operator: judge_core::Operator::new(
+                judge_core::DiscordUsername::try_new("somejudge").ok(),
+                None,
+            )
+            .for_discord()?,
+            cooldowns: None,
+            library: PgLibrary::new(pool.clone()),
+            registered: AtomicBool::new(false),
+            availability,
+            locale: Locale::En,
+            feed: Feed::default(),
+            public_feedback: false,
+            reply_depth: ReplyDepth::parse(Some(depth)).map_err(|e| anyhow::anyhow!(e.0))?,
+            me,
+            reads_all_text: AtomicBool::new(false),
+            notices: Cooldowns::new(NOTICE_LIMIT),
+        }))
+    }
+
+    /// User 7's message `id` in channel 300, replying to the bot's message
+    /// `to`, whose rating buttons name `rated` when it has any.
+    fn reply_message(id: u64, to: u64, content: &str, rated: Option<CallId>) -> Value {
+        let buttons = rated.map_or_else(
+            || json!([]),
+            |call| {
+                json!([{ "type": 1, "components": [
+                    { "type": 2, "style": 3, "custom_id": format!("rate:{call}:3") },
+                ]}])
+            },
+        );
+        json!({
+            "id": id.to_string(),
+            "channel_id": "300",
+            "guild_id": "400",
+            "type": 19,
+            "content": content,
+            "author": { "id": "7", "username": "urza" },
+            "referenced_message": {
+                "id": to.to_string(),
+                "author": { "id": "42", "username": "judgebot", "bot": true },
+                "components": buttons,
+            },
+        })
+    }
+
+    /// What the test server was sent to `POST /channels/300/messages`.
+    async fn posted(server: &MockServer) -> Vec<Value> {
+        server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .iter()
+            .filter(|r| r.url.path() == "/channels/300/messages")
+            .filter_map(|r| serde_json::from_slice(&r.body).ok())
+            .collect()
+    }
+
+    /// A reply to the bot's answer is judged as a reply to that answer's
+    /// call and answered under the replier's message; a reply to that answer
+    /// is found by the record of what the bot posted; each is answered once.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_reply_to_an_answer_is_answered_as_a_reply_to_its_call(
+        pool: sqlx::PgPool,
+    ) -> anyhow::Result<()> {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/channels/300/typing"))
+            .respond_with(ResponseTemplate::new(204))
+            .mount(&server)
+            .await;
+        // Each message the bot posts gets the next id, from 500.
+        for (n, reply_to) in [(500u64, "200"), (501, "201"), (502, "202"), (503, "203")] {
+            Mock::given(method("POST"))
+                .and(path("/channels/300/messages"))
+                .and(header("authorization", "Bot bot-secret"))
+                .and(body_partial_json(
+                    json!({ "message_reference": { "message_id": reply_to } }),
+                ))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_json(json!({ "id": n.to_string() })),
+                )
+                .mount(&server)
+                .await;
+        }
+        let rest = Arc::new(Rest::at(
+            &server.uri(),
+            &ApiKey::from("bot-secret".to_owned()),
+        )?);
+        let data = replying(&pool, "3")?;
+        // The answer replied to: asked on Discord before replies were on, so
+        // nothing recorded which message shows it.
+        let root: uuid::Uuid = sqlx::query_scalar(
+            "INSERT INTO calls (thread_id, interface, asker_id, asker_name, question, answer, category, \
+             source, cr_version, citations) VALUES ('300', 'discord', '9', 'mishra', 'does lifelink stack?', \
+             'No.', 'keyword_abilities', 'cr', '20260819', $1) RETURNING id",
+        )
+        .bind(json!([{ "kind": "rule", "id": "702.15b", "quote": RULE }]))
+        .fetch_one(&pool)
+        .await?;
+        let root = CallId::new(root);
+
+        // Its rating buttons name the call.
+        data.on_message(
+            &rest,
+            reply_message(200, 100, "my friend says it does", Some(root)),
+        )
+        .await;
+        let sent = posted(&server).await;
+        let [first] = sent.as_slice() else {
+            anyhow::bail!("one message posted, got {sent:?}");
+        };
+        assert_eq!(
+            first.get("content").and_then(Value::as_str),
+            Some("No. Two instances of lifelink are redundant, whoever says otherwise.")
+        );
+        assert_eq!(
+            first.pointer("/message_reference/message_id"),
+            Some(&json!("200"))
+        );
+        assert_eq!(first.pointer("/allowed_mentions/parse"), Some(&json!([])));
+        assert_eq!(
+            first.get("components"),
+            Some(&json!([])),
+            "a reply has no rating buttons"
+        );
+        let footer = first
+            .pointer("/embeds/0/footer/text")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        assert!(footer.ends_with(catalog::EN.reply_note), "{footer}");
+        assert_eq!(
+            first.pointer("/embeds/0/description"),
+            Some(&json!(catalog::EN.reply_no_citations)),
+            "the rule was already cited: {first}"
+        );
+        let stored: (
+            uuid::Uuid,
+            Option<uuid::Uuid>,
+            i16,
+            String,
+            Option<String>,
+            String,
+            bool,
+        ) = sqlx::query_as(
+            "SELECT id, reply_to, depth, thread_id, asker_id, question, private FROM calls \
+                 WHERE reply_to IS NOT NULL",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(
+            (stored.1, stored.2, stored.3.as_str(), stored.4.as_deref()),
+            (Some(root.into_inner()), 2, "300", Some("7")),
+            "a reply to another user's question, stored as the replier's"
+        );
+        assert_eq!(
+            (stored.5.as_str(), stored.6),
+            ("my friend says it does", false)
+        );
+        // The message the bot posted shows the reply's call.
+        assert_eq!(
+            replies::call_shown(&pool, 500).await?,
+            Some(CallId::new(stored.0))
+        );
+
+        // The same message again (the other side of a deploy): not answered twice.
+        data.on_message(
+            &rest,
+            reply_message(200, 100, "my friend says it does", Some(root)),
+        )
+        .await;
+        assert_eq!(posted(&server).await.len(), 1);
+
+        // A reply to the reply's answer: no buttons to read, found by the record.
+        data.on_message(&rest, reply_message(201, 500, "<@42> are you sure?", None))
+            .await;
+        let sent = posted(&server).await;
+        assert_eq!(sent.len(), 2);
+        let (depth, question): (i16, String) =
+            sqlx::query_as("SELECT depth, question FROM calls ORDER BY depth DESC LIMIT 1")
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!((depth, question.as_str()), (3, "are you sure?"));
+
+        // The conversation is full at three: said, and nothing run.
+        data.on_message(&rest, reply_message(202, 501, "really?", None))
+            .await;
+        let sent = posted(&server).await;
+        assert_eq!(
+            sent.last()
+                .and_then(|m| m.get("content"))
+                .and_then(Value::as_str),
+            Some((catalog::EN.reply_too_deep)(3).as_str())
+        );
+        // A reply whose text Discord withheld is told how to be read.
+        data.on_message(&rest, reply_message(203, 100, "", Some(root)))
+            .await;
+        let sent = posted(&server).await;
+        assert_eq!(
+            sent.last()
+                .and_then(|m| m.get("content"))
+                .and_then(Value::as_str),
+            Some(catalog::EN.reply_unread)
+        );
+        assert_eq!(sent.len(), 4);
+        let (calls,): (i64,) = sqlx::query_as("SELECT count(*) FROM calls")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(calls, 3, "the refused replies stored nothing");
+
+        // Not replies to an answer: a message that shows no call, a reply to
+        // someone else, an ordinary message. Nothing is posted or claimed.
+        data.on_message(
+            &rest,
+            reply_message(204, 999, "what about this card?", None),
+        )
+        .await;
+        let mut other = reply_message(205, 100, "hello", Some(root));
+        if let Some(author) = other.pointer_mut("/referenced_message/author/id") {
+            *author = json!("8");
+        }
+        data.on_message(&rest, other).await;
+        let mut plain = reply_message(206, 100, "hello", Some(root));
+        if let Some(kind) = plain.pointer_mut("/type") {
+            *kind = json!(0);
+        }
+        data.on_message(&rest, plain).await;
+        assert_eq!(posted(&server).await.len(), 4);
+        let (claims,): (i64,) = sqlx::query_as("SELECT count(*) FROM reply_claims")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(claims, 4);
+        Ok(())
+    }
+
+    /// A stored answer to reply to, with the rating buttons' call.
+    async fn stored_answer(pool: &sqlx::PgPool) -> anyhow::Result<CallId> {
+        let id: uuid::Uuid = sqlx::query_scalar(
+            "INSERT INTO calls (thread_id, interface, question, answer, category, source, cr_version, \
+             citations) VALUES ('300', 'discord', 'does lifelink stack?', 'No.', 'keyword_abilities', \
+             'cr', '20260819', $1) RETURNING id",
+        )
+        .bind(json!([{ "kind": "rule", "id": "702.15b", "quote": RULE }]))
+        .fetch_one(pool)
+        .await?;
+        Ok(CallId::new(id))
+    }
+
+    fn test_rest(server: &MockServer) -> anyhow::Result<Arc<Rest>> {
+        Ok(Arc::new(Rest::at(
+            &server.uri(),
+            &ApiKey::from("bot-secret".to_owned()),
+        )?))
+    }
+
+    /// Stored calls, and reply messages claimed.
+    async fn counts(pool: &sqlx::PgPool) -> anyhow::Result<(i64, i64)> {
+        let (calls,): (i64,) = sqlx::query_as("SELECT count(*) FROM calls")
+            .fetch_one(pool)
+            .await?;
+        let (claims,): (i64,) = sqlx::query_as("SELECT count(*) FROM reply_claims")
+            .fetch_one(pool)
+            .await?;
+        Ok((calls, claims))
+    }
+
+    /// Where a reply cannot be answered nothing is run: a process closed for
+    /// an upgrade leaves it untouched (another may be open), and a channel
+    /// the bot cannot send in costs no model call.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_reply_is_left_alone_where_it_cannot_be_answered(
+        pool: sqlx::PgPool,
+    ) -> anyhow::Result<()> {
+        let root = stored_answer(&pool).await?;
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/channels/300/typing"))
+            .respond_with(
+                ResponseTemplate::new(403)
+                    .set_body_json(json!({ "message": "Missing Permissions", "code": 50013 })),
+            )
+            .mount(&server)
+            .await;
+        let rest = test_rest(&server)?;
+        let message = || reply_message(200, 100, "are you sure?", Some(root));
+
+        let closed = replying_while(&pool, "3", Availability::upgrading())?;
+        closed.on_message(&rest, message()).await;
+        assert!(
+            server
+                .received_requests()
+                .await
+                .unwrap_or_default()
+                .is_empty()
+        );
+        assert_eq!(counts(&pool).await?.1, 0, "left for an open process");
+
+        let open = replying(&pool, "3")?;
+        open.on_message(&rest, message()).await;
+        assert!(posted(&server).await.is_empty());
+        assert_eq!(counts(&pool).await?.0, 1, "nothing was judged or stored");
+        Ok(())
+    }
+
+    /// Replying needs a permission sending does not: refused as a reply, the
+    /// answer is posted on its own. The nonce is the replier's message, so a
+    /// second send cannot make a second message.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_answer_refused_as_a_reply_is_posted_on_its_own(
+        pool: sqlx::PgPool,
+    ) -> anyhow::Result<()> {
+        let root = stored_answer(&pool).await?;
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/channels/300/typing"))
+            .respond_with(ResponseTemplate::new(204))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/channels/300/messages"))
+            .and(body_partial_json(
+                json!({ "message_reference": { "message_id": "200" } }),
+            ))
+            .respond_with(ResponseTemplate::new(403).set_body_json(
+                json!({ "message": "Cannot reply without permission to read message history", "code": 160_002 }),
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/channels/300/messages"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "500" })))
+            .mount(&server)
+            .await;
+        let data = replying(&pool, "3")?;
+        data.on_message(
+            &test_rest(&server)?,
+            reply_message(200, 100, "are you sure?", Some(root)),
+        )
+        .await;
+        let sent = posted(&server).await;
+        let [first, second] = sent.as_slice() else {
+            anyhow::bail!("two sends, got {sent:?}");
+        };
+        assert!(first.get("message_reference").is_some());
+        assert_eq!(second.get("message_reference"), None);
+        assert_eq!(first.get("content"), second.get("content"));
+        for send in [first, second] {
+            assert_eq!(send.get("nonce"), Some(&json!("200")));
+            assert_eq!(send.get("enforce_nonce"), Some(&json!(true)));
+        }
+        assert!(replies::call_shown(&pool, 500).await?.is_some());
+        assert_eq!(counts(&pool).await?.0, 2, "judged once");
+        Ok(())
+    }
+
+    /// Notices are channel messages: a member is sent a few a minute, and a
+    /// reply to one is a reply to the answer the refused reply aimed at.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn notices_are_limited_and_can_be_replied_to(pool: sqlx::PgPool) -> anyhow::Result<()> {
+        let root = stored_answer(&pool).await?;
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/channels/300/typing"))
+            .respond_with(ResponseTemplate::new(204))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/channels/300/messages"))
+            .and(body_partial_json(
+                json!({ "message_reference": { "message_id": "200" } }),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "600" })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/channels/300/messages"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "601" })))
+            .mount(&server)
+            .await;
+        let rest = test_rest(&server)?;
+        let data = replying(&pool, "3")?;
+        // The mention was off: the bot says so, in a message of its own.
+        data.on_message(&rest, reply_message(200, 100, "", Some(root)))
+            .await;
+        let sent = posted(&server).await;
+        assert_eq!(
+            sent.last()
+                .and_then(|m| m.get("content"))
+                .and_then(Value::as_str),
+            Some(catalog::EN.reply_unread)
+        );
+        // With every message's text asked for, an empty reply is just empty.
+        data.reads_all_text.store(true, Ordering::Relaxed);
+        data.on_message(&rest, reply_message(201, 100, "", Some(root)))
+            .await;
+        let sent = posted(&server).await;
+        assert_eq!(
+            sent.last()
+                .and_then(|m| m.get("content"))
+                .and_then(Value::as_str),
+            Some(catalog::EN.reply_empty)
+        );
+        // "Send it again", done by replying to the note (no buttons on it):
+        // answered as a reply to the same answer.
+        data.on_message(&rest, reply_message(202, 600, "are you sure?", None))
+            .await;
+        let (parent, depth): (uuid::Uuid, i16) =
+            sqlx::query_as("SELECT reply_to, depth FROM calls WHERE reply_to IS NOT NULL")
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!((parent, depth), (root.into_inner(), 2));
+        // A third notice, then none: the fourth and fifth empty replies
+        // get no message, and nothing else.
+        for id in [203, 204, 205] {
+            data.on_message(&rest, reply_message(id, 100, "", Some(root)))
+                .await;
+        }
+        let notices = posted(&server)
+            .await
+            .iter()
+            .filter(|m| m.get("content").and_then(Value::as_str) == Some(catalog::EN.reply_empty))
+            .count();
+        assert_eq!(
+            notices, 2,
+            "three notices in all, the first of them the unread one"
+        );
+        assert_eq!(posted(&server).await.len(), 4);
+        // Past the limit, what a run came to is still posted: it was paid
+        // for. A reply that leaves the rules, then an answer.
+        data.on_message(
+            &rest,
+            reply_message(206, 100, "what is its price?", Some(root)),
+        )
+        .await;
+        let sent = posted(&server).await;
+        assert_eq!(
+            sent.last()
+                .and_then(|m| m.get("content"))
+                .and_then(Value::as_str),
+            Some(catalog::EN.out_of_scope)
+        );
+        data.on_message(&rest, reply_message(207, 100, "really?", Some(root)))
+            .await;
+        assert_eq!(posted(&server).await.len(), 6);
+        // Another member has an allowance of their own.
+        let mut other = reply_message(208, 100, "", Some(root));
+        if let Some(author) = other.pointer_mut("/author/id") {
+            *author = json!("8");
+        }
+        data.on_message(&rest, other).await;
+        assert_eq!(posted(&server).await.len(), 7);
+        Ok(())
+    }
+
+    /// The privileged intent is asked for only when the application has it
+    /// enabled: asking without it would end the gateway connection for good.
+    #[tokio::test]
+    async fn message_content_is_asked_for_only_where_the_application_allows_it()
+    -> anyhow::Result<()> {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://nobody@127.0.0.1:1/none")?;
+        let cfg = Config::from_vars(vars(&[
+            ("DISCORD_TOKEN", "abc"),
+            (Config::MESSAGE_CONTENT_ENV, "true"),
+        ]))?;
+        let both = shard::Intents::GUILD_MESSAGES.with(shard::Intents::MESSAGE_CONTENT);
+        for (flags, status, expected) in [
+            (0u64, 200, shard::Intents::GUILD_MESSAGES),
+            (1 << 19, 200, both),
+            (1 << 18, 200, both),
+            (1 << 19, 500, shard::Intents::GUILD_MESSAGES),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/applications/@me"))
+                .respond_with(ResponseTemplate::new(status).set_body_json(json!({
+                    "id": "42", "name": "judge", "verify_key": "ab", "flags": flags,
+                })))
+                .mount(&server)
+                .await;
+            let data = replying(&pool, "2")?;
+            let got = gateway_intents(&cfg, &data, test_rest(&server)?.as_ref()).await;
+            assert_eq!(got, expected, "flags {flags}, status {status}");
+            assert_eq!(
+                data.reads_all_text.load(Ordering::Relaxed),
+                expected == both
+            );
+        }
+        // Replies off, or the setting off: nothing is asked of Discord.
+        let server = MockServer::start().await;
+        let off = replying(&pool, "1")?;
+        assert_eq!(
+            gateway_intents(&cfg, &off, test_rest(&server)?.as_ref()).await,
+            shard::Intents::NONE
+        );
+        assert!(
+            server
+                .received_requests()
+                .await
+                .unwrap_or_default()
+                .is_empty()
+        );
+        Ok(())
+    }
+
+    /// Only an answer the channel sees is recorded as showing its call: one
+    /// its asker alone sees cannot be replied to, and must not be found.
+    #[test]
+    fn only_a_public_answer_shows_its_call() {
+        let call = CallId::new(uuid::Uuid::from_u128(5));
+        let answer = Outgoing {
+            call: Some(call),
+            ..Outgoing::text("an answer")
+        };
+        assert_eq!(answer.shown(Audience::Channel), Some(call));
+        assert_eq!(answer.shown(Audience::Private), None);
+        assert_eq!(Outgoing::text("a notice").shown(Audience::Channel), None);
+    }
+
+    /// With replies off the role asks Discord for no messages at all, and
+    /// the privileged intent is asked for only when the operator says so.
+    #[test]
+    fn messages_are_asked_for_only_where_replies_are_on() -> anyhow::Result<()> {
+        let cfg = |content: Option<&str>| {
+            let mut pairs = vec![("DISCORD_TOKEN", "abc")];
+            if let Some(v) = content {
+                pairs.push((Config::MESSAGE_CONTENT_ENV, v));
+            }
+            Config::from_vars(vars(&pairs))
+        };
+        let on = ReplyDepth::parse(Some("2")).map_err(|e| anyhow::anyhow!(e.0))?;
+        assert_eq!(cfg(None)?.intents(ReplyDepth::OFF), shard::Intents::NONE);
+        assert_eq!(
+            cfg(Some("true"))?.intents(ReplyDepth::OFF),
+            shard::Intents::NONE
+        );
+        assert_eq!(cfg(None)?.intents(on), shard::Intents::GUILD_MESSAGES);
+        assert_eq!(
+            cfg(Some("false"))?.intents(on),
+            shard::Intents::GUILD_MESSAGES
+        );
+        assert_eq!(
+            cfg(Some("true"))?.intents(on),
+            shard::Intents::GUILD_MESSAGES.with(shard::Intents::MESSAGE_CONTENT)
+        );
+        let bad = cfg(Some("maybe")).err().map(|e| e.to_string());
+        assert!(
+            bad.as_deref()
+                .is_some_and(|e| e.contains("DISCORD_MESSAGE_CONTENT must be true or false")),
+            "{bad:?}"
+        );
+        Ok(())
     }
 
     /// Every initial response goes through [`respond`] (or [`Reply`], in

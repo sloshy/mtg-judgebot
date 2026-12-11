@@ -258,6 +258,7 @@ mod gate_tests {
                 permits: Arc::new(tokio::sync::Semaphore::new(1)),
                 judge_quota: None,
                 history_len: 5,
+                reply_depth: judge_core::ReplyDepth::OFF,
                 offer: judge_core::SourceOffer::upstream(judge_core::Commit::Unknown),
                 operator: judge_core::Operator::default(),
             },

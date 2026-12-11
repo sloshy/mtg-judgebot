@@ -4,15 +4,17 @@ use std::{fmt, sync::Arc};
 
 use async_trait::async_trait;
 use judge_core::{
-    CallId, CallStore, Context, Earlier, FailedCall, FailedCallId, FeedbackCategory, Forgotten,
-    HistoryScope, InputKind, JudgeError, Left, Origin, Qa, Question, Rated, RatedNew, Rater,
-    RaterId, Rating, RunRecord, Score, Tally, Validated, Verdict, oracle_fingerprint,
+    CallId, CallStore, Chain, Citation, Context, Earlier, FailedCall, FailedCallId,
+    FeedbackCategory, Forgotten, HistoryScope, InputKind, JudgeError, Left, Origin, Qa, Question,
+    Rated, RatedNew, Rater, RaterId, Rating, RunRecord, Score, Tally, Turn, Validated, Verdict,
+    oracle_fingerprint,
 };
+use nonempty::NonEmpty;
 use pgvector::Vector;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::{CALLS_REWRITE_LOCK, Vectors, bad_row, bad_row_from, upstream};
+use super::{CALLS_REWRITE_LOCK, Vectors, bad_row, bad_row_from, cards, upstream};
 use crate::{
     feedback::{self, IpDays},
     session::{PersistCall, SessionId},
@@ -120,17 +122,18 @@ impl PgCallStore {
         let text =
             |t: Option<&judge_core::FeedbackText>| t.map(|t| AsRef::<str>::as_ref(t).to_owned());
         let mut tx = self.pool.begin().await.map_err(upstream("begin rating"))?;
-        // No row when the call is gone (the retention deleted it); a call
-        // deleted between the check and the insert fails the foreign key.
-        // Every field is written, so a replaced rating keeps nothing of the
-        // reason, name or address it replaces.
+        // No row when the call is gone (the retention deleted it) or is a
+        // reply, which is never rated; a call deleted between the check and
+        // the insert fails the foreign key. Every field is written, so a
+        // replaced rating keeps nothing of the reason, name or address it
+        // replaces.
         let written = if replace {
             sqlx::query!(
                 r#"
                 INSERT INTO ratings (call_id, user_id, score, is_judge, rater_kind, category,
                                      what_wrong, right_answer, web_name, ip, user_agent)
                 SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10::text::inet, $11
-                WHERE EXISTS (SELECT 1 FROM calls WHERE id = $1)
+                WHERE EXISTS (SELECT 1 FROM calls WHERE id = $1 AND reply_to IS NULL)
                 ON CONFLICT (call_id, user_id)
                 DO UPDATE SET score = EXCLUDED.score, is_judge = EXCLUDED.is_judge,
                               rater_kind = EXCLUDED.rater_kind, category = EXCLUDED.category,
@@ -161,7 +164,7 @@ impl PgCallStore {
                 INSERT INTO ratings (call_id, user_id, score, is_judge, rater_kind, category,
                                      what_wrong, right_answer, web_name, ip, user_agent)
                 SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10::text::inet, $11
-                WHERE EXISTS (SELECT 1 FROM calls WHERE id = $1)
+                WHERE EXISTS (SELECT 1 FROM calls WHERE id = $1 AND reply_to IS NULL)
                 ON CONFLICT (call_id, user_id) DO NOTHING
                 "#,
                 call.into_inner(),
@@ -181,8 +184,8 @@ impl PgCallStore {
         };
         match written {
             Ok(done) if done.rows_affected() == 0 => {
-                // No row: the call is gone, or (insert-only) the rater
-                // already has a rating on it.
+                // No row: the call is gone or is a reply, or (insert-only)
+                // the rater already has a rating on it.
                 let earlier = self.earlier_in(&mut tx, call, id).await?;
                 return Ok(earlier.map_or(RatedNew::CallGone, RatedNew::Taken));
             }
@@ -319,6 +322,10 @@ impl PgCallStore {
             // call when any of them has changed since (retire.rs); rows written
             // before this member existed carry no card dependency.
             "card_text": ctx.cards.iter().map(|c| (c.id.to_string(), oracle_fingerprint(c))).collect::<std::collections::BTreeMap<String, String>>(),
+            // The calls of its chain a reply leans on without holding their
+            // citations (`Verdict::rests_on`): the retirement pass retires it
+            // with any of them. Empty on a question.
+            "rests_on": v.rests_on(),
         });
         let source = enum_id(&v.source())?;
         let confidence = enum_id(&v.confidence())?;
@@ -326,7 +333,10 @@ impl PgCallStore {
         // The HTTP call happens before the transaction; the space is then held
         // (shared lock, `db::space`) from the check to the insert, so a `reembed`
         // cannot commit in between and the vector, if kept, is of the row's space.
-        let mut embedding = if origin.is_private() {
+        // A private call and a reply are never prior-call examples, so
+        // neither is embedded.
+        let reply = v.in_reply_to();
+        let mut embedding = if origin.is_private() || reply.is_some() {
             None
         } else {
             self.embed(&q.text, tally).await
@@ -352,12 +362,30 @@ impl PgCallStore {
             .collect();
         // `ON CONFLICT ... DO UPDATE` (a no-op set) rather than `DO NOTHING`
         // so that `RETURNING id` yields the existing row on conflict.
+        //
+        // A reply's depth is its parent's plus one, read from the parent's
+        // row in this statement rather than taken from the verdict: the
+        // column is then right whatever the caller held; so is the time its
+        // conversation began. The same read refuses a reply to a private
+        // call from any origin but one that may read it in that call's
+        // thread (`ReplyDepth::admit`'s rule, kept by the store too). With
+        // no depth to read, for that or because the parent was deleted
+        // since the reply was admitted, the row fails `calls_reply_depth`
+        // and the answer goes out unstored.
+        let reads_private = origin.history_scope() == Some(HistoryScope::WithPrivate);
         let id = sqlx::query_scalar!(
             r#"
             INSERT INTO calls (thread_id, question, answer, category, source, confidence,
                                citations, context_ids, cr_version, embedding, session_id,
-                               interface, asker_id, asker_name, private, unreleased_cards)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+                               interface, asker_id, asker_name, private, unreleased_cards,
+                               reply_to, depth, conversation_at)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
+                    $17,
+                    coalesce((SELECT p.depth + 1 FROM calls p
+                               WHERE p.id = $17
+                                 AND (NOT p.private OR ($18 AND p.thread_id = $1))), 1),
+                    (SELECT coalesce(p.conversation_at, p.created_at) FROM calls p
+                      WHERE p.id = $17))
             ON CONFLICT (session_id) WHERE session_id IS NOT NULL
             DO UPDATE SET session_id = EXCLUDED.session_id
             RETURNING id
@@ -380,6 +408,8 @@ impl PgCallStore {
                 .map(AsRef::<str>::as_ref),
             origin.is_private(),
             &unreleased,
+            reply.map(|r| r.to.into_inner()),
+            reads_private,
         )
         .fetch_one(&mut *tx)
         .await
@@ -390,6 +420,7 @@ impl PgCallStore {
             thread = %q.thread_id,
             interface = %origin.interface(),
             private = origin.is_private(),
+            reply_to = reply.map(|r| tracing::field::display(r.to)),
             "call persisted"
         );
         Ok(CallId::new(id))
@@ -687,6 +718,70 @@ impl CallStore for PgCallStore {
         })
     }
 
+    async fn chain(&self, call: CallId) -> Result<Option<Chain>, JudgeError> {
+        // From `call` up to the question its chain began with. `reply_to`
+        // names a row that existed when the reply was inserted and is never
+        // rewritten, so the walk ends; the hop count stops it in a database
+        // edited by hand into a cycle.
+        let rows = sqlx::query!(
+            r#"
+            WITH RECURSIVE up AS (
+                SELECT c.id, c.reply_to, c.depth, c.question, c.answer, c.citations,
+                       c.private, c.thread_id,
+                       coalesce(c.context_ids -> 'cards', '[]'::jsonb) AS cards, 1 AS hops
+                FROM calls c WHERE c.id = $1
+                UNION ALL
+                SELECT c.id, c.reply_to, c.depth, c.question, c.answer, c.citations,
+                       c.private, c.thread_id,
+                       coalesce(c.context_ids -> 'cards', '[]'::jsonb), up.hops + 1
+                FROM calls c JOIN up ON c.id = up.reply_to
+                WHERE up.hops < $2
+            )
+            SELECT id AS "id!", depth AS "depth!", question AS "question!", answer AS "answer!",
+                   citations AS "citations!", private AS "private!", thread_id AS "thread_id!",
+                   cards AS "cards!"
+            FROM up
+            ORDER BY hops DESC
+            "#,
+            call.into_inner(),
+            i32::from(judge_core::ReplyDepth::MAX) + 1,
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(upstream("read a call's chain"))?;
+        // The last row is `call` itself: its visibility, thread and cards
+        // are the chain's.
+        let Some(last) = rows.last() else {
+            return Ok(None);
+        };
+        let (private, thread_id) = (last.private, last.thread_id.clone());
+        let card_ids: Vec<Uuid> =
+            serde_json::from_value(last.cards.clone()).unwrap_or_else(|e| {
+                tracing::warn!(%call, error = %e, "context_ids.cards is malformed; replying without the call's cards");
+                Vec::new()
+            });
+        let turns: Vec<Turn> = rows
+            .into_iter()
+            .map(|r| Turn {
+                call: CallId::new(r.id),
+                question: r.question,
+                answer: r.answer,
+                // What cannot be read is not inherited; the reply cites for itself.
+                citations: serde_json::from_value::<Vec<Citation>>(r.citations).unwrap_or_else(
+                    |e| {
+                        tracing::warn!(call = %r.id, error = %e, "stored citations do not decode; not inherited");
+                        Vec::new()
+                    },
+                ),
+            })
+            .collect();
+        let Some(turns) = NonEmpty::from_vec(turns) else {
+            return Ok(None);
+        };
+        let cards = cards::load_cards(&self.pool, &card_ids).await?;
+        Ok(Some(Chain::new(turns, cards, private, thread_id)))
+    }
+
     async fn history(
         &self,
         thread_id: &str,
@@ -698,11 +793,13 @@ impl CallStore for PgCallStore {
         }
         let limit = i64::try_from(n).unwrap_or(i64::MAX);
         // Newest `n` first, then reversed: the caller wants them oldest first.
+        // A reply is left out: without the conversation it continues its
+        // question ("are you sure?") says nothing to the next question.
         let rows = sqlx::query!(
             r#"
             SELECT question, answer
             FROM calls
-            WHERE thread_id = $1 AND (NOT private OR $3)
+            WHERE thread_id = $1 AND (NOT private OR $3) AND reply_to IS NULL
             ORDER BY created_at DESC
             LIMIT $2
             "#,

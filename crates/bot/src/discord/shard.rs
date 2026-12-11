@@ -1,6 +1,8 @@
-//! The Discord gateway connection: one shard, zero intents, no cache and no
-//! compression, acting on two dispatches only (`READY` and
-//! `INTERACTION_CREATE`). [`run`] keeps it up until it is told to stop.
+//! The Discord gateway connection: one shard, the [`Intents`] its caller
+//! names (none, unless replies are on), no cache and no compression, acting
+//! on three dispatches only (`READY`, `INTERACTION_CREATE` and, with
+//! [`Intents::GUILD_MESSAGES`], `MESSAGE_CREATE`). [`run`] keeps it up until
+//! it is told to stop.
 //!
 //! **Connecting.** [`Connect::Discover`] asks `GET /gateway/bot` for the URL
 //! and the session start limit before each fresh identify (never before a
@@ -36,6 +38,8 @@ use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 
 use futures::{SinkExt as _, StreamExt as _};
 use judge_llm::ApiKey;
+
+use super::wire::UserId;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::{
@@ -69,6 +73,48 @@ pub enum Connect {
 /// dropped and the shard identifies afresh.
 const RESUME_CONNECT_ATTEMPTS: u32 = 3;
 
+/// The gateway intents a connection identifies with: which events Discord
+/// sends beyond `READY` and interactions, which need none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Intents(u64);
+
+impl Intents {
+    /// Nothing but `READY` and interactions.
+    pub const NONE: Self = Self(0);
+    /// `GUILD_MESSAGES` (`1 << 9`): `MESSAGE_CREATE` for messages in server
+    /// channels the bot can see. Without [`Self::MESSAGE_CONTENT`] a
+    /// message's text arrives only when it mentions the bot.
+    pub const GUILD_MESSAGES: Self = Self(1 << 9);
+    /// `MESSAGE_CONTENT` (`1 << 15`): every message's text. Privileged: it
+    /// must be enabled for the application in the Developer Portal, or
+    /// Discord closes the connection with 4014.
+    pub const MESSAGE_CONTENT: Self = Self(1 << 15);
+
+    /// These intents and `other`'s.
+    #[must_use]
+    pub const fn with(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// These intents less `other`'s.
+    #[must_use]
+    pub const fn without(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
+
+    /// Whether every intent of `other` is among these.
+    #[must_use]
+    pub const fn has(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    /// The value IDENTIFY sends.
+    #[must_use]
+    pub const fn bits(self) -> u64 {
+        self.0
+    }
+}
+
 /// What [`run`] connects with.
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -76,13 +122,17 @@ pub struct Config {
     pub token: ApiKey,
     /// Where to connect.
     pub connect: Connect,
+    /// What to ask Discord to send.
+    pub intents: Intents,
 }
 
 /// What the gateway tells the caller.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
-    /// A READY: the bot's username and how many guilds it is in.
+    /// A READY: the bot's user id and username, and how many guilds it is in.
     Ready {
+        /// `d.user.id`: whose messages a reply must be to.
+        id: UserId,
         /// `d.user.username`.
         user: String,
         /// `d.guilds.len()`.
@@ -90,6 +140,9 @@ pub enum Event {
     },
     /// An `INTERACTION_CREATE`'s `d`, as Discord sent it.
     Interaction(Value),
+    /// A `MESSAGE_CREATE`'s `d`, as Discord sent it. Delivered only to a
+    /// connection that asked for [`Intents::GUILD_MESSAGES`].
+    Message(Value),
 }
 
 /// Why [`run`] gave up. No variant carries the token.
@@ -335,7 +388,7 @@ async fn run_with<S: Future<Output = ()> + Send>(
         };
         let end = connection(
             socket,
-            &cfg.token,
+            &cfg,
             &mut state,
             &mut backoff,
             &timing,
@@ -495,6 +548,7 @@ struct Ready {
 
 #[derive(Debug, Deserialize)]
 struct ReadyUser {
+    id: UserId,
     username: String,
 }
 
@@ -514,13 +568,13 @@ fn heartbeat(seq: Option<u64>) -> Message {
     Message::text(json!({ "op": HEARTBEAT, "d": seq }).to_string())
 }
 
-fn identify(token: &ApiKey) -> Message {
+fn identify(token: &ApiKey, intents: Intents) -> Message {
     Message::text(
         json!({
             "op": IDENTIFY,
             "d": {
                 "token": token.expose(),
-                "intents": 0,
+                "intents": intents.bits(),
                 "properties": {
                     "os": std::env::consts::OS,
                     "browser": "judgebot",
@@ -591,7 +645,7 @@ fn fatal_meaning(code: u16) -> &'static str {
 /// Serve one connection until it ends.
 async fn connection<S: Future<Output = ()>>(
     mut socket: Socket,
-    token: &ApiKey,
+    cfg: &Config,
     state: &mut State,
     backoff: &mut Backoff,
     timing: &Timing,
@@ -658,8 +712,8 @@ async fn connection<S: Future<Output = ()>>(
                         interval = Some(every);
                         next_beat = Instant::now() + random_below(every);
                         let handshake = match &state.session {
-                            Some(session) => resume(token, session, state.seq),
-                            None => identify(token),
+                            Some(session) => resume(&cfg.token, session, state.seq),
+                            None => identify(&cfg.token, cfg.intents),
                         };
                         if let Err(e) = socket.send(handshake).await {
                             tracing::warn!(error = %e, "Discord gateway: sending the handshake failed");
@@ -687,6 +741,7 @@ async fn connection<S: Future<Output = ()>>(
                                     backoff.reset();
                                     tracing::info!(user = %ready.user.username, guilds = ready.guilds.len(), "Discord gateway: ready");
                                     on_event(Event::Ready {
+                                        id: ready.user.id,
                                         user: ready.user.username,
                                         guilds: ready.guilds.len(),
                                     });
@@ -702,6 +757,9 @@ async fn connection<S: Future<Output = ()>>(
                                 tracing::info!("Discord gateway: resumed");
                             }
                             Some("INTERACTION_CREATE") => on_event(Event::Interaction(payload.d)),
+                            Some("MESSAGE_CREATE") if cfg.intents.has(Intents::GUILD_MESSAGES) => {
+                                on_event(Event::Message(payload.d));
+                            }
                             _ => {}
                         }
                     }
@@ -779,11 +837,16 @@ mod tests {
     }
 
     fn start(connect: Connect) -> Client {
+        start_with(connect, Intents::NONE)
+    }
+
+    fn start_with(connect: Connect, intents: Intents) -> Client {
         let (tx, events) = mpsc::unbounded_channel();
         let (stop, stopped) = oneshot::channel::<()>();
         let cfg = Config {
             token: ApiKey::from(TOKEN),
             connect,
+            intents,
         };
         let task = tokio::spawn(run_with(
             cfg,
@@ -941,6 +1004,7 @@ mod tests {
         assert_eq!(
             client.event().await?,
             Event::Ready {
+                id: UserId::new(std::num::NonZeroU64::MIN),
                 user: "judgebot".to_owned(),
                 guilds: 2
             }
@@ -948,6 +1012,65 @@ mod tests {
         assert_eq!(client.event().await?, Event::Interaction(interaction));
         client.stop();
         client.ended().await?.map_err(anyhow::Error::from)
+    }
+
+    /// With the message intent the shard identifies with it and delivers
+    /// `MESSAGE_CREATE`; without it, a message that arrived anyway is dropped.
+    #[tokio::test]
+    async fn messages_are_delivered_only_to_a_connection_that_asked_for_them() -> Result<()> {
+        let message = json!({ "id": "5", "channel_id": "6", "content": "why?" });
+        let create = json!({ "op": 0, "s": 2, "t": "MESSAGE_CREATE", "d": message });
+        let marker = json!({ "id": "99", "type": 2, "data": { "name": "help" }, "token": "t" });
+        let after = json!({ "op": 0, "s": 3, "t": "INTERACTION_CREATE", "d": marker });
+
+        let (listener, url) = listener().await?;
+        let intents = Intents::GUILD_MESSAGES.with(Intents::MESSAGE_CONTENT);
+        let mut client = start_with(Connect::Url(url.clone()), intents);
+        let mut server = accept(&listener).await?;
+        hello(&mut server, 60_000).await?;
+        let identify = expect_op(&mut server, 2).await?;
+        assert_eq!(
+            identify.pointer("/d/intents"),
+            Some(&json!((1 << 9) | (1 << 15)))
+        );
+        ready(&mut server, 1, &url).await?;
+        send(&mut server, create.clone()).await?;
+        send(&mut server, after.clone()).await?;
+        assert!(matches!(client.event().await?, Event::Ready { .. }));
+        assert_eq!(client.event().await?, Event::Message(message));
+        assert_eq!(client.event().await?, Event::Interaction(marker.clone()));
+        client.stop();
+        client.ended().await??;
+        deaf_to_messages(create, after, marker).await
+    }
+
+    /// The second half of the test above: a connection with no intents.
+    async fn deaf_to_messages(create: Value, after: Value, marker: Value) -> Result<()> {
+        let (listener, url) = listener().await?;
+        let mut client = start(Connect::Url(url.clone()));
+        let mut server = accept(&listener).await?;
+        hello(&mut server, 60_000).await?;
+        expect_op(&mut server, 2).await?;
+        ready(&mut server, 1, &url).await?;
+        send(&mut server, create).await?;
+        send(&mut server, after).await?;
+        assert!(matches!(client.event().await?, Event::Ready { .. }));
+        assert_eq!(client.event().await?, Event::Interaction(marker));
+        client.stop();
+        client.ended().await?.map_err(anyhow::Error::from)
+    }
+
+    #[test]
+    fn intents_combine_and_none_has_nothing() {
+        let both = Intents::GUILD_MESSAGES.with(Intents::MESSAGE_CONTENT);
+        assert!(both.has(Intents::GUILD_MESSAGES) && both.has(Intents::MESSAGE_CONTENT));
+        assert!(!Intents::GUILD_MESSAGES.has(Intents::MESSAGE_CONTENT));
+        assert!(!Intents::NONE.has(Intents::GUILD_MESSAGES));
+        assert_eq!(
+            both.without(Intents::MESSAGE_CONTENT),
+            Intents::GUILD_MESSAGES
+        );
+        assert_eq!(Intents::NONE.bits(), 0);
     }
 
     #[tokio::test]
@@ -1249,6 +1372,7 @@ mod tests {
         let cfg = Config {
             token: ApiKey::from(TOKEN),
             connect: Connect::Url("ws://x".to_owned()),
+            intents: Intents::NONE,
         };
         assert!(!format!("{cfg:?}").contains(TOKEN));
     }

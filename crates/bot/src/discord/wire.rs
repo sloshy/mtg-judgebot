@@ -366,6 +366,159 @@ pub fn bare_token(raw: &str) -> &str {
     t.strip_prefix("Bot ").map_or(t, str::trim_start)
 }
 
+/// Discord's message type for a reply to another message.
+pub const REPLY: u8 = 19;
+
+/// Who wrote a message.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct Author {
+    /// The user.
+    pub id: UserId,
+    /// Their unique username.
+    #[serde(rename = "username")]
+    pub name: String,
+    /// Whether it is a bot (or a webhook): never answered.
+    #[serde(default)]
+    pub bot: bool,
+}
+
+/// The message a reply replies to, as Discord sends it along: the parts
+/// that say whose it is and, for an answer the bot posted before it kept a
+/// record of its messages, which call it shows.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Referenced {
+    /// The message.
+    pub id: MessageId,
+    /// Who wrote it.
+    pub author: Author,
+    /// Its component rows, as sent. The bot's own message arrives with
+    /// them, without the message-content intent.
+    #[serde(default)]
+    pub components: Value,
+}
+
+impl Referenced {
+    /// Every `custom_id` among the components, in order: an answer's rating
+    /// buttons name its call.
+    #[must_use]
+    pub fn custom_ids(&self) -> Vec<&str> {
+        fn walk<'a>(v: &'a Value, out: &mut Vec<&'a str>) {
+            match v {
+                Value::Array(items) => items.iter().for_each(|i| walk(i, out)),
+                Value::Object(o) => {
+                    if let Some(Value::String(id)) = o.get("custom_id") {
+                        out.push(id);
+                    }
+                    if let Some(inner) = o.get("components") {
+                        walk(inner, out);
+                    }
+                }
+                Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.components, &mut out);
+        out
+    }
+}
+
+/// A `MESSAGE_CREATE`: the parts a reply to the bot is read from. Unknown
+/// fields are ignored, like everywhere here.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct IncomingMessage {
+    /// The message.
+    pub id: MessageId,
+    /// The channel (or thread) it is in.
+    pub channel_id: ChannelId,
+    /// The server; absent in a direct message.
+    #[serde(default)]
+    pub guild_id: Option<GuildId>,
+    /// Who wrote it.
+    pub author: Author,
+    /// Its text. Empty when the bot may not read it: without the
+    /// message-content intent, a message that does not mention the bot.
+    #[serde(default)]
+    pub content: String,
+    /// Its type ([`REPLY`] for a reply).
+    #[serde(rename = "type", default)]
+    pub kind: u8,
+    /// The message it replies to; `None` when that message is gone, or
+    /// this is not a reply.
+    #[serde(default)]
+    pub referenced_message: Option<Box<Referenced>>,
+}
+
+impl IncomingMessage {
+    /// Read a `MESSAGE_CREATE`'s `d`.
+    ///
+    /// # Errors
+    /// The JSON is not a message.
+    pub fn from_value(v: Value) -> Result<Self, serde_json::Error> {
+        serde_json::from_value(v)
+    }
+}
+
+/// Points a new message at the one it replies to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct MessageReference {
+    /// The message replied to.
+    pub message_id: MessageId,
+    /// Send the message even if that one has been deleted since.
+    pub fail_if_not_exists: bool,
+}
+
+/// A message posted to a channel as the bot (`POST /channels/{id}/messages`):
+/// [`Body`]'s fields, in reply to another message.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ChannelMessage {
+    /// What it says.
+    #[serde(flatten)]
+    pub body: Body,
+    /// The message it replies to; `None` posts it on its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message_reference: Option<MessageReference>,
+    /// With `enforce_nonce`, what makes sending it twice create one
+    /// message: Discord returns the first for a second with the same value
+    /// within a few minutes.
+    pub nonce: String,
+    /// Have Discord enforce the nonce.
+    pub enforce_nonce: bool,
+}
+
+impl ChannelMessage {
+    /// `body` as a reply to `to`. Nobody is pinged, the author replied to
+    /// included: the answer sits under their message. The nonce is `to`'s
+    /// id (the bot answers a message once), so a send that got no answer
+    /// can be sent again.
+    #[must_use]
+    pub fn reply(to: MessageId, body: Body) -> Self {
+        Self {
+            body: body.no_pings(),
+            message_reference: Some(MessageReference {
+                message_id: to,
+                fail_if_not_exists: false,
+            }),
+            nonce: to.to_string(),
+            enforce_nonce: true,
+        }
+    }
+
+    /// The same message posted on its own, for a channel where the bot may
+    /// send but not reply (replying needs Read Message History).
+    #[must_use]
+    pub fn unthreaded(mut self) -> Self {
+        self.message_reference = None;
+        self
+    }
+}
+
+/// A message Discord created, as far as the bot reads it: its id.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+pub struct Created {
+    /// The new message.
+    pub id: MessageId,
+}
+
 /// The message a component is on: the fields a click is checked against.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct ComponentMessage {

@@ -16,13 +16,15 @@ use axum::{
     response::{IntoResponse as _, Response},
     routing::{any, get, post},
 };
+use judge_bot::discord::render;
 use judge_bot::ingest::runs::FreshnessReader;
 use judge_bot::maintenance::{self, Availability};
+use judge_bot::reply::NotAdmitted;
 use judge_bot::run;
 use judge_bot::shutdown::Shutdown;
 use judge_core::{
-    About, CallStore, Deps, Freshness, HistoryScope, Locale, NetworkOperator, Origin, Question,
-    SourceOffer,
+    About, CallId, CallStore, Deps, Freshness, HistoryScope, Locale, NetworkOperator, Origin,
+    Preceding, Question, ReplyDepth, ReplyRefused, ReplyTo, SourceOffer,
 };
 use serde::Serialize;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -148,6 +150,10 @@ pub struct App {
     /// Whether raters' reasons are shown on the public pages
     /// (`JUDGE_PUBLIC_FEEDBACK`), which a rater is told.
     public_feedback: bool,
+    /// Replies to `POST /api/judge`, where they are on: how long a
+    /// conversation may be (`JUDGE_REPLY_DEPTH`), and which calls the web
+    /// may reply to.
+    replies: Option<(ReplyDepth, Arc<dyn Rateable>)>,
 }
 
 impl std::fmt::Debug for App {
@@ -190,7 +196,48 @@ impl App {
             rateable: None,
             ratings: RateLimiter::new(rating::LIMIT, rating::WINDOW),
             public_feedback: false,
+            replies: None,
         }
+    }
+
+    /// Let `POST /api/judge` take a `reply_to`, in conversations up to
+    /// `depth` calls long (`JUDGE_REPLY_DEPTH`), of calls `shown` says the
+    /// web may see. Off unless set. The two come together: there is no
+    /// replying from the web without the check on what it may read.
+    #[must_use]
+    pub fn with_replies(mut self, depth: ReplyDepth, shown: Arc<dyn Rateable>) -> Self {
+        self.replies = Some((depth, shown));
+        self
+    }
+
+    /// How long a conversation may be here; 1 where replies are off.
+    fn reply_depth(&self) -> ReplyDepth {
+        self.replies
+            .as_ref()
+            .map_or(ReplyDepth::OFF, |(depth, _)| *depth)
+    }
+
+    /// The conversation a reply from the web to `call` would continue,
+    /// admitted: replies are on, every call of the conversation is one the
+    /// web may see (public, and within the feed's window when there is a
+    /// feed; the reply's answer restates it), and it has room. What the web
+    /// may not see is not found, whatever else is true of it.
+    async fn reply_to(&self, call: CallId, thread_id: &str) -> Result<ReplyTo, NotAdmitted> {
+        let Some((depth, shown)) = &self.replies else {
+            return Err(ReplyRefused::Off.into());
+        };
+        if !depth.enabled() {
+            return Err(ReplyRefused::Off.into());
+        }
+        let chain = self
+            .store
+            .chain(call)
+            .await?
+            .ok_or(ReplyRefused::NotFound)?;
+        if !shown.visible(&chain.calls()).await? {
+            return Err(ReplyRefused::NotFound.into());
+        }
+        Ok(depth.admit(chain, &Origin::Web, thread_id)?)
     }
 
     /// Tell raters their reasons are shown on the public pages
@@ -347,30 +394,40 @@ impl App {
         &self,
         locale: Locale,
         q: &Question,
+        reply: Option<ReplyTo>,
         ip: IpAddr,
         slot: OwnedSemaphorePermit,
     ) -> ApiReply {
-        let history = match self
-            .store
-            .history(&q.thread_id, self.history_len, HistoryScope::Public)
-            .await
-        {
-            Ok(h) => h,
-            Err(e) => {
-                tracing::warn!(
-                    error = format_args!("{e:#}"),
-                    "session history unavailable; judging without it"
-                );
-                vec![]
-            }
+        // A reply is read in the light of the conversation it continues,
+        // not of whatever else the session asked.
+        let preceding = match reply {
+            Some(to) => Preceding::Reply(to),
+            None => Preceding::Thread(
+                match self
+                    .store
+                    .history(&q.thread_id, self.history_len, HistoryScope::Public)
+                    .await
+                {
+                    Ok(h) => h,
+                    Err(e) => {
+                        tracing::warn!(
+                            error = format_args!("{e:#}"),
+                            "session history unavailable; judging without it"
+                        );
+                        vec![]
+                    }
+                },
+            ),
         };
+        let replying = preceding.reply().is_some();
         // The stored call feeds session history and the prior-call retrieval
         // source; web calls arrive unrated, exactly like an unrated Discord
         // call. A store failure only costs those.
-        let ran = run::run(&self.deps, &self.store, q, &Origin::Web, history, slot).await;
+        let ran = run::run(&self.deps, &self.store, q, &Origin::Web, preceding, slot).await;
         tracing::info!(
             %ip,
             thread = %q.thread_id,
+            reply = replying,
             elapsed_ms = ran.elapsed.as_millis(),
             usd = format_args!("{:.4}", ran.cost.usd()),
             worst_case = ran.cost.is_estimate(),
@@ -568,6 +625,10 @@ struct AboutReply {
     /// The public dashboard (`/dashboard`, `GET /api/stats`) and what it
     /// shows beyond the counts; `null` when it is not served here.
     stats: Option<StatsAbout>,
+    /// How many calls a conversation may hold, the first question counted
+    /// (`JUDGE_REPLY_DEPTH`): `POST /api/judge` takes a `reply_to` naming
+    /// a call whose `depth` is below this. 1 means replies are off.
+    reply_depth: ReplyDepth,
 }
 
 /// The source offer as JSON (`judge_core::About`): repository, commit,
@@ -590,6 +651,7 @@ async fn about(State(app): State<Arc<App>>) -> Json<AboutReply> {
             .public_stats
             .as_ref()
             .map(|s| StatsAbout::of(s.disclosure())),
+        reply_depth: app.reply_depth(),
     })
 }
 
@@ -711,6 +773,36 @@ async fn judge_route(
         )
             .into_response();
     }
+    // No session id still gets an answer, just no follow-up history.
+    let session = req.session_id.unwrap_or_else(Uuid::new_v4);
+    let q = Question {
+        thread_id: format!("web:{session}"),
+        text: shape::question_text(&req),
+    };
+    // After the rate limit (it reads the store) and before a judge slot
+    // (a refused reply never needed one).
+    let reply = match req.reply_to {
+        None => None,
+        Some(call) => match app.reply_to(CallId::new(call), &q.thread_id).await {
+            Ok(to) => Some(to),
+            Err(NotAdmitted::Refused(refused)) => {
+                let (status, reply) = shape::reply_refused(locale, refused);
+                return (status, Json(reply)).into_response();
+            }
+            Err(NotAdmitted::Store(e)) => {
+                tracing::warn!(
+                    error = format_args!("{e:#}"),
+                    "a reply's conversation could not be read"
+                );
+                let message = render::error(locale, &e);
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(ApiReply::Error { message }),
+                )
+                    .into_response();
+            }
+        },
+    };
     let Some(slot) = app.acquire().await else {
         return (
             StatusCode::TOO_MANY_REQUESTS,
@@ -720,13 +812,8 @@ async fn judge_route(
         )
             .into_response();
     };
-    // No session id still gets an answer, just no follow-up history.
-    let session = req.session_id.unwrap_or_else(Uuid::new_v4);
-    let q = Question {
-        thread_id: format!("web:{session}"),
-        text: shape::question_text(&req),
-    };
-    (StatusCode::OK, Json(app.answer(locale, &q, ip, slot).await)).into_response()
+    let answered = app.answer(locale, &q, reply, ip, slot).await;
+    (StatusCode::OK, Json(answered)).into_response()
 }
 
 /// The address rate limiting buckets on: `CF-Connecting-IP` behind Cloudflare,
@@ -841,7 +928,7 @@ mod tests {
         async fn extract(
             &self,
             q: &Question,
-            _h: &[Qa],
+            _h: &judge_core::Preceding,
             _t: &Tally,
         ) -> Result<Extraction, JudgeError> {
             let mut spans = vec![];
@@ -990,6 +1077,32 @@ mod tests {
             _scope: HistoryScope,
         ) -> Result<Vec<Qa>, JudgeError> {
             Ok(vec![])
+        }
+        /// Call 1 is a question that cited the lifelink rule; calls 5 and 8
+        /// are replies to it; call 6 is private; nothing else is stored.
+        async fn chain(
+            &self,
+            c: judge_core::CallId,
+        ) -> Result<Option<judge_core::Chain>, JudgeError> {
+            let turn = |n: u128| -> Result<judge_core::Turn, JudgeError> {
+                Ok(judge_core::Turn {
+                    call: CallId::new(Uuid::from_u128(n)),
+                    question: format!("question {n}"),
+                    answer: format!("answer {n}"),
+                    citations: vec![judge_core::Citation::Rule {
+                        id: RuleId::try_new("702.15b".to_owned()).map_err(anyhow::Error::from)?,
+                        quote: judge_core::Quote::try_new(RULE_BODY)
+                            .map_err(anyhow::Error::from)?,
+                    }],
+                })
+            };
+            let chain = |turns, private| judge_core::Chain::new(turns, vec![], private, "t".into());
+            Ok(match c.into_inner().as_u128() {
+                1 => Some(chain(NonEmpty::new(turn(1)?), false)),
+                n @ (5 | 8) => Some(chain(NonEmpty::from((turn(1)?, vec![turn(n)?])), false)),
+                6 => Some(chain(NonEmpty::new(turn(6)?), true)),
+                _ => None,
+            })
         }
         async fn forget_user(&self, _user: &str) -> Result<judge_core::Forgotten, JudgeError> {
             Ok(judge_core::Forgotten::default())
@@ -1207,6 +1320,116 @@ mod tests {
             run.left,
             judge_core::Left::Call(CallId::new(Uuid::from_u128(9)))
         );
+        Ok(())
+    }
+
+    /// The question API with replies allowed in conversations of `depth`
+    /// calls, of the calls [`OneRateable`] says the public pages show.
+    fn reply_app(depth: &str) -> Result<(Router, Arc<StubStore>), Box<dyn std::error::Error>> {
+        let store = Arc::new(StubStore::default());
+        let cfg = test_cfg(10, Path::new("does-not-exist"));
+        let app = App::new(
+            stub_deps(),
+            Arc::clone(&store) as Arc<dyn CallStore>,
+            &cfg,
+            SourceOffer::upstream(judge_core::Commit::Unknown),
+            test_operator(),
+        )
+        .with_ratings(Arc::new(OneRateable))
+        .with_replies(
+            ReplyDepth::parse(Some(depth)).map_err(|e| e.0)?,
+            Arc::new(OneRateable),
+        );
+        let interfaces = Interfaces::of(&nonempty![Interface::Api]);
+        Ok((router(Arc::new(app), &interfaces, &cfg.web_dist), store))
+    }
+
+    fn reply_body(to: u128) -> String {
+        format!(
+            r#"{{"question":"even with two instances?","reply_to":"{}"}}"#,
+            Uuid::from_u128(to)
+        )
+    }
+
+    /// A reply is answered from the conversation it continues: it names the
+    /// call it replies to, sits one deeper, and repeats no citation.
+    #[tokio::test]
+    async fn a_reply_is_answered_under_the_call_it_replies_to() -> Res {
+        let (router, store) = reply_app("2")?;
+        let (status, j) = post_judge(router.clone(), &reply_body(1)).await?;
+        assert_eq!(status, StatusCode::OK, "{j}");
+        assert_eq!(kind(&j), Some("answer"));
+        assert_eq!(
+            j.get("reply_to"),
+            Some(&serde_json::json!(Uuid::from_u128(1)))
+        );
+        assert_eq!(j.get("depth"), Some(&serde_json::json!(2)));
+        assert_eq!(
+            j.get("citations"),
+            Some(&serde_json::json!([])),
+            "what the conversation already cites is not repeated: {j}"
+        );
+        assert_eq!(
+            persisted(&store),
+            vec!["even with two instances?".to_owned()]
+        );
+        // A question of its own is at depth 1 and replies to nothing.
+        let (_, j) = post_judge(router.clone(), r#"{"question":"does lifelink stack?"}"#).await?;
+        assert_eq!(j.get("depth"), Some(&serde_json::json!(1)));
+        assert_eq!(j.get("reply_to"), None);
+        assert_eq!(
+            j.pointer("/citations/0/quote").and_then(|q| q.as_str()),
+            Some("gain that much life")
+        );
+        let (_, about) = get_json(&router, "/api/about").await?;
+        assert_eq!(about.get("reply_depth"), Some(&serde_json::json!(2)));
+        Ok(())
+    }
+
+    /// A reply that may not be made is refused before it takes a judge
+    /// slot or runs anything, each way saying why.
+    #[tokio::test]
+    async fn a_reply_that_is_not_admitted_runs_nothing() -> Res {
+        let message =
+            |j: &serde_json::Value| j.get("message").and_then(|v| v.as_str()).map(str::to_owned);
+        // Replies off: the default.
+        let (off, store) = test_app(10);
+        let (status, j) = post_judge(off.clone(), &reply_body(1)).await?;
+        assert_eq!((status, kind(&j)), (StatusCode::BAD_REQUEST, Some("error")));
+        assert_eq!(
+            message(&j).as_deref(),
+            Some(judge_bot::discord::catalog::EN.replies_off)
+        );
+        let (_, about) = get_json(&off, "/api/about").await?;
+        assert_eq!(about.get("reply_depth"), Some(&serde_json::json!(1)));
+        assert!(persisted(&store).is_empty());
+
+        // The conversation is full.
+        let (two, store) = reply_app("2")?;
+        let (status, j) = post_judge(two.clone(), &reply_body(5)).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{j}");
+        assert!(
+            message(&j).is_some_and(|m| m.contains("its limit (2 questions")),
+            "{j}"
+        );
+        // No such call, a private one, and one whose conversation the
+        // public pages do not show whole (with room left or not): the same
+        // 404, which says nothing about a call the web may not see.
+        let (three, _) = reply_app("3")?;
+        for (router, to) in [(&two, 7), (&two, 6), (&three, 8), (&two, 8)] {
+            let (status, j) = post_judge(router.clone(), &reply_body(to)).await?;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{to}: {j}");
+            assert_eq!(
+                message(&j).as_deref(),
+                Some(judge_bot::discord::catalog::EN.reply_not_found),
+                "{to}"
+            );
+        }
+        // Not a call id at all is an unreadable body.
+        let (status, _) = post_judge(two, r#"{"question":"q","reply_to":"the last one"}"#).await?;
+        assert!(status.is_client_error(), "{status}");
+        assert!(persisted(&store).is_empty());
+        assert!(runs(&store, 0).await.is_empty(), "nothing ran");
         Ok(())
     }
 
@@ -1582,6 +1805,24 @@ mod tests {
             },
             reasons: None,
             retired: None,
+            depth: judge_core::Depth::ROOT,
+            reply_to: None,
+            replies: 1,
+        }
+    }
+
+    /// A public reply (id 3) to [`stub_entry`].
+    fn stub_reply() -> judge_bot::feed::Entry {
+        judge_bot::feed::Entry {
+            id: CallId::new(Uuid::from_u128(3)),
+            question: "not even with two instances?".into(),
+            depth: judge_core::Depth::ROOT.next(),
+            reply_to: Some(judge_bot::feed::Parent {
+                id: CallId::new(Uuid::from_u128(1)),
+                question: Some("does trample stack?".into()),
+            }),
+            replies: 0,
+            ..stub_entry()
         }
     }
 
@@ -1606,12 +1847,25 @@ mod tests {
             })
         }
 
-        async fn call(
-            &self,
-            id: CallId,
-        ) -> Result<Option<(judge_bot::feed::Entry, judge_bot::feed::Names)>, JudgeError> {
-            Ok((id == CallId::new(Uuid::from_u128(1)))
-                .then(|| (stub_entry(), judge_bot::feed::Names::default())))
+        async fn call(&self, id: CallId) -> Result<Option<judge_bot::feed::Thread>, JudgeError> {
+            let names = judge_bot::feed::Names::default();
+            Ok(if id == CallId::new(Uuid::from_u128(1)) {
+                Some(judge_bot::feed::Thread {
+                    entry: stub_entry(),
+                    earlier: vec![],
+                    later: vec![stub_reply()],
+                    names,
+                })
+            } else if id == CallId::new(Uuid::from_u128(3)) {
+                Some(judge_bot::feed::Thread {
+                    entry: stub_reply(),
+                    earlier: vec![stub_entry()],
+                    later: vec![],
+                    names,
+                })
+            } else {
+                None
+            })
         }
     }
 
@@ -1764,6 +2018,37 @@ mod tests {
         let (status, j) = get_json(&app, "/api/calls/00000000-0000-0000-0000-000000000001").await?;
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
         assert_eq!(kind(&j), Some("rate_limited"));
+        Ok(())
+    }
+
+    /// A call's page carries the rest of its conversation: what it follows
+    /// and what replies to it, each entry naming what it replies to.
+    #[tokio::test]
+    async fn a_calls_page_carries_its_conversation() -> Res {
+        let app = feed_app(true, Availability::open());
+        let one = Uuid::from_u128(1);
+        let (status, j) = get_json(&app, &format!("/api/calls/{one}")).await?;
+        assert_eq!(status, StatusCode::OK, "{j}");
+        assert_eq!(j.get("depth"), Some(&serde_json::json!(1)));
+        assert_eq!(j.get("replies"), Some(&serde_json::json!(1)));
+        assert_eq!(j.get("reply_to"), None, "a question replies to nothing");
+        assert_eq!(j.get("earlier"), Some(&serde_json::json!([])));
+        assert_eq!(
+            j.pointer("/later/0/reply_to"),
+            Some(&serde_json::json!({ "id": one, "question": "does trample stack?" }))
+        );
+        let (status, j) = get_json(&app, &format!("/api/calls/{}", Uuid::from_u128(3))).await?;
+        assert_eq!(status, StatusCode::OK, "{j}");
+        assert_eq!(j.get("depth"), Some(&serde_json::json!(2)));
+        assert_eq!(j.pointer("/reply_to/id"), Some(&serde_json::json!(one)));
+        assert_eq!(j.pointer("/earlier/0/id"), Some(&serde_json::json!(one)));
+        assert_eq!(j.get("later"), Some(&serde_json::json!([])));
+        // The feed's entries carry the same fields.
+        let (_, feed) = get_json(&app, "/api/feed").await?;
+        assert_eq!(
+            feed.pointer("/entries/0/depth"),
+            Some(&serde_json::json!(1))
+        );
         Ok(())
     }
 
@@ -2128,6 +2413,12 @@ mod tests {
         ) -> Result<Vec<Qa>, JudgeError> {
             Ok(vec![])
         }
+        async fn chain(
+            &self,
+            _c: judge_core::CallId,
+        ) -> Result<Option<judge_core::Chain>, JudgeError> {
+            Ok(None)
+        }
         async fn forget_user(&self, _user: &str) -> Result<judge_core::Forgotten, JudgeError> {
             Ok(judge_core::Forgotten::default())
         }
@@ -2148,6 +2439,12 @@ mod tests {
     impl crate::rating::Rateable for OneRateable {
         async fn rateable(&self, id: CallId) -> Result<bool, JudgeError> {
             Ok(id == CallId::new(Uuid::from_u128(1)))
+        }
+        async fn visible(&self, ids: &[CallId]) -> Result<bool, JudgeError> {
+            // Calls 1 and 5 are on the public pages; call 8 is not.
+            Ok(ids
+                .iter()
+                .all(|id| matches!(id.into_inner().as_u128(), 1 | 5)))
         }
     }
 

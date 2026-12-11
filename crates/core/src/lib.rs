@@ -19,6 +19,7 @@ pub mod ports;
 pub mod preview;
 pub mod quote;
 pub mod release;
+pub mod reply;
 pub mod run;
 pub mod source;
 pub mod symbol;
@@ -34,7 +35,10 @@ pub use feedback::{
     QueueStatus, Rater, RaterId, RaterKind, Rating, Reason, UserAgent, WebName,
 };
 pub use freshness::Freshness;
-pub use judge::{Deps, Traced, judge, judge_traced};
+pub use judge::{
+    Deps, MAX_CHAIN_CARDS, MAX_CHAIN_RULES, Traced, continue_chain, judge, judge_traced,
+    with_chain_cards,
+};
 pub use legality::{CardLegality, FormatStanding, Standing};
 pub use locale::Locale;
 pub use operator::{
@@ -45,6 +49,10 @@ pub use ports::{
     CallStore, Embedder, Extractor, InputKind, Rated, RatedNew, Resolver, Retriever, Synthesizer,
 };
 pub use preview::{CardStatus, Coverage, Gap, Release, Upcoming};
+pub use reply::{
+    BadReplyDepth, Chain, Depth, Preceding, REPLY_DEPTH_ENV, Replied, ReplyDepth, ReplyRefused,
+    ReplyTo, Turn,
+};
 pub use run::{FailedCallId, Left, Outcome, OutcomeGroup, RunRecord};
 pub use source::{About, Commit, CommitHash, RepositoryUrl, SourceOffer};
 pub use usage::{Bill, Charge, Cost, Stage, Tally, Tokens};

@@ -3,20 +3,22 @@
 use async_trait::async_trait;
 
 use crate::{
-    CallId, Card, Context, Earlier, Extraction, FailedCall, FailedCallId, Forgotten, HistoryScope,
-    JudgeError, Origin, Qa, Question, Rater, RaterId, Rating, RejectedAttempt, Resolution,
-    RuleChunk, RuleId, RunRecord, Tally, Validated, Verdict, verdict::Unvalidated,
+    CallId, Card, Chain, Context, Earlier, Extraction, FailedCall, FailedCallId, Forgotten,
+    HistoryScope, JudgeError, Origin, Preceding, Qa, Question, Rater, RaterId, Rating,
+    RejectedAttempt, Resolution, RuleChunk, RuleId, RunRecord, Tally, Validated, Verdict,
+    verdict::Unvalidated,
 };
 
 /// Pipeline steps 1 + 3: entity extraction and classification (one LLM call).
 #[async_trait]
 pub trait Extractor: Send + Sync {
     /// Split `q` into card-name spans and rules concepts, and classify it,
-    /// billing the model call to `tally`.
+    /// billing the model call to `tally`. `preceding` is what it is read in
+    /// the light of: its thread's recent calls, or the chain it replies to.
     async fn extract(
         &self,
         q: &Question,
-        history: &[Qa],
+        preceding: &Preceding,
         tally: &Tally,
     ) -> Result<Extraction, JudgeError>;
 }
@@ -114,7 +116,9 @@ pub trait CallStore: Send + Sync {
     /// Store the question, verdict and the ids of the context it was
     /// answered from, with where it came from. A private call is stored too:
     /// [`Self::history`] and the prior-call examples leave it out. The
-    /// call's embedding is billed to `tally`.
+    /// call's embedding is billed to `tally`. A reply
+    /// ([`Verdict::in_reply_to`]) is stored under the call it replies to,
+    /// and is never embedded: it is not a prior-call example.
     async fn persist(
         &self,
         q: &Question,
@@ -125,7 +129,8 @@ pub trait CallStore: Send + Sync {
     ) -> Result<CallId, JudgeError>;
     /// Record (or replace) one rater's rating of a call, with its reason
     /// when it finds fault, or say the call is no longer stored (the
-    /// retention deleted it). A reason opens the rating's feedback-queue
+    /// retention deleted it). A reply is never rated: to a rater it is a
+    /// call that is not there. A reason opens the rating's feedback-queue
     /// item, or reopens it; a Correct closes nothing but drops an item the
     /// operator has not written on. Each write also clears web raters'
     /// addresses older than `FEEDBACK_IP_DAYS`.
@@ -150,7 +155,8 @@ pub trait CallStore: Send + Sync {
         rater: RaterId,
     ) -> Result<Option<Earlier>, JudgeError>;
     /// The last `n` question/answer pairs persisted in `thread_id` that
-    /// `scope` admits, oldest first: the shape [`crate::judge`] takes as
+    /// `scope` admits, replies left out (a reply is read with its
+    /// conversation, [`Self::chain`]), oldest first: the shape [`crate::judge`] takes as
     /// thread history ([`Origin::history_scope`] says which scope a question
     /// gets). `n == 0` yields nothing.
     async fn history(
@@ -159,6 +165,12 @@ pub trait CallStore: Send + Sync {
         n: usize,
         scope: HistoryScope,
     ) -> Result<Vec<Qa>, JudgeError>;
+    /// The chain that ends at `call`, for a reply to it: the first question
+    /// first, `call` last, each with the citations it was stored with, and
+    /// the cards `call` was answered from. `None` when `call` is not stored.
+    /// Whether the asker may reply to it is [`crate::ReplyDepth::admit`]'s
+    /// to say, not the store's.
+    async fn chain(&self, call: CallId) -> Result<Option<Chain>, JudgeError>;
     /// "Forget me" for the Discord user `user_id`: delete their ratings
     /// with their reasons and feedback-queue items, remove their id and username from the calls they asked (and, on a
     /// private call, its question and answer), and anonymize the failed calls

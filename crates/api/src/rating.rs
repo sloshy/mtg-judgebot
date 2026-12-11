@@ -59,8 +59,14 @@ pub const BODY_LIMIT: usize = 16 * 1024;
 /// tested without a database.
 #[async_trait::async_trait]
 pub trait Rateable: Send + Sync {
-    /// Whether call `id` is public and within the window.
+    /// Whether call `id` is public, within the window and not a reply
+    /// (a reply is never rated).
     async fn rateable(&self, id: CallId) -> Result<bool, JudgeError>;
+    /// Whether every call of `ids` is public and within the window: what a
+    /// reply from the web may continue. A conversation with a call the
+    /// feed no longer shows is not replied to, since the reply would
+    /// restate it.
+    async fn visible(&self, ids: &[CallId]) -> Result<bool, JudgeError>;
 }
 
 /// [`Rateable`] over the database, within the feed's window.
@@ -82,6 +88,10 @@ impl PgRateable {
 impl Rateable for PgRateable {
     async fn rateable(&self, id: CallId) -> Result<bool, JudgeError> {
         feed::rateable(&self.pool, self.window, id).await
+    }
+
+    async fn visible(&self, ids: &[CallId]) -> Result<bool, JudgeError> {
+        feed::visible(&self.pool, self.window, ids).await
     }
 }
 

@@ -1,0 +1,50 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO calls (thread_id, question, answer, category, source, confidence,\n                               citations, context_ids, cr_version, embedding, session_id,\n                               interface, asker_id, asker_name, private, unreleased_cards,\n                               reply_to, depth, conversation_at)\n            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,\n                    $17,\n                    coalesce((SELECT p.depth + 1 FROM calls p\n                               WHERE p.id = $17\n                                 AND (NOT p.private OR ($18 AND p.thread_id = $1))), 1),\n                    (SELECT coalesce(p.conversation_at, p.created_at) FROM calls p\n                      WHERE p.id = $17))\n            ON CONFLICT (session_id) WHERE session_id IS NOT NULL\n            DO UPDATE SET session_id = EXCLUDED.session_id\n            RETURNING id\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "calls",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Jsonb",
+        "Jsonb",
+        "Text",
+        {
+          "Custom": {
+            "name": "vector",
+            "kind": "Simple"
+          }
+        },
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "Bool",
+        "UuidArray",
+        "Uuid",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "07285bcd19acff0e422920556027e658e9daeb1666cbdef13cff97851943da60"
+}

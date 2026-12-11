@@ -74,6 +74,30 @@ server is noticed within a minute. `judgebot --mcp` is part of the instance and 
 check. `judge-mcp` run inside the image over SSH does, and passes, being the instance's
 own build.
 
+## Replies
+
+`judge` and `begin_session` take `reply_to`, the id of a stored call (`--reply-to` on
+`judge-cli judge` and `begin`). The question is then a reply to that call, where the
+operator has set `JUDGE_REPLY_DEPTH` above 1.
+
+- The conversation the call ends is the context, in place of the thread's history. In a
+  session both prompts carry it, and the synthesis material lists what each earlier
+  answer cited.
+- The synthesis prompt's question opens with a *Replying* section. It tells the model to
+  check what the reply claims against the material, to say plainly when the reply or an
+  earlier answer is wrong, and how to cite.
+- A reply's verdict cites at least one source. A citation the conversation already shows
+  is cited again and then left out of the answer, so `citations` holds only what the
+  reply adds.
+- The answer carries `reply_to`. A reply is never rated and never an example.
+- A reply that may not be made is an `error` saying why: replies are off, the
+  conversation is as long as it may be, or there is no such call. A private call can be
+  replied to only with `private` set, in its own `thread`.
+
+```sh
+judge-cli begin "my friend says it does stack" --reply-to <call>
+```
+
 ## Private calls
 
 `judge` and `begin_session` take `private: true` (`--private` on `judge-cli judge` and

@@ -15,6 +15,7 @@ mod cards;
 mod library;
 pub mod migrate;
 mod picks;
+pub mod replies;
 mod resolve;
 mod retire;
 mod retrieve;

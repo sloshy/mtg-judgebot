@@ -20,8 +20,8 @@ step.
 
 ## Two ways to answer
 
-**1. Built-in pipeline.** `judge {question, thread?, pins?}` / `judge-cli judge
-"<question>" [--thread T] [--pin "span=Full Name"]...`. The server runs its own model calls
+**1. Built-in pipeline.** `judge {question, thread?, pins?, reply_to?}` / `judge-cli judge
+"<question>" [--thread T] [--pin "span=Full Name"]... [--reply-to CALL]`. The server runs its own model calls
 and returns `answer` (validated and cited, plus `thread` and `call`). It spends the
 operator's model budget, about $0.10 a question on the default Anthropic setup. Other
 replies:
@@ -38,7 +38,8 @@ on it.
 
 **2. Session.** You are the model. No API call is made. Steps, in order:
 
-1. `begin_session {question, thread?}` / `judge-cli begin "<question>" [--thread T]`
+1. `begin_session {question, thread?, reply_to?}` / `judge-cli begin "<question>"
+   [--thread T] [--reply-to CALL]`
    → `{session, thread, extraction: {system, user, schema}}`. That is the **extraction
    prompt**.
 2. Produce the extraction JSON yourself, following `extraction.system` exactly:
@@ -96,6 +97,23 @@ For a **follow-up question** in the same conversation, pass the `thread` from th
 reply to `begin_session` / `--thread`. The earlier Q&A is rendered as history. Only
 `agent:<uuid>` ids are accepted, so an agent can never read or write a Discord or web
 thread.
+
+To **reply to an earlier answer** (the user disputes it, asks why, or asks about a
+variation), pass that answer's `call` as `reply_to` / `--reply-to` to `judge` or
+`begin_session`. It works where the operator has set `JUDGE_REPLY_DEPTH` above 1, up to
+that many calls in one conversation. Otherwise the reply is an `error` saying which.
+
+- The conversation the call ends is the context, in place of the thread's history. The
+  extraction prompt shows it, and the synthesis material lists it with an "Already cited"
+  block under each earlier answer.
+- The synthesis `question` opens with a "Replying" section. Follow it: check what the
+  reply claims against the material and say plainly when it is wrong, whoever insists.
+  When the first answer was the wrong one, end by asking for it to be rated incorrect.
+- The verdict still needs at least one citation. When the reply rests on a line already
+  cited, cite that line again. The accepted answer's `citations` then hold only what the
+  reply added, which may be nothing, and `reply_to` names the call.
+- A reply is not rated. A reply to a private call needs `--private` and that call's
+  `--thread`.
 
 If the material is long, hand the synthesis prompt to a subagent with a fresh context.
 Give it `system` as its instructions and `material` + `question` as the task, and ask for

@@ -79,7 +79,15 @@ struct StoredCall {
     /// `context_ids.card_text` — card id → fingerprint at answer time.
     card_text: BTreeMap<Uuid, String>,
     retired_reason: Option<String>,
+    /// The call this one replies to, for a reply.
+    reply_to: Option<Uuid>,
+    /// The calls of its chain a reply leans on without holding their
+    /// citations (`context_ids.rests_on`, `Verdict::rests_on`).
+    rests_on: Vec<Uuid>,
 }
+
+/// Why a reply is retired when a call it rests on is.
+const RESTS_ON_RETIRED: &str = "an earlier answer it rests on was retired";
 
 /// Re-check every call and set `retired_at`/`retired_reason` accordingly, in
 /// one transaction. Reads all cited rules, cards, rulings and prior calls in
@@ -105,7 +113,9 @@ pub async fn retire_unsupported(pool: &PgPool) -> Result<RetireSummary, JudgeErr
         .map_err(upstream("lock calls for retirement"))?;
 
     let rows = sqlx::query!(
-        r#"SELECT id, citations, context_ids -> 'card_text' AS card_text, retired_reason FROM calls ORDER BY created_at"#
+        r#"SELECT id, citations, context_ids -> 'card_text' AS card_text,
+                  context_ids -> 'rests_on' AS rests_on, retired_reason, reply_to
+           FROM calls ORDER BY depth, created_at"#
     )
     .fetch_all(&mut *tx)
     .await
@@ -126,6 +136,11 @@ pub async fn retire_unsupported(pool: &PgPool) -> Result<RetireSummary, JudgeErr
                 citations: serde_json::from_value::<Vec<Citation>>(r.citations).map_err(|e| e.to_string()),
                 card_text,
                 retired_reason: r.retired_reason,
+                reply_to: r.reply_to,
+                rests_on: r
+                    .rests_on
+                    .and_then(|v| serde_json::from_value(v).ok())
+                    .unwrap_or_default(),
             }
         })
         .collect();
@@ -133,10 +148,27 @@ pub async fn retire_unsupported(pool: &PgPool) -> Result<RetireSummary, JudgeErr
     let (ctx, deleted) = context_for(&mut tx, &calls).await?;
 
     let mut summary = RetireSummary::default();
+    // The calls come shallowest first, so a reply is judged after every
+    // call of its chain. What a reply restated, and what covers a rule its
+    // prose names, are citations of earlier calls that it does not hold
+    // itself (`Verdict::rests_on`): it is live only while each of those
+    // calls is. A reply that leans on none of them is judged on its own
+    // citations, like a question: it may be the correction of the very call
+    // that was retired.
+    let mut retired: BTreeSet<Uuid> = BTreeSet::new();
     for call in &calls {
         summary.checked += 1;
         let was_retired = call.retired_reason.is_some();
-        match (reason_to_retire(call, &ctx, &deleted), was_retired) {
+        let reason = reason_to_retire(call, &ctx, &deleted).or_else(|| {
+            call.rests_on
+                .iter()
+                .any(|earlier| retired.contains(earlier))
+                .then(|| RESTS_ON_RETIRED.to_owned())
+        });
+        if reason.is_some() {
+            retired.insert(call.id);
+        }
+        match (reason, was_retired) {
             (None, false) => {}
             (None, true) => {
                 sqlx::query!(
@@ -186,6 +218,9 @@ pub async fn retire_unsupported(pool: &PgPool) -> Result<RetireSummary, JudgeErr
 /// every context card still reads as it did. A call with no readable citations
 /// is retired: every persisted verdict had at least one, so an empty or
 /// undecodable list is a broken record, not a call that depends on nothing.
+/// A reply is the exception: it may hold no citation beyond its chain's, and
+/// then depends on its context cards here and on the calls it rests on
+/// ([`retire_unsupported`]).
 /// A citation of a prior call in `deleted` (no longer stored) holds.
 fn reason_to_retire(call: &StoredCall, ctx: &Context, deleted: &BTreeSet<Uuid>) -> Option<String> {
     let holds = |c: &Citation| match c {
@@ -194,7 +229,7 @@ fn reason_to_retire(call: &StoredCall, ctx: &Context, deleted: &BTreeSet<Uuid>) 
     };
     let reason = match &call.citations {
         Err(e) => format!("stored citations do not decode: {e}"),
-        Ok(c) if c.is_empty() => "no citations".to_owned(),
+        Ok(c) if c.is_empty() && call.reply_to.is_none() => "no citations".to_owned(),
         Ok(c) => match c.iter().find(|c| !holds(c)) {
             Some(c) => format!("unsupported citation: {c}"),
             None => changed_card(call, ctx)?,

@@ -8,7 +8,9 @@
 //! (`JUDGE_FEED_DAYS`) is not read either (`publicly_visible`, a SQL function
 //! the migrations define once and the public dashboard's counts use too, is
 //! in every query's `WHERE`, and a test asks each read for one), and a
-//! failed call is in another table. A missing call, a private one and
+//! failed call is in another table. A reply is as old as its conversation
+//! (`calls.conversation_at`): it restates the question it hangs under, so
+//! it leaves the pages when that question does. A missing call, a private one and
 //! one outside the window are the same `None`. The asker's Discord id is
 //! never selected; only the username snapshotted at asking time is, and
 //! `/forget` has already cleared it on the forgotten user's calls.
@@ -17,7 +19,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::LazyLock;
 
 use judge_core::{
-    CallId, CardId, CardRef, CardStatus, Citation, Confidence, FeedbackCategory, Interface,
+    CallId, CardId, CardRef, CardStatus, Citation, Confidence, Depth, FeedbackCategory, Interface,
     JudgeError, RaterKind, RulingKey, Score, Source,
 };
 use regex::Regex;
@@ -450,7 +452,43 @@ pub struct Entry {
     pub reasons: Option<Vec<PublicReason>>,
     /// Why the retirement pass took it out of the examples, when it has.
     pub retired: Option<String>,
+    /// Where it sits in its conversation: 1 for a question, more for a reply.
+    pub depth: Depth,
+    /// The call it replies to, for a reply.
+    pub reply_to: Option<Parent>,
+    /// How many public replies were made to it directly (replies to those
+    /// are theirs; an agent session's are not counted).
+    pub replies: u32,
 }
+
+/// The call a reply replies to, as the feed names it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Parent {
+    /// The call.
+    pub id: CallId,
+    /// Its question; `None` when the feed does not show that call. A reply
+    /// is shown by its conversation's age, so this is a database edited by
+    /// hand, not the window.
+    pub question: Option<String>,
+}
+
+/// A public call with the rest of its conversation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Thread {
+    /// The call asked for.
+    pub entry: Entry,
+    /// The calls it follows, the first question first. Empty for a question.
+    pub earlier: Vec<Entry>,
+    /// Every reply under it, at any depth, oldest first, each naming the
+    /// call it replies to. At most [`THREAD_LIMIT`]. A reply an agent
+    /// session stored is not among them (it has its own page).
+    pub later: Vec<Entry>,
+    /// What the citations of all of them name.
+    pub names: Names,
+}
+
+/// The most replies a call's page lists under it.
+pub const THREAD_LIMIT: i64 = 50;
 
 /// Card names and ruling dates the entries' citations name, read with them
 /// so a label says which card and which ruling.
@@ -510,6 +548,11 @@ struct Row {
     judge: Option<i16>,
     reasons: Option<serde_json::Value>,
     retired_reason: Option<String>,
+    depth: i16,
+    reply_to: Option<Uuid>,
+    /// The parent's question, when the feed still shows the parent.
+    parent_question: Option<String>,
+    replies: i64,
 }
 
 /// The window as the queries take it: days, or `NULL` for none.
@@ -546,7 +589,14 @@ pub async fn page(
                rt.d_correct AS "d_correct!", rt.d_partial AS "d_partial!",
                rt.d_incorrect AS "d_incorrect!", rt.w_correct AS "w_correct!",
                rt.w_partial AS "w_partial!", rt.w_incorrect AS "w_incorrect!",
-               rt.judge, rt.reasons, c.retired_reason
+               rt.judge, rt.reasons, c.retired_reason, c.depth, c.reply_to,
+               -- The call a reply replies to, while the feed shows it.
+               (SELECT p.question FROM calls p
+                 WHERE p.id = c.reply_to
+                   AND publicly_visible(p.private, coalesce(p.conversation_at, p.created_at), $1)) AS parent_question,
+               (SELECT count(*) FROM calls k
+                 WHERE k.reply_to = c.id AND k.session_id IS NULL
+                   AND publicly_visible(k.private, coalesce(k.conversation_at, k.created_at), $1)) AS "replies!"
         FROM calls c
         CROSS JOIN LATERAL (
             SELECT count(*) FILTER (WHERE r.score = 3 AND r.rater_kind = 'discord') AS d_correct,
@@ -572,6 +622,9 @@ pub async fn page(
             WHERE r.call_id = c.id
         ) rt
         WHERE publicly_visible(c.private, c.created_at, $1)
+          -- A reply is as old as its conversation. Beside the line above,
+          -- which is what bounds the index scan at the window.
+          AND publicly_visible(c.private, coalesce(c.conversation_at, c.created_at), $1)
           AND ($2::text IS NULL OR c.interface = $2)
           -- A username is reassigned when its holder changes it, and each
           -- call keeps the name it was asked under: the name's calls are
@@ -579,7 +632,7 @@ pub async fn page(
           -- see, so an earlier holder's are not listed as the new one's.
           AND ($3::text IS NULL OR (c.asker_name = $3 AND c.asker_id = (
                 SELECT h.asker_id FROM calls h
-                WHERE h.asker_name = $3 AND publicly_visible(h.private, h.created_at, $1)
+                WHERE h.asker_name = $3 AND publicly_visible(h.private, coalesce(h.conversation_at, h.created_at), $1)
                 ORDER BY h.created_at DESC, h.id DESC LIMIT 1)))
           -- The text exactly as the feed shows it (`without_mentions`: each
           -- mention as `@…` or `#…`), so no part of a mention's id is ever
@@ -652,7 +705,22 @@ async fn read_call(
     reasons: Reasons,
     id: CallId,
 ) -> Result<Option<Entry>, JudgeError> {
-    let row = sqlx::query_as!(
+    Ok(read_calls(pool, window, reasons, &[id.into_inner()])
+        .await?
+        .into_iter()
+        .next())
+}
+
+/// The public calls among `ids` within `window`, in no particular order,
+/// before their names are read. One the feed does not show, or that this
+/// build does not read, is not among them.
+async fn read_calls(
+    pool: &PgPool,
+    window: Option<Days>,
+    reasons: Reasons,
+    ids: &[Uuid],
+) -> Result<Vec<Entry>, JudgeError> {
+    let rows = sqlx::query_as!(
         Row,
         r#"
         SELECT c.id,
@@ -664,7 +732,14 @@ async fn read_call(
                rt.d_correct AS "d_correct!", rt.d_partial AS "d_partial!",
                rt.d_incorrect AS "d_incorrect!", rt.w_correct AS "w_correct!",
                rt.w_partial AS "w_partial!", rt.w_incorrect AS "w_incorrect!",
-               rt.judge, rt.reasons, c.retired_reason
+               rt.judge, rt.reasons, c.retired_reason, c.depth, c.reply_to,
+               -- The call a reply replies to, while the feed shows it.
+               (SELECT p.question FROM calls p
+                 WHERE p.id = c.reply_to
+                   AND publicly_visible(p.private, coalesce(p.conversation_at, p.created_at), $1)) AS parent_question,
+               (SELECT count(*) FROM calls k
+                 WHERE k.reply_to = c.id AND k.session_id IS NULL
+                   AND publicly_visible(k.private, coalesce(k.conversation_at, k.created_at), $1)) AS "replies!"
         FROM calls c
         CROSS JOIN LATERAL (
             SELECT count(*) FILTER (WHERE r.score = 3 AND r.rater_kind = 'discord') AS d_correct,
@@ -689,30 +764,142 @@ async fn read_call(
             LEFT JOIN feedback_queue q ON q.call_id = r.call_id AND q.user_id = r.user_id
             WHERE r.call_id = c.id
         ) rt
-        WHERE publicly_visible(c.private, c.created_at, $1)
-          AND c.id = $2
+        WHERE publicly_visible(c.private, coalesce(c.conversation_at, c.created_at), $1)
+          AND c.id = ANY($2)
         "#,
         window_days(window),
-        id.into_inner(),
+        ids,
         reasons.shown(),
     )
-    .fetch_optional(pool)
+    .fetch_all(pool)
     .await
-    .map_err(upstream("read a public call"))?;
-    Ok(row.and_then(readable))
+    .map_err(upstream("read public calls"))?;
+    Ok(rows.into_iter().filter_map(readable).collect())
 }
 
-/// Whether the public may rate call `id` from the web: exactly when
-/// [`call`] shows it (it exists, was not asked private, is within `window`
-/// and reads in this build). A call the feed cannot show cannot be rated, so
-/// a rating never lands on a call nobody can see.
+/// The public call `id` with the rest of its conversation: the calls it
+/// follows and every reply under it, each only while [`call`] would show
+/// it. `None` exactly when [`call`] is.
+///
+/// # Errors
+/// `Upstream` from sqlx.
+pub async fn thread(
+    pool: &PgPool,
+    window: Option<Days>,
+    reasons: Reasons,
+    id: CallId,
+) -> Result<Option<Thread>, JudgeError> {
+    // The conversation's ids first: up `reply_to` to the first question,
+    // and down to every reply at any depth, oldest first. `reply_to` names
+    // an older row and is never rewritten, so both walks end; the hop
+    // counts stop them in a database edited by hand into a cycle.
+    let around = sqlx::query!(
+        r#"
+        WITH RECURSIVE up AS (
+            SELECT c.id, c.reply_to, 1 AS hops FROM calls c WHERE c.id = $1
+            UNION ALL
+            SELECT c.id, c.reply_to, up.hops + 1 FROM calls c JOIN up ON c.id = up.reply_to
+            WHERE up.hops < $3
+        ), down AS (
+            -- Public replies only: a private one, and whatever replies to
+            -- it, is never shown, and must not take a place in the limit.
+            -- Nor one an agent session stored (and what replies to it): its
+            -- answer is an outside agent's text, which has its own page and
+            -- feed entry but is not hung under someone else's question.
+            SELECT c.id, c.created_at, 1 AS hops FROM calls c
+            WHERE c.reply_to = $1 AND NOT c.private AND c.session_id IS NULL
+            UNION ALL
+            SELECT c.id, c.created_at, down.hops + 1 FROM calls c
+            JOIN down ON c.reply_to = down.id
+            WHERE down.hops < $3 AND NOT c.private AND c.session_id IS NULL
+        ), later AS (
+            SELECT id, row_number() OVER (ORDER BY created_at, id) AS place
+            FROM down ORDER BY created_at, id LIMIT $2
+        )
+        SELECT id AS "id!", earlier AS "earlier!" FROM (
+            SELECT id, true AS earlier, -hops::bigint AS place FROM up WHERE id <> $1
+            UNION ALL
+            SELECT id, false, place FROM later
+        ) around
+        ORDER BY earlier DESC, place
+        "#,
+        id.into_inner(),
+        THREAD_LIMIT,
+        i32::from(judge_core::ReplyDepth::MAX) + 1,
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(upstream("read a call's conversation"))?;
+    let mut ids: Vec<Uuid> = vec![id.into_inner()];
+    ids.extend(around.iter().map(|r| r.id));
+    let mut read = read_calls(pool, window, reasons, &ids).await?;
+    let names = names(pool, &read).await?;
+    let mut take = |want: Uuid| {
+        let at = read.iter().position(|e| e.id.into_inner() == want)?;
+        Some(named(read.swap_remove(at), &names))
+    };
+    let Some(entry) = take(id.into_inner()) else {
+        return Ok(None);
+    };
+    let (mut earlier, mut later) = (Vec::new(), Vec::new());
+    // In the order the walk gave them; one the feed does not show is skipped.
+    for r in &around {
+        if let Some(e) = take(r.id) {
+            if r.earlier {
+                earlier.push(e);
+            } else {
+                later.push(e);
+            }
+        }
+    }
+    Ok(Some(Thread {
+        entry,
+        earlier,
+        later,
+        names,
+    }))
+}
+
+/// Whether the public may rate call `id` from the web: when [`call`] shows
+/// it (it exists, was not asked private, is within `window` and reads in
+/// this build) and it is not a reply. A call the feed cannot show cannot be
+/// rated, so a rating never lands on a call nobody can see.
 ///
 /// # Errors
 /// `Upstream` from sqlx.
 pub async fn rateable(pool: &PgPool, window: Option<Days>, id: CallId) -> Result<bool, JudgeError> {
+    // A reply is never rated (`judge_core::reply`): the store refuses one
+    // too, and this is what lets the route say so before it writes.
     Ok(read_call(pool, window, Reasons::Hidden, id)
         .await?
-        .is_some())
+        .is_some_and(|e| !e.depth.is_reply()))
+}
+
+/// Whether every call of `ids` is one the feed shows: public and within
+/// `window`. What a reply from the web may continue: its answer restates
+/// the conversation, so a call the public pages no longer show is not
+/// replied to there.
+///
+/// # Errors
+/// `Upstream` from sqlx.
+pub async fn visible(
+    pool: &PgPool,
+    window: Option<Days>,
+    ids: &[CallId],
+) -> Result<bool, JudgeError> {
+    let ids: Vec<Uuid> = ids.iter().map(|id| id.into_inner()).collect();
+    let shown = sqlx::query_scalar!(
+        r#"
+        SELECT count(*) AS "n!" FROM calls c
+        WHERE c.id = ANY($2) AND publicly_visible(c.private, coalesce(c.conversation_at, c.created_at), $1)
+        "#,
+        window_days(window),
+        &ids,
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(upstream("check a conversation is public"))?;
+    Ok(usize::try_from(shown).is_ok_and(|n| n == ids.len()))
 }
 
 /// A unit-variant enum from its stored serde name.
@@ -821,6 +1008,12 @@ fn entry(r: Row) -> Result<Entry, JudgeError> {
             _ => vec![],
         }),
         retired: r.retired_reason,
+        depth: Depth::new(r.depth).ok_or_else(|| bad_row(format!("calls.depth {}", r.depth)))?,
+        reply_to: r.reply_to.map(|id| Parent {
+            id: CallId::new(id),
+            question: r.parent_question.as_deref().map(without_mentions),
+        }),
+        replies: count(r.replies),
     })
 }
 
@@ -1252,6 +1445,119 @@ mod tests {
         assert!(!rateable(&pool, thirty, CallId::new(old)).await?);
         assert!(rateable(&pool, None, CallId::new(old)).await?);
         assert!(!rateable(&pool, None, CallId::new(Uuid::nil())).await?);
+        Ok(())
+    }
+
+    /// Make call `id` a reply to `parent`, one deeper.
+    async fn reply_to(pool: &PgPool, id: Uuid, parent: Uuid) -> anyhow::Result<()> {
+        sqlx::query(
+            "UPDATE calls SET reply_to = $2, depth = (SELECT depth + 1 FROM calls WHERE id = $2), \
+             conversation_at = (SELECT coalesce(conversation_at, created_at) FROM calls WHERE id = $2) \
+             WHERE id = $1",
+        )
+        .bind(id)
+        .bind(parent)
+        .execute(pool)
+        .await?;
+        Ok(())
+    }
+
+    /// A call's page reads the rest of its conversation, each call only
+    /// while the feed shows it; a reply names its parent, is counted on
+    /// it, and is never rateable; and a conversation is replied to from the
+    /// web only while every call of it is shown.
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    async fn a_conversation_is_read_as_far_as_the_feed_shows_it(
+        pool: PgPool,
+    ) -> anyhow::Result<()> {
+        // root (40 days old) ← first ← second, and a private reply to first.
+        let root = call_at(&pool, 40, 0, "discord", Some("alice"), false).await?;
+        let first = call_at(&pool, 3, 0, "web", None, false).await?;
+        let second = call_at(&pool, 2, 0, "web", None, false).await?;
+        let aside = call_at(&pool, 1, 0, "mcp", None, true).await?;
+        let sibling = call_at(&pool, 1, 30, "web", None, false).await?;
+        reply_to(&pool, first, root).await?;
+        reply_to(&pool, second, first).await?;
+        reply_to(&pool, aside, first).await?;
+        reply_to(&pool, sibling, root).await?;
+        let ids = |es: &[Entry]| es.iter().map(|e| e.id.into_inner()).collect::<Vec<_>>();
+        let read = |window, id| thread(&pool, window, Reasons::Hidden, CallId::new(id));
+
+        let t = read(None, first)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("no thread"))?;
+        assert_eq!(ids(&t.earlier), [root]);
+        assert_eq!(ids(&t.later), [second], "the private reply is not shown");
+        assert_eq!(t.entry.depth.get(), 2);
+        assert_eq!(t.entry.replies, 1, "public replies only");
+        assert_eq!(
+            t.entry.reply_to,
+            Some(Parent {
+                id: CallId::new(root),
+                question: Some("q?".to_owned())
+            })
+        );
+
+        // From the question: every reply under it, at any depth, oldest first.
+        let t = read(None, root)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("no thread"))?;
+        assert!(t.earlier.is_empty());
+        assert_eq!(ids(&t.later), [first, second, sibling]);
+        assert_eq!((t.entry.depth.get(), t.entry.replies), (1, 2));
+        assert_eq!(t.entry.reply_to, None);
+
+        // A reply is as old as its conversation: within a window that hides
+        // the question, its replies are not read either, however recent.
+        let thirty = Days::new(30);
+        for hidden in [root, first, second, sibling] {
+            assert!(read(thirty, hidden).await?.is_none(), "{hidden}");
+        }
+        let recent = page(&pool, thirty, Reasons::Hidden, &Filter::default(), None).await?;
+        assert!(
+            recent.entries.is_empty(),
+            "nor listed: {:?}",
+            ids(&recent.entries)
+        );
+        // The feed's page carries the same fields.
+        let page = page(&pool, None, Reasons::Hidden, &Filter::default(), None).await?;
+        let listed = page
+            .entries
+            .iter()
+            .find(|e| e.id.into_inner() == second)
+            .ok_or_else(|| anyhow::anyhow!("the reply is in the feed"))?;
+        assert_eq!(listed.depth.get(), 3);
+        assert_eq!(
+            listed.reply_to.as_ref().map(|p| p.id),
+            Some(CallId::new(first))
+        );
+
+        // A reply an agent session stored has its own entry and page, and
+        // is not hung under the question it replies to.
+        sqlx::query("UPDATE calls SET session_id = gen_random_uuid() WHERE id = $1")
+            .bind(sibling)
+            .execute(&pool)
+            .await?;
+        let t = read(None, root)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("no thread"))?;
+        assert_eq!(ids(&t.later), [first, second]);
+        assert_eq!(t.entry.replies, 1);
+        let own = read(None, sibling)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("its own page"))?;
+        assert_eq!(ids(&own.earlier), [root]);
+
+        // A reply is never rateable; its question is.
+        assert!(rateable(&pool, None, CallId::new(root)).await?);
+        assert!(!rateable(&pool, None, CallId::new(first)).await?);
+        // Shown whole, or not replied to from the web.
+        let calls = |ids: &[Uuid]| ids.iter().map(|id| CallId::new(*id)).collect::<Vec<_>>();
+        assert!(visible(&pool, None, &calls(&[root, first, second])).await?);
+        assert!(!visible(&pool, thirty, &calls(&[root, first, second])).await?);
+        assert!(!visible(&pool, thirty, &calls(&[first, second])).await?);
+        assert!(!visible(&pool, None, &calls(&[root, first, aside])).await?);
+        assert!(!visible(&pool, None, &calls(&[root, Uuid::nil()])).await?);
         Ok(())
     }
 

@@ -13,6 +13,7 @@ use judge_bot::{
     discord::{catalog, question::pin_card, render},
     feed::{Asked, Cursor, Search},
     feedback::{QueueDetail, QueueFilter, QueueItem, QueuePage},
+    reply::NotAdmitted,
     session::{
         AgentThread, Begun, Extracted, Prompt, SessionError, SessionId, Stage, SynthesisPrompt,
     },
@@ -20,8 +21,8 @@ use judge_bot::{
 use judge_core::{
     About, Ambiguous, CallId, Card, CardId, CardNote, CardRef, Citation, Close, Closing,
     Confidence, Context, Extraction, FeedbackCategory, FixedBy, GlossaryEntry, JudgeError, Origin,
-    Question, QueueNote, QueueStatus, RaterKind, Rejection, Resolution, RuleChunk, RuleId, Ruling,
-    Source, Unvalidated, Validated, Verdict, Visibility,
+    Preceding, Question, QueueNote, QueueStatus, RaterKind, Rejection, Resolution, RuleChunk,
+    RuleId, Ruling, Source, Unvalidated, Validated, Verdict, Visibility,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -77,6 +78,15 @@ pub struct JudgeInput {
     /// and shown only to the instance's operator.
     #[serde(default)]
     pub private: bool,
+    /// Make the question a reply to this stored call (an answer's `call`):
+    /// the conversation that call ends is its context, in place of the
+    /// thread's history, and the answer may rest on what that conversation
+    /// already cited. Refused when the instance has replies off
+    /// (`JUDGE_REPLY_DEPTH`), the conversation is as long as it may be, or
+    /// the call is not this caller's to read (a private call is replied to
+    /// only with `private` set, in its own `thread`).
+    #[serde(default)]
+    pub reply_to: Option<CallId>,
 }
 
 /// One ambiguous span and what it could mean.
@@ -122,6 +132,11 @@ pub struct Answer {
     /// loaded CR may not cover (D42): relay it with the answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// The call this answer replies to, when the question was a reply. Its
+    /// `citations` are then only what it adds to the earlier answers' in
+    /// that conversation (possibly none), and no interface offers to rate it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<CallId>,
 }
 
 /// Reply of `judge`.
@@ -188,6 +203,10 @@ pub struct BeginInput {
     /// Store the call private, as `judge`'s `private` does.
     #[serde(default)]
     pub private: bool,
+    /// Make the question a reply to this stored call, as `judge`'s
+    /// `reply_to` does: both prompts then carry that conversation.
+    #[serde(default)]
+    pub reply_to: Option<CallId>,
 }
 
 /// A session id on its own.
@@ -543,6 +562,31 @@ impl Toolbox {
             check_short(&p.span, "pin span")?;
             check_short(&p.name, "pin name")?;
         }
+        let thread = input.thread.unwrap_or_default();
+        let origin = self
+            .transport
+            .origin(Visibility::from_private(input.private));
+        // Before a slot or the quota: a reply that may not be made runs nothing.
+        let reply = match input.reply_to {
+            None => None,
+            Some(call) => match judge_bot::reply::admit(
+                db.calls(),
+                self.reply_depth,
+                call,
+                &origin,
+                thread.as_str(),
+            )
+            .await
+            {
+                Ok(to) => Some(to),
+                Err(NotAdmitted::Refused(refused)) => {
+                    return Ok(JudgeReply::Error {
+                        message: render::reply_refused(AGENT_LOCALE, refused),
+                    });
+                }
+                Err(NotAdmitted::Store(e)) => return Err(anyhow::Error::from(*e)),
+            },
+        };
         // Owned: the run holds it past a request that goes away.
         let Ok(Ok(slot)) = tokio::time::timeout(
             ACQUIRE_WAIT,
@@ -561,7 +605,6 @@ impl Toolbox {
                 message: "this client's judge quota for the current window is used up; use a session, or wait".into(),
             });
         }
-        let thread = input.thread.unwrap_or_default();
         let text = input
             .pins
             .iter()
@@ -570,11 +613,11 @@ impl Toolbox {
             thread_id: thread.as_str().to_owned(),
             text,
         };
-        let origin = self
-            .transport
-            .origin(Visibility::from_private(input.private));
-        let history = history(&db, &q.thread_id, &origin, self.history_len).await;
-        let ran = judge_bot::run::run(&p.deps, db.calls_arc(), &q, &origin, history, slot).await;
+        let preceding = match reply {
+            Some(to) => Preceding::Reply(to),
+            None => Preceding::Thread(history(&db, &q.thread_id, &origin, self.history_len).await),
+        };
+        let ran = judge_bot::run::run(&p.deps, db.calls_arc(), &q, &origin, preceding, slot).await;
         tracing::info!(
             thread = %q.thread_id,
             elapsed_ms = ran.elapsed.as_millis(),
@@ -618,6 +661,7 @@ impl Toolbox {
                 input.thread.unwrap_or_default(),
                 input.question,
                 Visibility::from_private(input.private),
+                input.reply_to,
             )
             .await?)
     }
@@ -1246,6 +1290,7 @@ pub fn answer(v: &Verdict<Validated>, ctx: Option<&Context>) -> Answer {
             .collect(),
         cards: v.cards().to_vec(),
         note: render::unreleased_note(AGENT_LOCALE, v.cards()),
+        reply_to: v.in_reply_to().map(|r| r.to),
     }
 }
 
@@ -1313,6 +1358,7 @@ mod tests {
                 status: judge_core::CardStatus::Released,
             }],
             note: None,
+            reply_to: None,
         })
     }
 

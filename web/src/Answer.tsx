@@ -38,6 +38,9 @@ export default function Answer(props: {
   /** A stored call rather than a question just asked: the unreleased-card
    * note says what it was when the answer was given. */
   stored?: boolean;
+  /** A reply: its citations are only the ones it adds to the earlier
+   * answers', which the heading says, and it may have none. */
+  reply?: boolean;
 }) {
   const [open, setOpen] = createSignal(false);
   const [overflows, setOverflows] = createSignal(false);
@@ -51,7 +54,10 @@ export default function Answer(props: {
     onCleanup(() => watch.disconnect());
   });
   const id = `answer-${Math.random().toString(36).slice(2)}`;
-  const title = () => props.m.citationsTitle(props.answer.citations.length);
+  const title = () =>
+    props.reply === true
+      ? props.m.replyCitationsTitle(props.answer.citations.length)
+      : props.m.citationsTitle(props.answer.citations.length);
   const list = () => (
     <ul>
       <For each={props.answer.citations}>
@@ -116,6 +122,9 @@ export default function Answer(props: {
           </summary>
           {list()}
         </details>
+      </Show>
+      <Show when={props.reply === true && props.answer.citations.length === 0}>
+        <p class="msg-meta">{props.m.replyNoCitations}</p>
       </Show>
       <Show when={props.answer.cards.length > 0}>
         <p class="cards">

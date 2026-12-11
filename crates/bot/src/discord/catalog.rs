@@ -43,6 +43,19 @@ pub struct Messages {
     pub did_you_mean_tail: &'static str,
     /// Any command but `/help` and `/license` while a major upgrade migrates.
     pub maintenance: &'static str,
+    /// A reply where replies are off (`JUDGE_REPLY_DEPTH` is 1 or unset).
+    pub replies_off: &'static str,
+    /// A reply to a call that is not stored, or is not the asker's to read.
+    pub reply_not_found: &'static str,
+    /// A reply to a conversation already as long as the setting allows,
+    /// given that length.
+    pub reply_too_deep: fn(u8) -> String,
+    /// Under every reply's answer: a reply is not rated, and where a wrong
+    /// answer is reported instead.
+    pub reply_note: &'static str,
+    /// In place of a reply's citations when it adds none to the earlier
+    /// answers'.
+    pub reply_no_citations: &'static str,
 
     // ---- the restated question and the "did you mean…?" prompt ----
     /// Between the asker's mention and the question: ` asked: `.
@@ -179,8 +192,24 @@ pub struct Messages {
     pub help_body: &'static str,
     /// `/help`'s paragraph on what is stored, opening its second reply.
     pub help_stored: &'static str,
+    /// The last line of [`Self::help_stored`]: what Discord sends the bot,
+    /// with replies off.
+    pub help_receives: &'static str,
+    /// The same line with replies on, when it is sent channel messages too.
+    pub help_receives_replies: &'static str,
     /// `/help`'s paragraph on the public feed, shown unless `JUDGE_FEED=false`.
     pub help_feed: &'static str,
+    /// `/help`'s paragraph on replying, shown where replies are on, given
+    /// how many messages a conversation may hold (`JUDGE_REPLY_DEPTH`).
+    pub help_replies: fn(u8) -> String,
+    /// A reply that arrived with no text, where the bot is sent a message's
+    /// text only when the message mentions it: the mention was off, or there
+    /// was nothing but an attachment.
+    pub reply_unread: &'static str,
+    /// A reply with no text, where the bot is sent every message's text.
+    pub reply_empty: &'static str,
+    /// A reply over the question limit, given it.
+    pub reply_too_long: fn(usize) -> String,
     /// `/help`'s closing paragraph: AI-generated, unofficial.
     pub help_disclaimer: &'static str,
     /// `/help`'s data section heading.
@@ -321,6 +350,16 @@ pub const EN: Messages = Messages {
     did_you_mean_tail: "Ask again with the card you mean written as [[Full Card Name]].",
     maintenance: "Judgebot is being upgraded and will be back in a minute or two. \
 Please try again shortly.",
+    replies_off: "Replies aren't turned on for this judge. Ask a new question instead.",
+    reply_not_found: "I can't find the answer you're replying to. It may have been deleted.",
+    reply_too_deep: |n| {
+        format!(
+            "This conversation has reached its limit ({n} questions with their answers). Ask a new \
+question to keep going."
+        )
+    },
+    reply_note: "Replies can't be rated. If the original answer was wrong, rate that answer instead.",
+    reply_no_citations: "No new citations: the earlier answers' citations still apply.",
 
     asked: " asked: ",
     pick_head: "I'm not sure which card you mean by **",
@@ -486,12 +525,27 @@ it, and it is stored for the operator only.\n\n\
 - Each question and answer, the channel it was asked in, and your user id and username.\n\
 - Your ratings and the reasons you give.\n\
 - A question whose answer failed, kept for debugging.\n\
-- The bot reads nothing else. It receives only its own commands, buttons and forms.\n\
 - `/forget` deletes your ratings and their reasons and removes your id and username from your questions. \
 It also removes the text of your private and failed questions.",
+    help_receives: "- The bot reads nothing else. It receives only its own commands, buttons and forms.",
+    help_receives_replies: "- Discord also sends the bot the messages of channels it can see. It reads one \
+only when it is a reply to one of its answers, and stores nothing of the rest.",
     help_feed: "**The feed.** A `/judge` question may be listed with its answer on this instance's public \
 web feed, with your username or as anonymous once you use `/forget`. `/judge-private` questions are never \
 listed, and the channel and server are never shown.",
+    help_replies: |n| {
+        format!(
+            "**Replies.** Reply to one of my answers to ask a follow-up or to challenge it, and leave the \
+@ mention on so I can read it. Anyone can reply to anyone's question, up to {n} questions with their \
+answers in a conversation. A reply is stored and listed like a `/judge` question. It can't be rated: \
+if the original answer was wrong, rate that answer."
+        )
+    },
+    reply_unread: "I couldn't read any text in your reply. If you wrote some, Discord only shows it to me \
+when the reply mentions me: leave the @ mention on (the **@ON** toggle beside the reply box) and send \
+it again.",
+    reply_empty: "Your reply has no text for me to answer. Reply with your question in words.",
+    reply_too_long: |n| format!("That reply is too long for me. Keep it under {n} characters."),
     help_disclaimer: "Answers are AI-generated, so verify anything important with a human judge. Unofficial \
 Fan Content under the Fan Content Policy, not endorsed by Wizards of the Coast. Card data from Scryfall.",
     data_heading: "**Data.**",
@@ -564,6 +618,11 @@ pub const STUB: Messages = Messages {
     did_you_mean_more: |n| format!("⟦did_you_mean_more {n}⟧"),
     did_you_mean_tail: "⟦did_you_mean_tail⟧",
     maintenance: "⟦maintenance⟧",
+    replies_off: "⟦replies_off⟧",
+    reply_not_found: "⟦reply_not_found⟧",
+    reply_too_deep: |n| format!("⟦reply_too_deep {n}⟧"),
+    reply_note: "⟦reply_note⟧",
+    reply_no_citations: "⟦reply_no_citations⟧",
 
     asked: " ⟦asked⟧ ",
     pick_head: "⟦pick_head⟧ **",
@@ -671,7 +730,13 @@ pub const STUB: Messages = Messages {
     },
     help_body: "⟦help_body⟧",
     help_stored: "⟦help_stored⟧",
+    help_receives: "⟦help_receives⟧",
+    help_receives_replies: "⟦help_receives_replies⟧",
     help_feed: "⟦help_feed⟧",
+    help_replies: |n| format!("⟦help_replies {n}⟧"),
+    reply_unread: "⟦reply_unread⟧",
+    reply_empty: "⟦reply_empty⟧",
+    reply_too_long: |n| format!("⟦reply_too_long {n}⟧"),
     help_disclaimer: "⟦help_disclaimer⟧",
     data_heading: "⟦data_heading⟧",
     data_unknown: "⟦data_unknown⟧",

@@ -18,12 +18,13 @@ pub mod machine;
 use std::{sync::Arc, time::Duration};
 
 use judge_core::{
-    CallId, CallStore, Extraction, HistoryScope, Origin, Qa, Resolver, Retriever, RuleChunk,
-    RuleId, Unvalidated, Validated, Verdict, Visibility,
+    CallId, CallStore, Extraction, HistoryScope, Origin, Preceding, Qa, ReplyDepth, Resolver,
+    Retriever, RuleChunk, RuleId, Unvalidated, Validated, Verdict, Visibility,
 };
 
 use crate::{
     db::{PgSessionStore, Saved},
+    reply::NotAdmitted,
     synth::{Budget, Harness},
 };
 pub use machine::{
@@ -48,6 +49,7 @@ pub struct Sessions {
     harness: Harness,
     history_len: usize,
     ttl: Duration,
+    reply_depth: ReplyDepth,
 }
 
 impl std::fmt::Debug for Sessions {
@@ -105,7 +107,16 @@ impl Sessions {
             harness,
             history_len: DEFAULT_HISTORY,
             ttl: DEFAULT_TTL,
+            reply_depth: ReplyDepth::OFF,
         }
+    }
+
+    /// How long a chain of replies may be (`JUDGE_REPLY_DEPTH`). Off unless
+    /// set: a session can then reply to nothing.
+    #[must_use]
+    pub const fn with_reply_depth(mut self, depth: ReplyDepth) -> Self {
+        self.reply_depth = depth;
+        self
     }
 
     /// Override the synthesis material budget.
@@ -135,18 +146,60 @@ impl Sessions {
     /// private; it reads the thread's private calls too
     /// ([`judge_core::Origin::history_scope`]).
     ///
+    /// With `reply_to`, the question is a reply to that call: its chain is
+    /// the session's context in the history's place, and the verdict may
+    /// lean on the chain's citations (`judge_core::reply`).
+    ///
     /// # Errors
-    /// `Invalid` for an empty or over-long question; the store.
+    /// `Invalid` for an empty or over-long question; `Reply` for a reply
+    /// this caller may not make; the store.
     pub async fn begin(
         &self,
         thread: AgentThread,
         text: String,
         visibility: Visibility,
+        reply_to: Option<CallId>,
     ) -> Result<Begun, SessionError> {
-        let scope = Origin::AgentSession(visibility)
-            .history_scope()
-            .unwrap_or(HistoryScope::Public);
-        let history: Vec<Qa> = match self
+        let origin = Origin::AgentSession(visibility);
+        let preceding = if let Some(call) = reply_to {
+            let admitted = crate::reply::admit(
+                self.history.as_ref(),
+                self.reply_depth,
+                call,
+                &origin,
+                thread.as_str(),
+            )
+            .await
+            .map_err(|e| match e {
+                NotAdmitted::Refused(r) => SessionError::Reply(r),
+                NotAdmitted::Store(e) => SessionError::Pipeline(*e),
+            })?;
+            Preceding::Reply(admitted)
+        } else {
+            Preceding::Thread(self.thread_history(&thread, &origin).await)
+        };
+        let session = Session::begin(
+            SessionId::new(),
+            thread.clone(),
+            text,
+            visibility,
+            preceding,
+        )?;
+        let extraction = session.extraction_prompt(self.history_len)?;
+        self.store.insert(&session, self.ttl).await?;
+        Ok(Begun {
+            session: session.id,
+            thread,
+            extraction,
+        })
+    }
+
+    /// The thread's recent calls that `origin` may read, or none when they
+    /// cannot be read: a session is begun without its history rather than
+    /// refused.
+    async fn thread_history(&self, thread: &AgentThread, origin: &Origin) -> Vec<Qa> {
+        let scope = origin.history_scope().unwrap_or(HistoryScope::Public);
+        match self
             .history
             .history(thread.as_str(), self.history_len, scope)
             .await
@@ -159,15 +212,7 @@ impl Sessions {
                 );
                 vec![]
             }
-        };
-        let session = Session::begin(SessionId::new(), thread.clone(), text, visibility, history)?;
-        let extraction = session.extraction_prompt(self.history_len)?;
-        self.store.insert(&session, self.ttl).await?;
-        Ok(Begun {
-            session: session.id,
-            thread,
-            extraction,
-        })
+        }
     }
 
     /// The session as stored.
@@ -273,6 +318,7 @@ impl Sessions {
                 | SessionError::Conflict(_)
                 | SessionError::WrongStage { .. }
                 | SessionError::Invalid(_)
+                | SessionError::Reply(_)
                 | SessionError::LookupUsed
                 | SessionError::Pipeline(_),
             ) => {}
@@ -355,6 +401,7 @@ mod tests {
                 AgentThread::new(),
                 "does bolt kill a 3/3?".into(),
                 Visibility::Public,
+                None,
             )
             .await?;
         let Extracted::Ready(prompt) = sessions
@@ -407,6 +454,7 @@ mod tests {
                 begun.thread.clone(),
                 "and a 4/4?".into(),
                 Visibility::Public,
+                None,
             )
             .await?;
         assert!(again.extraction.user.contains("does bolt kill a 3/3?"));
@@ -423,7 +471,7 @@ mod tests {
             matches!(sessions.prompt(missing).await, Err(SessionError::Unknown(id)) if id == missing)
         );
         let begun = sessions
-            .begin(AgentThread::new(), "q?".into(), Visibility::Public)
+            .begin(AgentThread::new(), "q?".into(), Visibility::Public, None)
             .await?;
         let (s, stale) = sessions
             .store

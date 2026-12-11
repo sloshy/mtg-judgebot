@@ -150,6 +150,29 @@ export type Messages = {
   rateKept: (score: string, category: string | null) => string;
   /** Under an entry whose citations no longer hold. */
   retiredNote: (reason: string) => string;
+
+  /** Replying to an answer: the button under it. */
+  reply: string;
+  /** Over the question box while it replies, given the question replied to. */
+  replyingTo: (question: string) => string;
+  /** The button that stops replying. */
+  cancelReply: string;
+  /** The send button while the box replies. */
+  sendReply: string;
+  /** The question box's hint while it replies. */
+  replyPlaceholder: string;
+  /** Over a reply, before the question it replies to. */
+  inReplyTo: string;
+  /** In its place when the feed no longer shows that call. */
+  earlierAnswer: string;
+  /** Under a reply's answer, where the rating buttons would be. */
+  replyNotRated: string;
+  /** The heading over a reply's citations: only the ones it adds. */
+  replyCitationsTitle: (count: number) => string;
+  /** In their place when a reply adds none. */
+  replyNoCitations: string;
+  /** Under an answer in the feed: how many replies it has. */
+  replyCount: (count: number) => string;
   loading: string;
   loadMore: string;
   feedEmpty: string;
@@ -487,6 +510,18 @@ export const en = {
   rateKept: (score, category) =>
     `Kept your earlier rating: ${score}${category === null ? "" : ` (${category})`}.`,
   retiredNote: (reason) => `No longer used as an example: ${reason}`,
+  reply: "Reply",
+  replyingTo: (question) => `Replying to: ${question}`,
+  cancelReply: "Cancel reply",
+  sendReply: "Send reply",
+  replyPlaceholder: "Write your reply…",
+  inReplyTo: "In reply to",
+  earlierAnswer: "an answer that is no longer shown here",
+  replyNotRated:
+    "Replies can't be rated. If the original answer was wrong, rate that answer instead.",
+  replyCitationsTitle: (count) => (count === 1 ? "1 new citation" : `${count} new citations`),
+  replyNoCitations: "No new citations: the earlier answers' citations still apply.",
+  replyCount: (count) => (count === 1 ? "1 reply" : `${count} replies`),
   loading: "Loading…",
   loadMore: "Show older answers",
   feedEmpty: "Nothing here yet.",
