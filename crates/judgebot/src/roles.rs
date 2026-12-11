@@ -1107,7 +1107,7 @@ mod tests {
             let dir = std::env::temp_dir().join(format!(
                 "judgebot-roles-{}-{}",
                 std::process::id(),
-                uuid_like()
+                unique_name()
             ));
             std::fs::create_dir_all(&dir).ok()?;
             std::fs::write(dir.join("index.html"), "<!doctype html>").ok()?;
@@ -1125,10 +1125,17 @@ mod tests {
         }
     }
 
-    fn uuid_like() -> u128 {
-        std::time::SystemTime::now()
+    /// A name no other [`Dist`] of this process has: the clock (which ticks
+    /// in microseconds on some systems, so two tests starting together read
+    /// the same value) and a count. Two tests sharing a directory would each
+    /// remove the other's page.
+    fn unique_name() -> String {
+        static STAGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let at = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos())
+            .map_or(0, |d| d.as_nanos());
+        let n = STAGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        format!("{at}-{n}")
     }
 
     /// `--admin` needs its token (well formed, its own) and a page, every
