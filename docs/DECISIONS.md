@@ -2103,7 +2103,7 @@ signature check. serenity 0.12 is gone.
   with jitter and treats a missed ACK as a dead connection, resumes on
   `resume_gateway_url`, re-identifies after an invalid session, stops on the fatal close
   codes and waits out the session-start limit. Its TLS is rustls 0.23 with an explicit
-  `ring` provider and the webpki roots, since two providers are in the graph. A stop
+  `aws-lc-rs` provider and the webpki roots, since two providers are in the graph. A stop
   closes with 1000 and no event is delivered after it; each interaction takes its
   `Work` as it arrives. The lease (D29) is unchanged around it.
 - **A `Bot ` prefix on `DISCORD_TOKEN` is dropped**, as serenity accepted it.

@@ -185,7 +185,7 @@ learn the application id (`ensure_application_id`). `discord::shard::run` is the
 gateway connection: zero intents, `READY` and `INTERACTION_CREATE` only, heartbeat with
 jitter (a missed ACK closes 4000 and resumes), resume on `resume_gateway_url`, op 9 /
 4007 / 4009 re-identify, 4004 and 4010–4014 fatal, the session-start limit waited out,
-rustls 0.23 with an explicit `ring` provider and webpki roots (two providers are in the
+rustls 0.23 with an explicit `aws-lc-rs` provider and webpki roots (two providers are in the
 graph, so the process default would panic). A stop closes 1000 and no event is
 delivered after it. `endpoint::Verifier` is `ed25519-dalek`'s `verify_strict`.
 `DISCORD_TOKEN` drops a `Bot ` prefix (`wire::bare_token`).

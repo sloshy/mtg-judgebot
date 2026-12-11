@@ -7,7 +7,7 @@
 //! resume); with no identifies left it waits the limit's `reset_after`.
 //! [`Connect::Url`] connects straight to a URL. Either way the socket is
 //! `{url}/?v=10&encoding=json`, JSON text frames, TLS through rustls with
-//! the `ring` provider and the webpki roots ([`tls`]), never rustls's
+//! the `aws-lc-rs` provider and the webpki roots ([`tls`]), never rustls's
 //! process default: two providers are in the graph, and it would panic.
 //!
 //! **One connection.** Hello (op 10) sets the heartbeat: the first after a
@@ -169,15 +169,15 @@ pub async fn run(
     run_with(cfg, DISCORD, on_event, stop).await
 }
 
-/// The rustls client configuration: `ring` (which sqlx, always built here,
-/// already enables) and the webpki roots, so nothing depends on a process
+/// The rustls client configuration: `aws-lc-rs` (which reqwest, always built
+/// here, already enables) and the webpki roots, so nothing depends on a process
 /// default provider.
 fn tls() -> Result<rustls::ClientConfig, ShardError> {
     let roots = rustls::RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
     };
     Ok(rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
+        rustls::crypto::aws_lc_rs::default_provider(),
     ))
     .with_safe_default_protocol_versions()
     .map_err(ShardError::Tls)?

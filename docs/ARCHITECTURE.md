@@ -351,7 +351,7 @@ Three interfaces share this pipeline through the same composition root
     the fields used; a modal's components kept as sent), `discord::rest` the REST
     calls (a 429 waited out within a bound, nothing else retried, no token in an
     error), `discord::shard` the gateway connection (zero intents, `READY` and
-    `INTERACTION_CREATE` only; rustls 0.23 with an explicit `ring` provider), and
+    `INTERACTION_CREATE` only; rustls 0.23 with an explicit `aws-lc-rs` provider), and
     `endpoint::Verifier` the Ed25519 check over `ed25519-dalek`.
   - Every interface hands the store an `Origin` (`judge_core::origin`, D31): the
     interface, the Discord asker (id and username) and whether the call is private.

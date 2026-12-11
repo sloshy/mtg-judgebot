@@ -65,8 +65,9 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = [
 futures.workspace = true
 # `discord::shard`'s TLS: an explicit provider, because both `ring` and
 # `aws-lc-rs` are in the graph and rustls's process default would panic.
-# `ring` is the one sqlx (always built here) already enables.
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# `aws-lc-rs` is the one reqwest (always built here) already enables, and the
+# one with post-quantum key exchange (rustls 0.23.48 deprecates `ring`'s).
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 webpki-roots = "1"
 # `ingest::renumber`: rule ids in running text.
 regex = "1"
