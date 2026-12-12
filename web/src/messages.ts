@@ -14,7 +14,7 @@
 
 import type { JSX } from "solid-js";
 import type { FeedEntry, Interface, Outcomes, RatingCounts, Score } from "./api";
-import type { FeedbackCategory } from "./router";
+import type { FeedbackTag } from "./router";
 
 /** The locales the page has a catalog for. */
 export const LOCALES = ["en"] as const;
@@ -122,23 +122,24 @@ export type Messages = {
   includeWebRatings: (n: number) => string;
   /** The button that takes them away again. */
   hideWebRatings: string;
-  /** Over raters' reasons, when the operator shows them. */
-  reasonsTitle: string;
+  /** Over raters' comments, when the operator shows them. */
+  commentsTitle: string;
 
-  /** Rating an answer: the buttons' lead, each score and kind of problem. */
+  /** Rating an answer: the buttons' lead, each score and each tag a
+   * comment may be filed under. */
   rateAsk: string;
   scoreName: Record<Score, string>;
-  categoryName: Record<FeedbackCategory, string>;
-  /** The reason form: its title, its fields, its note and buttons. */
-  rateFormTitle: (fault: "partial" | "incorrect") => string;
-  rateCategory: string;
-  rateChoose: string;
-  rateWrong: string;
-  rateRight: string;
+  tagName: Record<FeedbackTag, string>;
+  /** Under a recorded Correct: open the comment form for it. */
+  rateAddComment: string;
+  /** The comment form: its title and its field's label for the rating it
+   * goes with, its note and buttons. */
+  rateFormTitle: (score: Score) => string;
+  rateComment: (score: Score) => string;
   rateName: string;
   rateOptional: string;
   rateFormNote: string;
-  /** The same, when the operator shows reasons publicly. */
+  /** The same, when the operator shows comments publicly. */
   rateFormNotePublic: string;
   rateSend: string;
   rateCancel: string;
@@ -146,8 +147,8 @@ export type Messages = {
   /** "You already rated this…": replace it, or keep it. */
   rateReplace: string;
   rateKeep: string;
-  /** After Keep: the rating kept, and its category when it had one. */
-  rateKept: (score: string, category: string | null) => string;
+  /** After Keep: the rating kept, and whether its comment stays with it. */
+  rateKept: (score: string, commented: boolean) => string;
   /** Under an entry whose citations no longer hold. */
   retiredNote: (reason: string) => string;
 
@@ -465,50 +466,51 @@ export const en = {
       : new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" }).format(d);
   },
   ratingsLine: (r, judgeScore) => {
-    const total = r.correct + r.partial + r.incorrect;
+    const total = r.correct + r.incorrect;
     const judge =
       judgeScore === null
         ? ""
-        : ` · a judge rated it ${{ correct: "correct", partial: "partially correct", incorrect: "incorrect" }[judgeScore]}`;
+        : ` · a judge rated it ${{ correct: "correct", incorrect: "incorrect" }[judgeScore]}`;
     return total === 0
       ? `Not rated yet${judge}.`
-      : `Rated ${r.correct} correct, ${r.partial} partially correct, ${r.incorrect} incorrect${judge}.`;
+      : `Rated ${r.correct} correct, ${r.incorrect} incorrect${judge}.`;
   },
   includeWebRatings: (n) => `Include ${n} from the web`,
   hideWebRatings: "Hide web ratings",
-  reasonsTitle: "Reasons given",
+  commentsTitle: "Comments",
 
   rateAsk: "Was this right?",
-  scoreName: { correct: "Correct", partial: "Partially correct", incorrect: "Incorrect" },
-  categoryName: {
-    wrong_conclusion: "Wrong conclusion",
-    missed_part: "Missed part of the question",
-    bad_citation: "A citation doesn't support it",
+  scoreName: { correct: "Correct", incorrect: "Incorrect" },
+  tagName: {
+    correction: "Correction",
+    additional_context: "Additional context",
+    bad_citation: "Citation",
     wrong_card: "Wrong card",
     misread_question: "Misread the question",
     wrong_refusal: "Shouldn't have refused",
     outdated: "Outdated",
+    spam: "Spam",
+    harassment: "Harassment",
+    junk: "Junk",
     other: "Other",
   },
-  rateFormTitle: (fault) =>
-    fault === "incorrect" ? "Incorrect: what went wrong?" : "Partially correct: what's missing?",
-  rateCategory: "What kind of problem?",
-  rateChoose: "Choose one",
-  rateWrong: "What's wrong",
-  rateRight: "The right answer",
+  rateAddComment: "Add a comment",
+  rateFormTitle: (score) =>
+    score === "incorrect" ? "Incorrect: what went wrong?" : "Correct: add a comment",
+  rateComment: (score) => (score === "incorrect" ? "What went wrong" : "Your comment"),
   rateName: "Your name",
   rateOptional: "(optional)",
   rateFormNote:
-    "Your reason goes to whoever runs this site, beside the question and answer. The judge never reads it.",
+    "Your comment goes to whoever runs this site, beside the question and answer. The judge never reads it.",
   rateFormNotePublic:
-    "Your reason goes to whoever runs this site, and is shown under this answer on the public pages, without your name. The judge never reads it.",
+    "Your comment goes to whoever runs this site, and is shown under this answer on the public pages, without your name. The judge never reads it.",
   rateSend: "Send",
   rateCancel: "Cancel",
   rateSending: "Sending…",
   rateReplace: "Replace",
   rateKeep: "Keep",
-  rateKept: (score, category) =>
-    `Kept your earlier rating: ${score}${category === null ? "" : ` (${category})`}.`,
+  rateKept: (score, commented) =>
+    `Kept your earlier rating: ${score}${commented ? ", with your comment" : ""}.`,
   retiredNote: (reason) => `No longer used as an example: ${reason}`,
   reply: "Reply",
   replyingTo: (question) => `Replying to: ${question}`,

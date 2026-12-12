@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT user_id, rater_kind, web_name, score, is_judge, category, what_wrong, right_answer,\n               to_char(ts AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"at!\"\n        FROM ratings WHERE call_id = $1 ORDER BY ts, user_id\n        ",
+  "query": "\n        SELECT user_id, rater_kind, web_name, score, is_judge, comment, tags, tagged_by,\n               to_char(ts AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"at!\"\n        FROM ratings WHERE call_id = $1 ORDER BY ts, user_id\n        ",
   "describe": {
     "columns": [
       {
@@ -60,34 +60,34 @@
       },
       {
         "ordinal": 5,
-        "name": "category",
+        "name": "comment",
         "type_info": "Text",
         "origin": {
           "Table": {
             "table": "ratings",
-            "name": "category"
+            "name": "comment"
           }
         }
       },
       {
         "ordinal": 6,
-        "name": "what_wrong",
-        "type_info": "Text",
+        "name": "tags",
+        "type_info": "TextArray",
         "origin": {
           "Table": {
             "table": "ratings",
-            "name": "what_wrong"
+            "name": "tags"
           }
         }
       },
       {
         "ordinal": 7,
-        "name": "right_answer",
+        "name": "tagged_by",
         "type_info": "Text",
         "origin": {
           "Table": {
             "table": "ratings",
-            "name": "right_answer"
+            "name": "tagged_by"
           }
         }
       },
@@ -115,5 +115,5 @@
       null
     ]
   },
-  "hash": "68724a5c3bba1b91076362f55fd5a069f2afc8ecd6c4fed892575198b9ac0609"
+  "hash": "13ec342114cbec3f3b5ceac042f9fdb9e57d61f4b9223f22f11406b4d715101c"
 }

@@ -13,7 +13,7 @@ import {
 import { BotMessage, Message, Notice, PersonAvatar, Typing } from "./Chat";
 import { feedView, type View, ViewSwitch } from "./Controls";
 import type { Locale, Messages } from "./messages";
-import { RateAnswer, RatingsLine, Reasons, withWebRating } from "./Rating";
+import { Comments, RateAnswer, RatingsLine, withWebRating } from "./Rating";
 import { ReplyButton } from "./Replying";
 import { href, navigate, visit } from "./router";
 import Symbols from "./Symbols";
@@ -158,8 +158,8 @@ function JudgeReply(props: {
           </svg>
           <RatingsLine m={props.m} ratings={ratings()} />
         </p>
-        <Show when={props.entry.reasons}>
-          {(reasons) => <Reasons m={props.m} reasons={reasons()} />}
+        <Show when={props.entry.comments}>
+          {(comments) => <Comments m={props.m} comments={comments()} />}
         </Show>
         <RateAnswer
           m={props.m}

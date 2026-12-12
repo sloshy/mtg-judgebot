@@ -1,0 +1,21 @@
+{
+  "type": 9,
+  "data": {
+    "custom_id": "rate-form:00000000-0000-0000-0000-000000000000:1",
+    "title": "Incorrect: what went wrong?",
+    "components": [
+      {
+        "type": 18,
+        "label": "What went wrong",
+        "description": "Optional. What did it get wrong, and what should it have said?",
+        "component": {
+          "type": 4,
+          "custom_id": "comment",
+          "style": 2,
+          "required": false,
+          "max_length": 2000
+        }
+      }
+    ]
+  }
+}

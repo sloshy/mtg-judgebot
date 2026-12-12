@@ -47,36 +47,46 @@ export interface AdminUsageFilter {
 
 /** A feedback item's state (`judge_core::QueueStatus`). */
 export type QueueStatus = "open" | "resolved" | "dismissed";
-/** What kind of problem a rater found (`judge_core::FeedbackCategory`). */
-export type FeedbackCategory =
-  | "wrong_conclusion"
-  | "missed_part"
+/** What a rater's comment is filed under (`judge_core::FeedbackTag`). */
+export type FeedbackTag =
+  | "correction"
+  | "additional_context"
   | "bad_citation"
   | "wrong_card"
   | "misread_question"
   | "wrong_refusal"
   | "outdated"
+  | "spam"
+  | "harassment"
+  | "junk"
   | "other";
 /** Who rated (`judge_core::RaterKind`). */
 export type RaterKind = "discord" | "web";
 
 export const QUEUE_STATUSES: readonly QueueStatus[] = ["open", "resolved", "dismissed"];
-export const FEEDBACK_CATEGORIES: readonly FeedbackCategory[] = [
-  "wrong_conclusion",
-  "missed_part",
+export const FEEDBACK_TAGS: readonly FeedbackTag[] = [
+  "correction",
+  "additional_context",
   "bad_citation",
   "wrong_card",
   "misread_question",
   "wrong_refusal",
   "outdated",
+  "spam",
+  "harassment",
+  "junk",
   "other",
 ];
+/** The tags the queue leaves out unless asked (`FeedbackTag::UNWANTED`). */
+export const UNWANTED_TAGS: readonly FeedbackTag[] = ["spam", "harassment", "junk"];
 export const RATER_KINDS: readonly RaterKind[] = ["discord", "web"];
 
 /** Which items the feedback queue shows (GET /admin/api/queue). */
 export interface AdminQueueFilter {
   status?: QueueStatus;
-  category?: FeedbackCategory;
+  tag?: FeedbackTag;
+  /** Also what is tagged spam, harassment or junk. */
+  unwanted?: boolean;
   interface?: Interface;
   rater?: RaterKind;
 }
@@ -124,7 +134,8 @@ function parseAdmin(parts: (string | undefined)[], params: URLSearchParams): Adm
       view: "feedback",
       filter: {
         status: oneOf(QUEUE_STATUSES, params.get("status")),
-        category: oneOf(FEEDBACK_CATEGORIES, params.get("category")),
+        tag: oneOf(FEEDBACK_TAGS, params.get("tag")),
+        unwanted: params.get("unwanted") === "true" ? true : undefined,
         interface: oneOf(INTERFACES, params.get("interface")),
         rater: oneOf(RATER_KINDS, params.get("rater")),
       },
@@ -167,7 +178,8 @@ function adminHref(v: AdminView): string {
     case "feedback": {
       const q = new URLSearchParams();
       if (v.filter.status) q.set("status", v.filter.status);
-      if (v.filter.category) q.set("category", v.filter.category);
+      if (v.filter.tag) q.set("tag", v.filter.tag);
+      if (v.filter.unwanted) q.set("unwanted", "true");
       if (v.filter.interface) q.set("interface", v.filter.interface);
       if (v.filter.rater) q.set("rater", v.filter.rater);
       const s = q.toString();

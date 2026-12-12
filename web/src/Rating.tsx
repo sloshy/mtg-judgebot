@@ -1,7 +1,8 @@
-// Rating an answer from the web (#27, docs/DECISIONS.md D38), and how one
-// was rated. The three buttons sit under an answer in the chat, on the feed
-// and on a call's page. Partially correct and Incorrect open a form under
-// them (the kind of problem, what's wrong, the right answer, a name); the
+// Rating an answer from the web (#27, docs/DECISIONS.md D38, D50), and how
+// one was rated. The two buttons sit under an answer in the chat, on the
+// feed and on a call's page. Correct is recorded on the click, and a
+// comment can be added to it after; Incorrect opens a form under the
+// buttons (a comment, and a name to sign it with, both optional). The
 // server says when the tab already rated the answer, and the page asks
 // before replacing it. The tab's rater id is its session id (the one its
 // questions share history under).
@@ -13,7 +14,7 @@
 import { createSignal, For, Match, onMount, Show, Switch } from "solid-js";
 import {
   type FeedEntry,
-  type PublicReason,
+  type PublicComment,
   type RateReply,
   type RateRequest,
   type RatingCounts,
@@ -21,25 +22,24 @@ import {
   type Score,
 } from "./api";
 import type { Locale, Messages } from "./messages";
-import { FEEDBACK_CATEGORIES } from "./router";
 
 /** Where ratings go from this page: the tab's rater id, its language, and
- * whether reasons are shown publicly. Null until GET /api/about says
+ * whether comments are shown publicly. Null until GET /api/about says
  * ratings are served here. */
 const [rater, setRater] = createSignal<{
   session: string;
   locale: Locale | undefined;
-  publicReasons: boolean;
+  publicComments: boolean;
 } | null>(null);
 
-/** Let the page rate, as `session`, replying in `locale`; `publicReasons`
- * when the operator shows reasons on the public pages. */
+/** Let the page rate, as `session`, replying in `locale`; `publicComments`
+ * when the operator shows comments on the public pages. */
 export function enableRating(
   session: string,
   locale: Locale | undefined,
-  publicReasons: boolean,
+  publicComments: boolean,
 ): void {
-  setRater({ session, locale, publicReasons });
+  setRater({ session, locale, publicComments });
 }
 
 const WEB_KEY = "judgebot-web-ratings";
@@ -69,18 +69,17 @@ export function toggleWeb(): void {
   }
 }
 
-const SCORES: readonly Score[] = ["correct", "partial", "incorrect"];
-
-type Fault = "partial" | "incorrect";
+const SCORES: readonly Score[] = ["correct", "incorrect"];
 
 type Step =
   | { step: "idle" }
-  | { step: "form"; fault: Fault }
+  | { step: "form"; score: Score }
   | { step: "sending" }
   | { step: "confirm"; message: string; request: RateRequest; kept: string }
-  | { step: "done"; message: string; tone: "ok" | "caution" };
+  // `comment`: a Correct is on record with nothing said, so one can be added.
+  | { step: "done"; message: string; tone: "ok" | "caution"; comment: boolean };
 
-/** The three buttons for call `call`, and what follows a click.
+/** The two buttons for call `call`, and what follows a click.
  * `onRated` hears a stored rating and the one it replaced. */
 export function RateAnswer(props: {
   m: Messages;
@@ -105,13 +104,15 @@ export function RateAnswer(props: {
   }
 
   function show(reply: RateReply, request: RateRequest) {
+    // A Correct with nothing said yet: offer the comment form for it.
+    const bare = request.score === "correct" && request.comment === undefined;
     switch (reply.kind) {
       case "rated":
         props.onRated?.(reply.score, reply.replaced);
-        setStep({ step: "done", message: reply.message, tone: "ok" });
+        setStep({ step: "done", message: reply.message, tone: "ok", comment: bare });
         return;
       case "already_rated":
-        setStep({ step: "done", message: reply.message, tone: "ok" });
+        setStep({ step: "done", message: reply.message, tone: "ok", comment: bare });
         return;
       case "confirm": {
         const earlier = reply.earlier;
@@ -119,23 +120,25 @@ export function RateAnswer(props: {
           step: "confirm",
           message: reply.message,
           request,
-          kept: props.m.rateKept(
-            props.m.scoreName[earlier.score],
-            earlier.category === null ? null : props.m.categoryName[earlier.category],
-          ),
+          kept: props.m.rateKept(props.m.scoreName[earlier.score], earlier.commented),
         });
         queueMicrotask(() => replaceButton?.focus());
         return;
       }
       default:
-        setStep({ step: "done", message: reply.message, tone: "caution" });
+        setStep({ step: "done", message: reply.message, tone: "caution", comment: false });
     }
   }
 
   function click(score: Score) {
     if (score === "correct") void send({ score });
-    else setStep({ step: "form", fault: score });
+    else setStep({ step: "form", score });
   }
+
+  const formFor = (score: Score) => {
+    const s = step();
+    return s.step === "form" && s.score === score;
+  };
 
   return (
     <Show when={rater()}>
@@ -150,15 +153,8 @@ export function RateAnswer(props: {
                   buttons[score] = el;
                 }}
                 class={`chip rate-${score}`}
-                aria-pressed={
-                  score === "correct"
-                    ? undefined
-                    : (() => {
-                        const s = step();
-                        return s.step === "form" && s.fault === score;
-                      })()
-                }
-                aria-expanded={score === "correct" ? undefined : step().step === "form"}
+                aria-pressed={score === "correct" ? undefined : formFor(score)}
+                aria-expanded={score === "correct" ? undefined : formFor(score)}
                 aria-controls={score === "correct" ? undefined : `${id}-form`}
                 disabled={step().step === "sending"}
                 onClick={() => click(score)}
@@ -176,15 +172,15 @@ export function RateAnswer(props: {
             })()}
           >
             {(s) => (
-              <ReasonForm
+              <CommentForm
                 m={props.m}
                 id={`${id}-form`}
-                fault={s().fault}
-                publicReasons={rater()?.publicReasons === true}
+                score={s().score}
+                publicComments={rater()?.publicComments === true}
                 onCancel={() => {
-                  const fault = s().fault;
+                  const score = s().score;
                   setStep({ step: "idle" });
-                  refocus(fault);
+                  refocus(score);
                 }}
                 onSend={(request) => void send(request)}
               />
@@ -216,7 +212,9 @@ export function RateAnswer(props: {
                   <button
                     type="button"
                     class="chip"
-                    onClick={() => setStep({ step: "done", message: s().kept, tone: "ok" })}
+                    onClick={() =>
+                      setStep({ step: "done", message: s().kept, tone: "ok", comment: false })
+                    }
                   >
                     {props.m.rateKeep}
                   </button>
@@ -231,9 +229,23 @@ export function RateAnswer(props: {
             })()}
           >
             {(s) => (
-              <p class={`rate-status rate-status-${s().tone}`} role="status">
-                {s().message}
-              </p>
+              <>
+                <p class={`rate-status rate-status-${s().tone}`} role="status">
+                  {s().message}
+                </p>
+                <Show when={s().comment}>
+                  <p class="rate-actions">
+                    <button
+                      type="button"
+                      class="chip"
+                      aria-controls={`${id}-form`}
+                      onClick={() => setStep({ step: "form", score: "correct" })}
+                    >
+                      {props.m.rateAddComment}
+                    </button>
+                  </p>
+                </Show>
+              </>
             )}
           </Match>
         </Switch>
@@ -242,70 +254,62 @@ export function RateAnswer(props: {
   );
 }
 
-/** The reason for a fault: its kind (required), what's wrong, the right
- * answer and a name (all optional). Focus moves to its first field. */
-function ReasonForm(props: {
+/** The comment for a rating, and a name to sign it with. For an Incorrect
+ * both are optional, and the form is how it is sent. For a Correct, which
+ * is on record already, the comment is the point: it is required, and
+ * sending it replaces the bare Correct with the same rating and the
+ * comment. Focus moves to the comment. */
+function CommentForm(props: {
   m: Messages;
   id: string;
-  fault: Fault;
-  publicReasons: boolean;
+  score: Score;
+  publicComments: boolean;
   onCancel: () => void;
   onSend: (request: RateRequest) => void;
 }) {
-  let category: HTMLSelectElement | undefined;
-  let wrong: HTMLTextAreaElement | undefined;
-  let right: HTMLTextAreaElement | undefined;
+  let comment: HTMLTextAreaElement | undefined;
   let name: HTMLInputElement | undefined;
-  onMount(() => category?.focus());
+  onMount(() => comment?.focus());
   const value = (el: HTMLInputElement | HTMLTextAreaElement | undefined) => {
     const v = el?.value.trim() ?? "";
     return v === "" ? undefined : v;
   };
+  const adding = () => props.score === "correct";
   return (
     <form
       id={props.id}
       class="rate-form"
-      aria-label={props.m.rateFormTitle(props.fault)}
+      aria-label={props.m.rateFormTitle(props.score)}
       onSubmit={(e) => {
         e.preventDefault();
-        const chosen = FEEDBACK_CATEGORIES.find((c) => c === category?.value);
-        if (chosen === undefined) {
-          category?.reportValidity();
+        const said = value(comment);
+        if (adding() && said === undefined) {
+          // Only spaces: the field's `required` let it through.
+          comment?.focus();
           return;
         }
         props.onSend({
-          score: props.fault,
-          category: chosen,
-          wrong: value(wrong),
-          right: value(right),
-          name: value(name),
+          score: props.score,
+          comment: said,
+          // A name signs a comment; without one there is nothing to sign.
+          name: said === undefined ? undefined : value(name),
+          // The Correct this adds to is the tab's own, recorded a moment ago.
+          replace: adding() ? true : undefined,
         });
       }}
       onKeyDown={(e) => {
         if (e.key === "Escape") props.onCancel();
       }}
     >
-      <p class="rate-form-title">{props.m.rateFormTitle(props.fault)}</p>
-      <label class="rate-field">
-        <span>{props.m.rateCategory}</span>
-        <select ref={category} name="category" required>
-          <option value="">{props.m.rateChoose}</option>
-          <For each={FEEDBACK_CATEGORIES}>
-            {(c) => <option value={c}>{props.m.categoryName[c]}</option>}
-          </For>
-        </select>
-      </label>
+      <p class="rate-form-title">{props.m.rateFormTitle(props.score)}</p>
       <label class="rate-field">
         <span>
-          {props.m.rateWrong} <span class="rate-optional">{props.m.rateOptional}</span>
+          {props.m.rateComment(props.score)}{" "}
+          <Show when={!adding()}>
+            <span class="rate-optional">{props.m.rateOptional}</span>
+          </Show>
         </span>
-        <textarea ref={wrong} name="wrong" rows={3} maxLength={1000} />
-      </label>
-      <label class="rate-field">
-        <span>
-          {props.m.rateRight} <span class="rate-optional">{props.m.rateOptional}</span>
-        </span>
-        <textarea ref={right} name="right" rows={3} maxLength={1000} />
+        <textarea ref={comment} name="comment" rows={4} maxLength={2000} required={adding()} />
       </label>
       <label class="rate-field">
         <span>
@@ -314,7 +318,7 @@ function ReasonForm(props: {
         <input ref={name} name="name" maxLength={100} autocomplete="nickname" />
       </label>
       <p class="rate-note">
-        {props.publicReasons ? props.m.rateFormNotePublic : props.m.rateFormNote}
+        {props.publicComments ? props.m.rateFormNotePublic : props.m.rateFormNote}
       </p>
       <p class="rate-actions">
         <button type="submit" class="chip chip-action">
@@ -331,13 +335,12 @@ function ReasonForm(props: {
 function add(a: RatingCounts, b: RatingCounts): RatingCounts {
   return {
     correct: a.correct + b.correct,
-    partial: a.partial + b.partial,
     incorrect: a.incorrect + b.incorrect,
   };
 }
 
 function total(c: RatingCounts): number {
-  return c.correct + c.partial + c.incorrect;
+  return c.correct + c.incorrect;
 }
 
 /** `ratings` with a web rating of `score` added and `replaced` taken away. */
@@ -371,37 +374,31 @@ export function RatingsLine(props: { m: Messages; ratings: FeedEntry["ratings"] 
   );
 }
 
-/** Raters' reasons, when the operator shows them: the kind of problem and
- * the rater's words, never who they are. The web's follow the counts'
- * choice. */
-export function Reasons(props: { m: Messages; reasons: PublicReason[] }) {
-  const shown = () => props.reasons.filter((r) => r.rater_kind === "discord" || showWeb());
+/** Raters' comments, when the operator shows them: the rating each came
+ * with, what it is filed under once it is tagged, and the rater's words,
+ * never who they are. The web's follow the counts' choice. */
+export function Comments(props: { m: Messages; comments: PublicComment[] }) {
+  const shown = () => props.comments.filter((c) => c.rater_kind === "discord" || showWeb());
   return (
     <Show when={shown().length > 0}>
-      <section class="reasons" aria-label={props.m.reasonsTitle}>
-        <p class="reasons-title">{props.m.reasonsTitle}</p>
+      <section class="comments" aria-label={props.m.commentsTitle}>
+        <p class="comments-title">{props.m.commentsTitle}</p>
         <ul>
           <For each={shown()}>
-            {(r) => (
-              <li class="reason">
-                <p class="reason-head">
-                  <span class="badge">{props.m.categoryName[r.category]}</span>{" "}
-                  {props.m.scoreName[r.score]}
+            {(c) => (
+              <li class="comment">
+                <p class="comment-head">
+                  {props.m.scoreName[c.score]}
+                  <For each={c.tags}>
+                    {(tag) => (
+                      <>
+                        {" "}
+                        <span class="badge">{props.m.tagName[tag]}</span>
+                      </>
+                    )}
+                  </For>
                 </p>
-                <Show when={r.wrong}>
-                  {(text) => (
-                    <p>
-                      <strong>{props.m.rateWrong}:</strong> {text()}
-                    </p>
-                  )}
-                </Show>
-                <Show when={r.right}>
-                  {(text) => (
-                    <p>
-                      <strong>{props.m.rateRight}:</strong> {text()}
-                    </p>
-                  )}
-                </Show>
+                <p>{c.comment}</p>
               </li>
             )}
           </For>

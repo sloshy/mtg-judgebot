@@ -3,7 +3,7 @@
 // crates/api/src/feed.rs (the feed's pages and entries).
 
 import type { Locale, Messages } from "./messages";
-import type { FeedbackCategory } from "./router";
+import type { FeedbackTag } from "./router";
 
 export interface Pin {
   span: string;
@@ -123,7 +123,7 @@ export interface About {
   /** Whether answers may be rated here (POST /api/calls/{id}/feedback).
    * Absent from an older server. */
   ratings?: boolean;
-  /** Whether raters' reasons are shown on the public pages
+  /** Whether raters' comments are shown on the public pages
    * (`JUDGE_PUBLIC_FEEDBACK`), which the rating form says. */
   public_feedback?: boolean;
   /** The public dashboard (`/dashboard`, GET /api/stats) and what it shows
@@ -249,9 +249,9 @@ export interface FeedEntry {
     web: RatingCounts;
     judge: Score | null;
   };
-  /** Raters' reasons, with no one's identity, when the operator shows them
+  /** Raters' comments, with no one's identity, when the operator shows them
    * (`JUDGE_PUBLIC_FEEDBACK`); absent otherwise. */
-  reasons?: PublicReason[];
+  comments?: PublicComment[];
   /** Why it no longer serves as an example; null while its citations hold. */
   retired: string | null;
   /** Where it sits in its conversation: 1 for a question. Absent from an
@@ -393,31 +393,31 @@ function isEntry(v: unknown): v is FeedEntry {
 }
 
 /** A rating (crates/api/src/rating.rs `ScoreName`). */
-export type Score = "correct" | "partial" | "incorrect";
+export type Score = "correct" | "incorrect";
 
 /** Ratings by score. */
 export interface RatingCounts {
   correct: number;
-  partial: number;
   incorrect: number;
 }
 
-/** A rater's reason as the public may see it (crates/bot/src/feed.rs
- * `PublicReason`): never who gave it. */
-export interface PublicReason {
+/** A rater's comment as the public may see it (crates/bot/src/feed.rs
+ * `PublicComment`): never who gave it. */
+export interface PublicComment {
   rater_kind: "discord" | "web";
-  score: "partial" | "incorrect";
-  category: FeedbackCategory;
-  wrong: string | null;
-  right: string | null;
+  score: Score;
+  comment: string;
+  /** What it is filed under; empty until it is tagged. */
+  tags: FeedbackTag[];
 }
 
 /** What a rating asks for. */
 export interface RateRequest {
   score: Score;
-  category?: FeedbackCategory;
-  wrong?: string;
-  right?: string;
+  /** What the rater has to say: what is wrong, or what the answer should
+   * also have said. */
+  comment?: string;
+  /** A name to sign the comment with; sent only with one. */
   name?: string;
   replace?: boolean;
 }
@@ -430,7 +430,7 @@ export type RateReply =
   | {
       kind: "confirm";
       message: string;
-      earlier: { score: Score; category: FeedbackCategory | null };
+      earlier: { score: Score; commented: boolean };
     }
   | { kind: "error"; message: string }
   | { kind: "rate_limited"; message: string }

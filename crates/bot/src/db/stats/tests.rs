@@ -381,11 +381,11 @@ async fn seed(pool: &PgPool) -> anyhow::Result<(Uuid, Uuid)> {
 
     rate(pool, a1, "1", "discord", 3).await?;
     rate(pool, a1, "2", "discord", 1).await?;
-    rate(pool, a1, "web:x", "web", 2).await?;
+    rate(pool, a1, "web:x", "web", 1).await?;
     rate(pool, w, "web:y", "web", 3).await?;
     rate(pool, p1, "3", "discord", 1).await?;
     rate(pool, p1, "web:z", "web", 1).await?;
-    rate(pool, old, "4", "discord", 2).await?;
+    rate(pool, old, "4", "discord", 1).await?;
     let _ = m;
     Ok((a1, p1))
 }
@@ -449,13 +449,11 @@ async fn the_public_report_never_counts_a_private_call_or_run(pool: PgPool) -> a
         RatingMix {
             discord: RatingCounts {
                 correct: 1,
-                partial: 1,
-                incorrect: 1
+                incorrect: 2
             },
             web: RatingCounts {
                 correct: 1,
-                partial: 1,
-                incorrect: 0
+                incorrect: 1
             },
         },
         "the private call's ratings are not counted"
@@ -537,7 +535,7 @@ async fn the_public_report_keeps_to_the_feed_window(pool: PgPool) -> anyhow::Res
     assert_eq!(d.questions, 4, "the 40-day-old call is past the window");
     assert_eq!(d.by_day.len(), 31, "from the window's first day to today");
     assert_eq!(d.outcomes.map(|o| o.answered), Some(3), "nor its run");
-    assert_eq!(d.ratings.discord.partial, 0, "nor its rating");
+    assert_eq!(d.ratings.discord.incorrect, 1, "nor its rating");
     assert!(!names(&d).0.contains(&"zones".to_owned()));
     assert_eq!(
         serde_json::to_value(&d)?.get("window_days"),
@@ -668,7 +666,7 @@ async fn the_operator_report_counts_everything(pool: PgPool) -> anyhow::Result<(
         }),
         "private runs counted; the capped run is a failure; the abandoned one in none"
     );
-    assert_eq!(u.dashboard.ratings.discord.incorrect, 2);
+    assert_eq!(u.dashboard.ratings.discord.incorrect, 3);
     assert!(u.dashboard.cost.is_some() && u.dashboard.models.is_some());
     assert!(u.dashboard.by_day.iter().any(|d| d.private == Some(2)));
     let runs = u.run_stats.clone().ok_or_else(|| anyhow::anyhow!("runs"))?;

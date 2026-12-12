@@ -6,7 +6,9 @@
 //! possible English `card` id is 89 characters, a test holds it, and a
 //! locale suffix adds a few):
 //!
-//! * `rate:<call uuid>:<1|2|3>`
+//! * `rate:<call uuid>:<1|3>`: rate the call Incorrect or Correct. A `2`
+//!   is the Partially correct button of an answer posted before 3.0, which
+//!   is still in its channel: it reads as Incorrect.
 //! * `card:<asker>:<c|p>:<start>-<end>|_:<digest>:<oracle id>[:<locale>]`: pick that
 //!   card for the ambiguous span at bytes `start..end` of the question (`_`:
 //!   the span was not found in it, so the pick appends the name). The asker
@@ -25,17 +27,18 @@
 //! * `pick:<uuid>:<n>`: the shape a pick had while picks were held in memory.
 //!   It parses, to [`ButtonAction::LegacyPick`], so a button sent before the
 //!   upgrade is answered as expired rather than as unrecognised.
-//! * `rate-replace:<call uuid>:<1|2|3>` and `rate-keep:<call uuid>`: the
+//! * `rate-replace:<call uuid>:<1|3>` and `rate-keep:<call uuid>`: the
 //!   answer to "you already rated this; replace it?" (D38).
-//! * `rate-cat:<call uuid>:<1|2>`: the category menu a gateway-delivered
-//!   rating shows before its form ([`super::feedback`]).
+//! * `rate-comment:<call uuid>`: Add a comment, under the confirmation of a
+//!   Correct. It opens the Correct form (D50).
 //! * `reply:<call uuid>`: the Reply button under an answer, where replies
 //!   are on (D48). It opens the reply form.
 //!
 //! A form (a modal) has an id of its own, read by [`Form::parse`]:
 //!
-//! * [`FormId`], a rating's: `rate-form:<call uuid>:<1|2>[:<category>]`, the
-//!   category present when it was chosen before the form opened.
+//! * [`FormId`], a rating's: `rate-form:<call uuid>:<1|3>[:r]`, the verdict
+//!   the comment is for. `:r` when the rater chose Replace before the form
+//!   opened: only then may its submission write over a rating.
 //! * `reply-form:<call uuid>`: the reply to that call.
 //!
 //! Each step carries the call (and a rating its score), so any process
@@ -44,7 +47,7 @@
 
 use std::{fmt, num::NonZeroU64, ops::Range, str::FromStr};
 
-use judge_core::{CallId, CardId, Fault, FeedbackCategory, Locale, Score};
+use judge_core::{CallId, CardId, Locale, Score};
 use uuid::Uuid;
 
 use super::{Audience, pick::Digest};
@@ -55,8 +58,10 @@ pub const CUSTOM_ID_LIMIT: usize = 100;
 const RATE: &str = "rate";
 const REPLACE: &str = "rate-replace";
 const KEEP: &str = "rate-keep";
-const CATEGORY: &str = "rate-cat";
+const COMMENT: &str = "rate-comment";
 const FORM: &str = "rate-form";
+/// A rating form's last part when it followed Replace.
+const REPLACING: &str = "r";
 const REPLY: &str = "reply";
 const REPLY_FORM: &str = "reply-form";
 const CARD: &str = "card";
@@ -96,13 +101,11 @@ pub enum ButtonAction {
         /// The call.
         call: CallId,
     },
-    /// The category menu of a rating that finds fault (a string select;
-    /// the chosen category is the interaction's value, not in the id).
-    Category {
+    /// Add a comment to the Correct the rater just gave `call`: open the
+    /// Correct form.
+    Comment {
         /// The call being rated.
         call: CallId,
-        /// The fault being given a reason.
-        fault: Fault,
     },
     /// Reply to the answer the button is under: open the reply form.
     Reply {
@@ -115,7 +118,7 @@ pub enum ButtonAction {
 /// opens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Form {
-    /// A rating's reason ([`FormId`]).
+    /// A rating's comment ([`FormId`]).
     Rating(FormId),
     /// A reply to a call (`reply-form:<call uuid>`).
     Reply {
@@ -149,21 +152,24 @@ impl Form {
     }
 }
 
-/// A rating form's (modal's) `custom_id`: the call, the fault, and the
-/// category when it was chosen before the form opened (the form then has
-/// no category menu of its own).
+/// A rating form's (modal's) `custom_id`: the call, the verdict the form's
+/// comment goes with, and whether the rater has confirmed replacing an
+/// earlier rating.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FormId {
     /// The call being rated.
     pub call: CallId,
-    /// The fault being given a reason.
-    pub fault: Fault,
-    /// The category, when chosen beforehand.
-    pub category: Option<FeedbackCategory>,
+    /// The verdict: the Incorrect form, or the comment on a Correct.
+    pub score: Score,
+    /// The form followed Replace on "you already rated this…": its
+    /// submission may write over the rater's earlier rating. Without it a
+    /// submission writes a first rating only, so one made since the form
+    /// opened (on another device) is not replaced unasked.
+    pub replace: bool,
 }
 
 impl FormId {
-    /// The `custom_id` to put on the form. At most 65 characters.
+    /// The `custom_id` to put on the form. At most 50 characters.
     #[must_use]
     pub fn to_custom_id(&self) -> String {
         self.to_string()
@@ -172,7 +178,7 @@ impl FormId {
     /// Parse a form's `custom_id` back.
     ///
     /// # Errors
-    /// Anything but `rate-form:<call uuid>:<1|2>[:<category>]`.
+    /// Anything but `rate-form:<call uuid>:<1|3>[:r]`.
     pub fn parse(custom_id: &str) -> Result<Self, ParseError> {
         custom_id.parse()
     }
@@ -180,11 +186,11 @@ impl FormId {
 
 impl fmt::Display for FormId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{FORM}:{}:{}", self.call, fault_digit(self.fault))?;
-        match self.category {
-            Some(c) => write!(f, ":{}", c.id()),
-            None => Ok(()),
+        write!(f, "{FORM}:{}:{}", self.call, self.score.as_stored())?;
+        if self.replace {
+            write!(f, ":{REPLACING}")?;
         }
+        Ok(())
     }
 }
 
@@ -200,42 +206,34 @@ impl FromStr for FormId {
         if kind != FORM {
             return Err(ParseError::UnknownKind(kind.to_owned()));
         }
-        let mut parts = rest.split(':');
-        let (Some(call), Some(fault), category, None) =
-            (parts.next(), parts.next(), parts.next(), parts.next())
-        else {
-            return Err(ParseError::Shape);
+        let (rest, replace) = match rest.rsplit_once(':') {
+            Some((head, REPLACING)) => (head, true),
+            _ => (rest, false),
         };
+        let (call, score) = call_and(rest, parse_score)?;
         Ok(Self {
-            call: CallId::new(uuid(call)?),
-            fault: parse_fault(fault)?,
-            category: category
-                .map(|c| {
-                    FeedbackCategory::parse(c).ok_or_else(|| ParseError::BadCategory(c.to_owned()))
-                })
-                .transpose()?,
+            call,
+            score,
+            replace,
         })
     }
 }
 
-const fn fault_digit(fault: Fault) -> u8 {
-    fault.score() as u8
-}
-
+/// A verdict's digit: `1` or `3`.
 fn parse_score(n: &str) -> Result<Score, ParseError> {
-    match n {
-        "1" => Ok(Score::Incorrect),
-        "2" => Ok(Score::Partial),
-        "3" => Ok(Score::Correct),
-        other => Err(ParseError::BadScore(other.to_owned())),
-    }
+    digits::<i16>(n)
+        .and_then(Score::stored)
+        .ok_or_else(|| ParseError::BadScore(n.to_owned()))
 }
 
-fn parse_fault(n: &str) -> Result<Fault, ParseError> {
+/// The digit of an answer's rating button. Besides the two verdicts, `2`:
+/// the Partially correct button on an answer posted before 3.0, which stays
+/// in its channel for as long as the message does. It rates Incorrect, as
+/// the upgrade made every stored Partially correct.
+fn parse_button_score(n: &str) -> Result<Score, ParseError> {
     match n {
-        "1" => Ok(Fault::Incorrect),
-        "2" => Ok(Fault::Partial),
-        other => Err(ParseError::BadScore(other.to_owned())),
+        "2" => Ok(Score::Incorrect),
+        other => parse_score(other),
     }
 }
 
@@ -320,8 +318,9 @@ pub enum ParseError {
     /// A part that should be a UUID is not one.
     #[error("not a uuid: {0:?}")]
     BadUuid(String),
-    /// A `rate` whose third part is not 1, 2 or 3.
-    #[error("score must be 1, 2 or 3; got {0:?}")]
+    /// A rating step whose score is not one it takes: 1 or 3, and on an
+    /// answer's own button also the 2 of one posted before 3.0.
+    #[error("not a score: {0:?}")]
     BadScore(String),
     /// A legacy `pick` whose third part is not a `u8`.
     #[error("choice must be a small integer; got {0:?}")]
@@ -341,9 +340,6 @@ pub enum ParseError {
     /// A `card` or `retry` whose last part names no locale.
     #[error("not a locale: {0:?}")]
     BadLocale(String),
-    /// A rating form whose last part names no feedback category.
-    #[error("not a feedback category: {0:?}")]
-    BadCategory(String),
 }
 
 impl ButtonAction {
@@ -372,7 +368,9 @@ const fn audience_code(a: Audience) -> &'static str {
 impl fmt::Display for ButtonAction {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ButtonAction::Rate { call, score } => write!(f, "{RATE}:{call}:{}", *score as u8),
+            ButtonAction::Rate { call, score } => {
+                write!(f, "{RATE}:{call}:{}", score.as_stored())
+            }
             ButtonAction::Pick(p) => {
                 write!(f, "{CARD}:{}:{}:", p.asker, audience_code(p.audience))?;
                 match p.span {
@@ -395,12 +393,10 @@ impl fmt::Display for ButtonAction {
             // Never sent any more; written in the old shape for completeness.
             ButtonAction::LegacyPick => write!(f, "{LEGACY_PICK}:{}:0", Uuid::nil()),
             ButtonAction::Replace { call, score } => {
-                write!(f, "{REPLACE}:{call}:{}", *score as u8)
+                write!(f, "{REPLACE}:{call}:{}", score.as_stored())
             }
             ButtonAction::Keep { call } => write!(f, "{KEEP}:{call}"),
-            ButtonAction::Category { call, fault } => {
-                write!(f, "{CATEGORY}:{call}:{}", fault_digit(*fault))
-            }
+            ButtonAction::Comment { call } => write!(f, "{COMMENT}:{call}"),
             ButtonAction::Reply { call } => write!(f, "{REPLY}:{call}"),
         }
     }
@@ -516,7 +512,7 @@ impl FromStr for ButtonAction {
         let (kind, rest) = s.split_once(':').ok_or(ParseError::Shape)?;
         match kind {
             RATE => {
-                let (call, score) = call_and(rest, parse_score)?;
+                let (call, score) = call_and(rest, parse_button_score)?;
                 Ok(ButtonAction::Rate { call, score })
             }
             REPLACE => {
@@ -526,10 +522,9 @@ impl FromStr for ButtonAction {
             KEEP => Ok(ButtonAction::Keep {
                 call: CallId::new(uuid(rest)?),
             }),
-            CATEGORY => {
-                let (call, fault) = call_and(rest, parse_fault)?;
-                Ok(ButtonAction::Category { call, fault })
-            }
+            COMMENT => Ok(ButtonAction::Comment {
+                call: CallId::new(uuid(rest)?),
+            }),
             REPLY => Ok(ButtonAction::Reply {
                 call: CallId::new(uuid(rest)?),
             }),
@@ -568,7 +563,7 @@ mod tests {
     #[test]
     fn round_trips_and_fits_the_limit() {
         let call = CallId::new(Uuid::from_u128(0xdead_beef));
-        for score in [Score::Incorrect, Score::Partial, Score::Correct] {
+        for score in [Score::Incorrect, Score::Correct] {
             let a = ButtonAction::Rate { call, score };
             let id = a.to_custom_id();
             assert!(id.chars().count() <= CUSTOM_ID_LIMIT, "{id}");
@@ -611,8 +606,8 @@ mod tests {
         assert_eq!(Form::parse(&form), Ok(Form::Reply { call }));
         let rating = FormId {
             call,
-            fault: Fault::Partial,
-            category: None,
+            score: Score::Incorrect,
+            replace: false,
         };
         assert_eq!(
             Form::parse(&rating.to_custom_id()),
@@ -830,33 +825,56 @@ mod tests {
     #[test]
     fn the_rating_steps_round_trip_and_fit() -> Result<(), ParseError> {
         let call = CallId::new(Uuid::from_u128(u128::MAX));
-        let mut ids = vec![ButtonAction::Keep { call }];
-        for score in [Score::Incorrect, Score::Partial, Score::Correct] {
+        let mut ids = vec![ButtonAction::Keep { call }, ButtonAction::Comment { call }];
+        for score in [Score::Incorrect, Score::Correct] {
             ids.push(ButtonAction::Rate { call, score });
             ids.push(ButtonAction::Replace { call, score });
-        }
-        for fault in [Fault::Partial, Fault::Incorrect] {
-            ids.push(ButtonAction::Category { call, fault });
         }
         for a in ids {
             let id = a.to_custom_id();
             assert!(id.chars().count() <= CUSTOM_ID_LIMIT, "{id}");
             assert_eq!(ButtonAction::parse(&id)?, a);
         }
-        let mut longest = 0;
-        for fault in [Fault::Partial, Fault::Incorrect] {
-            for category in FeedbackCategory::ALL.map(Some).into_iter().chain([None]) {
+        for score in [Score::Incorrect, Score::Correct] {
+            for replace in [false, true] {
                 let form = FormId {
                     call,
-                    fault,
-                    category,
+                    score,
+                    replace,
                 };
                 let id = form.to_custom_id();
-                longest = longest.max(id.chars().count());
+                assert_eq!(id.chars().count(), if replace { 50 } else { 48 });
                 assert_eq!(FormId::parse(&id)?, form);
             }
         }
-        assert_eq!(longest, 65);
+        Ok(())
+    }
+
+    /// An answer posted before 3.0 keeps its Partially correct button for
+    /// as long as the message is in its channel: it rates Incorrect. No
+    /// other step takes a 2: the prompts and forms it led to were private
+    /// or short-lived, and none is left.
+    #[test]
+    fn an_old_partially_correct_button_rates_incorrect() -> Result<(), ParseError> {
+        let nil = "00000000-0000-0000-0000-000000000000";
+        let call = CallId::new(Uuid::nil());
+        assert_eq!(
+            ButtonAction::parse(&format!("rate:{nil}:2"))?,
+            ButtonAction::Rate {
+                call,
+                score: Score::Incorrect
+            }
+        );
+        let two = || ParseError::BadScore("2".into());
+        assert_eq!(
+            ButtonAction::parse(&format!("rate-replace:{nil}:2")),
+            Err(two())
+        );
+        assert_eq!(FormId::parse(&format!("rate-form:{nil}:2")), Err(two()));
+        assert_eq!(
+            ButtonAction::parse(&format!("rate-cat:{nil}:1")),
+            Err(ParseError::UnknownKind("rate-cat".into()))
+        );
         Ok(())
     }
 
@@ -877,55 +895,67 @@ mod tests {
         assert_eq!(
             ButtonAction::Replace {
                 call,
-                score: Score::Partial
+                score: Score::Correct
             }
             .to_custom_id(),
-            format!("rate-replace:{nil}:2")
+            format!("rate-replace:{nil}:3")
         );
         assert_eq!(
             ButtonAction::Keep { call }.to_custom_id(),
             format!("rate-keep:{nil}")
         );
         assert_eq!(
-            ButtonAction::Category {
-                call,
-                fault: Fault::Incorrect
-            }
-            .to_custom_id(),
-            format!("rate-cat:{nil}:1")
+            ButtonAction::Comment { call }.to_custom_id(),
+            format!("rate-comment:{nil}")
         );
         assert_eq!(
             FormId {
                 call,
-                fault: Fault::Partial,
-                category: Some(FeedbackCategory::WrongCard)
+                score: Score::Correct,
+                replace: false,
             }
             .to_custom_id(),
-            format!("rate-form:{nil}:2:wrong_card")
+            format!("rate-form:{nil}:3")
+        );
+        assert_eq!(
+            FormId {
+                call,
+                score: Score::Incorrect,
+                replace: true,
+            }
+            .to_custom_id(),
+            format!("rate-form:{nil}:1:r")
         );
         for (bad, want) in [
-            (
-                format!("rate-cat:{nil}:3"),
-                ParseError::BadScore("3".into()),
-            ),
             (
                 format!("rate-keep:{nil}:1"),
                 ParseError::BadUuid(format!("{nil}:1")),
             ),
             (format!("rate-replace:{nil}"), ParseError::Shape),
+            (format!("rate:{nil}:4"), ParseError::BadScore("4".into())),
+            (format!("rate:{nil}:0"), ParseError::BadScore("0".into())),
+            (
+                format!("rate-comment:{nil}:3"),
+                ParseError::BadUuid(format!("{nil}:3")),
+            ),
         ] {
             assert_eq!(ButtonAction::parse(&bad), Err(want), "{bad}");
         }
         for (bad, want) in [
             (
-                format!("rate-form:{nil}:3"),
-                ParseError::BadScore("3".into()),
+                format!("rate-form:{nil}:4"),
+                ParseError::BadScore("4".into()),
             ),
             (
-                format!("rate-form:{nil}:1:typo"),
-                ParseError::BadCategory("typo".into()),
+                format!("rate-form:{nil}:1:other"),
+                ParseError::BadScore("1:other".into()),
             ),
-            (format!("rate-form:{nil}:1:other:x"), ParseError::Shape),
+            (format!("rate-form:{nil}:r"), ParseError::Shape),
+            (
+                format!("rate-form:{nil}:1:r:r"),
+                ParseError::BadScore("1:r".into()),
+            ),
+            (format!("rate-form:{nil}"), ParseError::Shape),
             (
                 format!("rate:{nil}:1"),
                 ParseError::UnknownKind("rate".into()),

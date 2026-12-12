@@ -197,6 +197,20 @@ impl PgLibrary {
         crate::feedback::close(&self.pool, id, close).await
     }
 
+    /// File a feedback item's comment under the operator's tags
+    /// ([`crate::feedback::retag`]).
+    ///
+    /// # Errors
+    /// `Upstream` from sqlx.
+    pub async fn tag_item(
+        &self,
+        id: uuid::Uuid,
+        tags: &judge_core::Tags,
+        seen: Option<&str>,
+    ) -> Result<crate::feedback::Retag, JudgeError> {
+        crate::feedback::retag(&self.pool, id, tags, seen).await
+    }
+
     /// Everything stored about one call ([`crate::admin::call`]).
     ///
     /// # Errors

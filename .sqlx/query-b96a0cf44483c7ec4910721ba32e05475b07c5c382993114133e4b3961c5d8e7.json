@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                INSERT INTO ratings (call_id, user_id, score, is_judge, rater_kind, comment,\n                                     commented_at, web_name, ip, user_agent)\n                SELECT $1, $2, $3, $4, $5, $6, CASE WHEN $6::text IS NOT NULL THEN now() END,\n                       $7, $8::text::inet, $9\n                WHERE EXISTS (SELECT 1 FROM calls WHERE id = $1 AND reply_to IS NULL)\n                ON CONFLICT (call_id, user_id) DO NOTHING\n                ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Int2",
+        "Bool",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b96a0cf44483c7ec4910721ba32e05475b07c5c382993114133e4b3961c5d8e7"
+}

@@ -32,11 +32,14 @@
 //! judge-cli calls [--interface I] [--asker A] [--model M] [--private | --public] [--search Q] [--cursor C]
 //!                                              # every stored call, newest first, 50 a page
 //! judge-cli call <id>                          # one call: origin, answer, ratings with raters, run, charges
-//! judge-cli queue [--status S] [--category C] [--interface I] [--rater discord|web] [--cursor C]
-//!                                              # the feedback queue: ratings given a reason, newest first
+//! judge-cli queue [--status S] [--tag T] [--unwanted] [--interface I] [--rater discord|web] [--cursor C]
+//!                                              # the feedback queue: ratings given a comment, newest first;
+//!                                              #  --unwanted also lists spam, harassment and junk
 //! judge-cli queue-show <item>                  # one item with its call's question, answer, citations, cards
 //! judge-cli queue-resolve <item> --note N [--fixed-by F]   # fixed: what was done, and what fixed it
 //! judge-cli queue-dismiss <item> --note N      # nothing to fix, and why
+//! judge-cli queue-tag <item> <tag>.. [--seen T]   # file the comment under these tags, as the operator's;
+//!                                              #  with the item's commented_at, only if it is still that comment
 //! judge-cli admin-url                          # the admin page's address with its #token= (ADMIN_TOKEN)
 //! ```
 //!
@@ -56,7 +59,7 @@ use judge_agent::{
     ops::{
         BeginInput, CallInput, CallsInput, CardInput, CloseInput, ExtractionInput, FailuresInput,
         IdsInput, ItemInput, JudgeInput, LookupInput, NameInput, Pin, QueueInput, SearchInput,
-        SessionInput, StatsInput, TermInput, VerdictInput,
+        SessionInput, StatsInput, TagInput, TermInput, VerdictInput,
     },
     release::Notice,
 };
@@ -66,7 +69,7 @@ use judge_bot::{
     ingest::runs,
     session::{AgentThread, SessionId},
 };
-use judge_core::{CallId, CardId, FeedbackCategory, QueueStatus, RaterKind, RuleId};
+use judge_core::{CallId, CardId, FeedbackTag, QueueStatus, RaterKind, RuleId};
 use serde::Serialize;
 
 /// The usage an error quotes: English, as every error is (the catalog's
@@ -119,6 +122,8 @@ enum Command {
     QueueResolve(CloseInput),
     /// Dismiss a feedback item.
     QueueDismiss(CloseInput),
+    /// Tag a feedback item's comment.
+    QueueTag(TagInput),
     /// The admin page's address with its token; needs no database.
     AdminUrl,
     /// The resolved `judge.toml` (or environment) setup; needs no database.
@@ -147,7 +152,9 @@ const FLAGS: &[(&str, bool)] = &[
     ("--search", true),
     ("--cursor", true),
     ("--status", true),
-    ("--category", true),
+    ("--tag", true),
+    ("--unwanted", false),
+    ("--seen", true),
     ("--rater", true),
     ("--note", true),
     ("--fixed-by", true),
@@ -155,6 +162,10 @@ const FLAGS: &[(&str, bool)] = &[
 
 /// The arguments after the subcommand, split into positionals and flags.
 #[derive(Debug, Default, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one field per flag of the command line, and four of them take no value"
+)]
 struct Args {
     positional: Vec<String>,
     thread: Option<String>,
@@ -173,7 +184,9 @@ struct Args {
     search: Option<String>,
     cursor: Option<String>,
     status: Option<String>,
-    category: Option<String>,
+    tag: Option<String>,
+    unwanted: bool,
+    seen: Option<String>,
     rater: Option<String>,
     note: Option<String>,
     fixed_by: Option<String>,
@@ -222,7 +235,9 @@ fn split_args(tokens: Vec<String>) -> Result<Args> {
             ("--search", Some(v)) => out.search = Some(v),
             ("--cursor", Some(v)) => out.cursor = Some(v),
             ("--status", Some(v)) => out.status = Some(v),
-            ("--category", Some(v)) => out.category = Some(v),
+            ("--tag", Some(v)) => out.tag = Some(v),
+            ("--unwanted", None) => out.unwanted = true,
+            ("--seen", Some(v)) => out.seen = Some(v),
             ("--rater", Some(v)) => out.rater = Some(v),
             ("--note", Some(v)) => out.note = Some(v),
             ("--fixed-by", Some(v)) => out.fixed_by = Some(v),
@@ -337,7 +352,9 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command> {
         (a.search.is_some(), "--search", calls),
         (a.cursor.is_some(), "--cursor", calls || queue),
         (a.status.is_some(), "--status", queue),
-        (a.category.is_some(), "--category", queue),
+        (a.tag.is_some(), "--tag", queue),
+        (a.unwanted, "--unwanted", queue),
+        (a.seen.is_some(), "--seen", cmd == "queue-tag"),
         (a.rater.is_some(), "--rater", queue),
         (a.note.is_some(), "--note", closing),
         (a.fixed_by.is_some(), "--fixed-by", cmd == "queue-resolve"),
@@ -557,18 +574,15 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command> {
                         })
                     })
                     .transpose()?,
-                category: a
-                    .category
+                tag: a
+                    .tag
                     .as_deref()
-                    .map(|c| {
-                        FeedbackCategory::parse(c).ok_or_else(|| {
-                            one_of(
-                                "--category",
-                                &FeedbackCategory::ALL.map(FeedbackCategory::id),
-                            )
-                        })
+                    .map(|t| {
+                        FeedbackTag::parse(t)
+                            .ok_or_else(|| one_of("--tag", &FeedbackTag::ALL.map(FeedbackTag::id)))
                     })
                     .transpose()?,
+                unwanted: a.unwanted,
                 interface: interface()?,
                 rater: a
                     .rater
@@ -586,6 +600,26 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command> {
         }
         "queue-resolve" => Command::QueueResolve(close()?),
         "queue-dismiss" => Command::QueueDismiss(close()?),
+        "queue-tag" => {
+            let named = a.positional.get(1..).unwrap_or_default();
+            anyhow::ensure!(!named.is_empty(), "{cmd} needs at least one tag; {USAGE}");
+            let tags = named
+                .iter()
+                .map(|t| {
+                    FeedbackTag::parse(t).ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "{t:?} is not a tag; one of: {}",
+                            FeedbackTag::ALL.map(FeedbackTag::id).join(", ")
+                        )
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            Command::QueueTag(TagInput {
+                item: item(0)?,
+                tags,
+                seen: a.seen.clone(),
+            })
+        }
         "admin-url" => {
             no_extra(0)?;
             Command::AdminUrl
@@ -714,6 +748,7 @@ async fn run(cmd: Command) -> Result<()> {
         Command::QueueShow(i) => print(&toolbox.queue_show(&admin, i).await?),
         Command::QueueResolve(i) => print(&toolbox.queue_resolve(&admin, i).await?),
         Command::QueueDismiss(i) => print(&toolbox.queue_dismiss(&admin, i).await?),
+        Command::QueueTag(i) => print(&toolbox.queue_tag(&admin, i).await?),
         Command::Config | Command::About | Command::AdminUrl => {
             anyhow::bail!("unreachable: handled above")
         }
@@ -1084,8 +1119,9 @@ mod tests {
             "queue",
             "--status",
             "open",
-            "--category",
+            "--tag",
             "wrong_card",
+            "--unwanted",
             "--interface",
             "web",
             "--rater",
@@ -1095,7 +1131,9 @@ mod tests {
             anyhow::bail!("queue")
         };
         assert_eq!(q.status, Some(QueueStatus::Open));
-        assert_eq!(q.category, Some(FeedbackCategory::WrongCard));
+        assert_eq!(q.tag, Some(FeedbackTag::WrongCard));
+        assert!(q.unwanted);
+        assert!(!matches!(parse(&["queue"])?, Command::Queue(q) if q.unwanted));
         assert_eq!(q.interface, Some(Asked::Web));
         assert_eq!(q.rater, Some(RaterKind::Discord));
         let id = "0b6a0f4e-1c5b-4a2e-9d3e-7f4c1b2a3d4e";
@@ -1117,9 +1155,27 @@ mod tests {
             parse(&["queue-dismiss", id, "--note", "spam"])?,
             Command::QueueDismiss(_)
         ));
+        let Command::QueueTag(t) = parse(&["queue-tag", id, "spam", "junk"])? else {
+            anyhow::bail!("tag")
+        };
+        assert_eq!(t.tags, [FeedbackTag::Spam, FeedbackTag::Junk]);
+        assert_eq!(t.seen, None);
+        let seen = "2026-12-12T18:00:00.123456Z";
+        let Command::QueueTag(t) = parse(&["queue-tag", id, "other", "--seen", seen])? else {
+            anyhow::bail!("tag")
+        };
+        assert_eq!(t.seen.as_deref(), Some(seen));
         for bad in [
             vec!["queue", "--status", "closed"],
-            vec!["queue", "--category", "typo"],
+            vec!["queue", "--tag", "typo"],
+            // A category from before 3.0 is not a tag, and its flag is gone.
+            vec!["queue", "--tag", "wrong_conclusion"],
+            vec!["queue", "--category", "wrong_card"],
+            vec!["queue-tag", id],
+            vec!["queue-tag", id, "typo"],
+            vec!["queue-tag", "not-a-uuid", "spam"],
+            vec!["calls", "--unwanted"],
+            vec!["queue", "--seen", "x"],
             vec!["queue", "--rater", "mcp"],
             vec!["queue", "--asker", "alice"],
             vec!["queue-show", "not-a-uuid"],

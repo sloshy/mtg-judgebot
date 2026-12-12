@@ -1,21 +1,31 @@
-// /admin/feedback: the feedback queue (#27, docs/DECISIONS.md D38). Every
-// Partially correct or Incorrect rating given a reason, newest first, with
-// the filters the queue takes. /admin/feedback/<id>: one item, its reason
-// beside the call's full material, and the form that closes it.
+// /admin/feedback: the feedback queue (#27, docs/DECISIONS.md D38, D50).
+// Every rating given a comment, newest first, with the filters the queue
+// takes; what is tagged spam, harassment or junk is listed only when asked
+// for. /admin/feedback/<id>: one item, its comment beside the call's full
+// material, the form that files it under tags and the form that closes it.
 
 import { createResource, createSignal, For, Match, Show, Switch } from "solid-js";
 import { failed, type Interface, succeeded } from "../api";
 import { BotMessage, Message, Notice, PersonAvatar, Typing } from "../Chat";
 import {
   type AdminQueueFilter,
-  FEEDBACK_CATEGORIES,
+  FEEDBACK_TAGS,
+  type FeedbackTag,
   href,
   navigate,
   QUEUE_STATUSES,
   RATER_KINDS,
 } from "../router";
 import { type AdminContext, ReadFailure } from "./Admin";
-import { closeItem, fetchItem, fetchQueue, type ItemView, type QueueItem, type Read } from "./api";
+import {
+  closeItem,
+  fetchItem,
+  fetchQueue,
+  type ItemView,
+  type QueueItem,
+  type Read,
+  tagItem,
+} from "./api";
 import { CallDetailView } from "./Call";
 
 const INTERFACES: readonly Interface[] = ["discord", "web", "mcp", "cli", "agent_session", "agent"];
@@ -110,6 +120,10 @@ function Filters(props: { ctx: AdminContext; filter: AdminQueueFilter }) {
     const v = form?.elements.namedItem(name);
     return v instanceof HTMLSelectElement ? v.value : "";
   };
+  const ticked = (name: string) => {
+    const v = form?.elements.namedItem(name);
+    return v instanceof HTMLInputElement && v.checked;
+  };
   return (
     <form
       ref={form}
@@ -123,7 +137,8 @@ function Filters(props: { ctx: AdminContext; filter: AdminQueueFilter }) {
               view: "feedback",
               filter: {
                 status: QUEUE_STATUSES.find((s) => s === value("status")),
-                category: FEEDBACK_CATEGORIES.find((c) => c === value("category")),
+                tag: FEEDBACK_TAGS.find((t) => t === value("tag")),
+                unwanted: ticked("unwanted") ? true : undefined,
                 interface: INTERFACES.find((i) => i === value("interface")),
                 rater: RATER_KINDS.find((k) => k === value("rater")),
               },
@@ -140,12 +155,10 @@ function Filters(props: { ctx: AdminContext; filter: AdminQueueFilter }) {
         </select>
       </label>
       <label class="admin-field">
-        <span>{m().filterCategory}</span>
-        <select name="category" value={props.filter.category ?? ""}>
+        <span>{m().filterTag}</span>
+        <select name="tag" value={props.filter.tag ?? ""}>
           <option value="">{m().any}</option>
-          <For each={FEEDBACK_CATEGORIES}>
-            {(c) => <option value={c}>{m().categoryName[c]}</option>}
-          </For>
+          <For each={FEEDBACK_TAGS}>{(t) => <option value={t}>{m().tagName[t]}</option>}</For>
         </select>
       </label>
       <label class="admin-field">
@@ -162,6 +175,10 @@ function Filters(props: { ctx: AdminContext; filter: AdminQueueFilter }) {
           <For each={RATER_KINDS}>{(k) => <option value={k}>{m().raterName[k]}</option>}</For>
         </select>
       </label>
+      <label class="admin-check">
+        <input type="checkbox" name="unwanted" checked={props.filter.unwanted === true} />
+        {m().filterUnwanted}
+      </label>
       <p class="admin-actions">
         <button type="submit" class="chip chip-action">
           {m().applyFilters}
@@ -175,7 +192,7 @@ function Filters(props: { ctx: AdminContext; filter: AdminQueueFilter }) {
 }
 
 /** One item as a line linking to its page: who, the question, then the
- * problem, the rating, the state and when. */
+ * state, the comment's tags, the rating and when. */
 function Row(props: { ctx: AdminContext; item: QueueItem }) {
   const m = () => props.ctx.m;
   const i = () => props.item;
@@ -186,9 +203,7 @@ function Row(props: { ctx: AdminContext; item: QueueItem }) {
         <span class="row-question">{i().question}</span>
         <span class="row-facts">
           <span class={`tag-status tag-status-${i().status}`}>{m().statusName[i().status]}</span>
-          <span class="badge">
-            {i().category === null ? m().noCategory : m().categoryName[i().category ?? "other"]}
-          </span>
+          <Tags ctx={props.ctx} tags={i().tags} />
           <span>{m().scoreName[i().score]}</span>
           <span>{m().raterName[i().rater_kind]}</span>
           <span>{m().interfaceName[i().interface]}</span>
@@ -199,15 +214,25 @@ function Row(props: { ctx: AdminContext; item: QueueItem }) {
   );
 }
 
+/** A comment's tags as badges, or that it has none. */
+function Tags(props: { ctx: AdminContext; tags: FeedbackTag[] }) {
+  const m = () => props.ctx.m;
+  return (
+    <Show when={props.tags.length > 0} fallback={<span class="badge">{m().noTags}</span>}>
+      <For each={props.tags}>{(tag) => <span class="badge">{m().tagName[tag]}</span>}</For>
+    </Show>
+  );
+}
+
 export function ItemPage(props: { ctx: AdminContext; id: string }) {
   const m = () => props.ctx.m;
   const [read, { mutate }] = createResource(
     () => props.id,
     (id) => fetchItem(id, props.ctx.token, m()),
   );
-  // Only onto the item it closed: a reply that lands once the page shows
+  // Only onto the item it changed: a reply that lands once the page shows
   // another item is not that item's.
-  const closed = (item: QueueItem) => {
+  const changed = (item: QueueItem) => {
     const r = read();
     if (r?.ok && r.value.item.id === item.id) mutate({ ok: true, value: { ...r.value, item } });
   };
@@ -220,13 +245,13 @@ export function ItemPage(props: { ctx: AdminContext; id: string }) {
         </a>
       </p>
       <Switch fallback={<Typing m={props.ctx.pub} loading={true} />}>
-        {/* Keyed on the item's id, not the value: closing the item replaces
-            the value and its close form keeps its confirmation, while another
-            item (a jump through history) starts with a fresh form. */}
+        {/* Keyed on the item's id, not the value: closing or tagging the item
+            replaces the value and its forms keep their confirmations, while
+            another item (a jump through history) starts with fresh forms. */}
         <Match when={succeeded(read())}>
           {(view) => (
             <Show when={view().item.id} keyed>
-              {(_id) => <Item ctx={props.ctx} view={view()} closed={closed} />}
+              {(_id) => <Item ctx={props.ctx} view={view()} changed={changed} />}
             </Show>
           )}
         </Match>
@@ -246,9 +271,9 @@ export function ItemPage(props: { ctx: AdminContext; id: string }) {
   );
 }
 
-/** The rater's reason as their message, the item's facts, the form that
- * closes it, then the call whole. */
-function Item(props: { ctx: AdminContext; view: ItemView; closed: (item: QueueItem) => void }) {
+/** The rater's comment as their message, the item's facts, the forms that
+ * tag and close it, then the call whole. */
+function Item(props: { ctx: AdminContext; view: ItemView; changed: (item: QueueItem) => void }) {
   const m = () => props.ctx.m;
   const i = () => props.view.item;
   return (
@@ -260,9 +285,10 @@ function Item(props: { ctx: AdminContext; view: ItemView; closed: (item: QueueIt
           name={m().raterText(i().rater_kind, i().rater, i().rater_name)}
           header={
             <>
-              <span class="badge">
-                {i().category === null ? m().noCategory : m().categoryName[i().category ?? "other"]}
-              </span>
+              <Tags ctx={props.ctx} tags={i().tags} />
+              <Show when={i().tagged_by}>
+                {(by) => <span class="admin-note">{m().taggedBy[by()]}</span>}
+              </Show>
               <Show when={i().judge}>
                 <span class="tag-private">{m().judgeTag}</span>
               </Show>
@@ -272,28 +298,12 @@ function Item(props: { ctx: AdminContext; view: ItemView; closed: (item: QueueIt
             </>
           }
         >
-          <div class="bubble bubble-asker admin-reason">
+          <div class="bubble bubble-asker admin-comment">
             <p>
               <strong>{m().scoreName[i().score]}</strong>
             </p>
-            <Show when={i().wrong}>
-              {(text) => (
-                <>
-                  <h4>{m().reasonWrong}</h4>
-                  <p>{text()}</p>
-                </>
-              )}
-            </Show>
-            <Show when={i().right}>
-              {(text) => (
-                <>
-                  <h4>{m().reasonRight}</h4>
-                  <p>{text()}</p>
-                </>
-              )}
-            </Show>
-            <Show when={!i().wrong && !i().right}>
-              <p class="admin-note">{m().reasonNoText}</p>
+            <Show when={i().comment} fallback={<p class="admin-note">{m().commentNone}</p>}>
+              {(text) => <p>{text()}</p>}
             </Show>
           </div>
         </Message>
@@ -364,10 +374,85 @@ function Item(props: { ctx: AdminContext; view: ItemView; closed: (item: QueueIt
         </p>
       </section>
 
-      <CloseForm ctx={props.ctx} item={i()} closed={props.closed} />
+      <Show when={i().comment !== null}>
+        <TagForm ctx={props.ctx} item={i()} tagged={props.changed} />
+      </Show>
+
+      <CloseForm ctx={props.ctx} item={i()} closed={props.changed} />
 
       <CallDetailView ctx={props.ctx} call={props.view.call} />
     </>
+  );
+}
+
+/** File the comment under tags of the operator's choosing: one checkbox
+ * per tag, the comment's own ticked. */
+function TagForm(props: { ctx: AdminContext; item: QueueItem; tagged: (item: QueueItem) => void }) {
+  const m = () => props.ctx.m;
+  const [saving, setSaving] = createSignal(false);
+  const [done, setDone] = createSignal<string | null>(null);
+  const [failure, setFailure] = createSignal<Read<unknown> | null>(null);
+  let form: HTMLFormElement | undefined;
+
+  async function save() {
+    const tags = FEEDBACK_TAGS.filter((t) => {
+      const box = form?.elements.namedItem(`tag-${t}`);
+      return box instanceof HTMLInputElement && box.checked;
+    });
+    setFailure(null);
+    if (tags.length === 0) {
+      setDone(m().tagsNeedOne);
+      return;
+    }
+    setSaving(true);
+    setDone(null);
+    const r = await tagItem(props.item, tags, props.ctx.token, m());
+    setSaving(false);
+    if (r.ok) {
+      setDone(m().tagsSaved);
+      props.tagged(r.value);
+    } else {
+      setFailure(r);
+    }
+  }
+
+  return (
+    <section class="admin-section" aria-labelledby="tags-title">
+      <h3 id="tags-title">{m().tagsTitle}</h3>
+      <p class="admin-note">{m().tagsIntro}</p>
+      <form
+        ref={form}
+        class="admin-filters"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void save();
+        }}
+      >
+        <fieldset class="admin-tags" aria-labelledby="tags-title">
+          <For each={FEEDBACK_TAGS}>
+            {(t) => (
+              <label>
+                <input type="checkbox" name={`tag-${t}`} checked={props.item.tags.includes(t)} />
+                {m().tagName[t]}
+              </label>
+            )}
+          </For>
+        </fieldset>
+        <p class="admin-actions">
+          <button type="submit" class="chip chip-action" disabled={saving()}>
+            {saving() ? m().saving : m().tagsSave}
+          </button>
+          <Show when={done()}>
+            {(text) => (
+              <span class="admin-note" role="status">
+                {text()}
+              </span>
+            )}
+          </Show>
+        </p>
+      </form>
+      <Show when={failure()}>{(f) => <ReadFailure ctx={props.ctx} read={f()} />}</Show>
+    </section>
   );
 }
 

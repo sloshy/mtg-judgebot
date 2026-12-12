@@ -47,7 +47,7 @@ export function CallPage(props: { ctx: AdminContext; id: string }) {
 }
 
 /** A call whole: the exchange, what is stored with it, its ratings with
- * their reasons, and its run. The feedback item page shows it too. */
+ * their comments, and its run. The feedback item page shows it too. */
 export function CallDetailView(props: { ctx: AdminContext; call: CallDetail }) {
   const m = () => props.ctx.m;
   const c = () => props.call;
@@ -152,26 +152,13 @@ export function CallDetailView(props: { ctx: AdminContext; call: CallDetail }) {
                 <li>
                   <span>
                     {m().ratingLine(m().raterText(r.kind, r.user, r.name), r.score, r.judge)}
-                    <Show when={r.category}>
-                      {(c) => (
-                        <span class="badge admin-rating-reason">{m().categoryName[c()]}</span>
-                      )}
-                    </Show>
+                    <For each={r.tags}>
+                      {(tag) => <span class="badge admin-rating-tag">{m().tagName[tag]}</span>}
+                    </For>
                   </span>
                   <time datetime={r.at}>{m().when(r.at)}</time>
-                  <Show when={r.wrong}>
-                    {(text) => (
-                      <p class="admin-rating-text">
-                        <strong>{m().reasonWrong}:</strong> {text()}
-                      </p>
-                    )}
-                  </Show>
-                  <Show when={r.right}>
-                    {(text) => (
-                      <p class="admin-rating-text">
-                        <strong>{m().reasonRight}:</strong> {text()}
-                      </p>
-                    )}
+                  <Show when={r.comment}>
+                    {(text) => <p class="admin-rating-text">{text()}</p>}
                   </Show>
                 </li>
               )}

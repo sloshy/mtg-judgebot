@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use judge_core::{
     Ambiguous, Card, CardId, CardRef, Citation, Context, DiscordOperator, EXAMPLE_PREFIX, Earlier,
-    FeedbackCategory, Freshness, JudgeError, Locale, ReplyDepth, ReplyRefused, RuleChunk, RuleId,
-    Ruling, Score, SourceOffer, Validated, Verdict, source,
+    Freshness, JudgeError, Locale, ReplyDepth, ReplyRefused, RuleChunk, RuleId, Ruling, Score,
+    SourceOffer, Validated, Verdict, source,
 };
 use nonempty::NonEmpty;
 
@@ -962,32 +962,28 @@ pub fn rating_label(locale: Locale, score: Score) -> &'static str {
     (catalog::messages(locale).rating_label)(score)
 }
 
-/// Ephemeral acknowledgement of a rating, naming its reason's category
-/// when it has one, and saying the reason is public when `public`
-/// (`JUDGE_PUBLIC_FEEDBACK`). An *Incorrect* one also names who reads the reasons,
+/// Ephemeral acknowledgement of a rating, saying who reads its comment
+/// when it was `commented`, and that the comment is public when `public`
+/// (`JUDGE_PUBLIC_FEEDBACK`). An *Incorrect* one also names who reads the comments,
 /// and, when the instance's source is on GitHub, links that repository's
 /// wrong-ruling issue form.
 #[must_use]
 pub fn rated(
     locale: Locale,
     score: Score,
-    category: Option<FeedbackCategory>,
+    commented: bool,
     is_judge: bool,
     offer: &SourceOffer,
     operator: &DiscordOperator,
     public: bool,
 ) -> String {
     let m = catalog::messages(locale);
-    let rated = if public && category.is_some() {
-        m.rated_public
+    let label = rating_label(locale, score);
+    let mut out = if public && commented {
+        (m.rated_public)(label, is_judge)
     } else {
-        m.rated
+        (m.rated)(label, commented, is_judge)
     };
-    let mut out = rated(
-        rating_label(locale, score),
-        category.map(m.category_label),
-        is_judge,
-    );
     if matches!(score, Score::Incorrect) {
         let _ = write!(
             out,
@@ -1004,23 +1000,20 @@ pub fn rated(
 /// "You already rated this…": the rater's `earlier` rating and the `new`
 /// one they clicked, above Replace and Keep.
 #[must_use]
-pub fn replace_prompt(locale: Locale, earlier: Earlier, new: Score) -> String {
+pub fn replace_prompt(locale: Locale, earlier: &Earlier, new: Score) -> String {
     let m = catalog::messages(locale);
     (m.replace_prompt)(
         rating_label(locale, earlier.score),
-        earlier.category.map(m.category_label),
+        earlier.commented(),
         rating_label(locale, new),
     )
 }
 
 /// After Keep: the rating the rater has on record now.
 #[must_use]
-pub fn on_record(locale: Locale, now: Earlier) -> String {
+pub fn on_record(locale: Locale, now: &Earlier) -> String {
     let m = catalog::messages(locale);
-    (m.on_record)(
-        rating_label(locale, now.score),
-        now.category.map(m.category_label),
-    )
+    (m.on_record)(rating_label(locale, now.score), now.commented())
 }
 
 /// The wrong-ruling issue form of the repository this instance's source is
@@ -2154,10 +2147,6 @@ mod tests {
     #[test]
     fn labels() {
         assert_eq!(rating_label(Locale::En, Score::Incorrect), "Incorrect");
-        assert_eq!(
-            rating_label(Locale::En, Score::Partial),
-            "Partially correct"
-        );
         assert_eq!(rating_label(Locale::En, Score::Correct), "Correct");
         assert_eq!(button_label("  Dark Confidant "), "Dark Confidant");
         let long = "Asmoranomardicadaistinaculdacar ".repeat(4);
@@ -2484,7 +2473,7 @@ mod info_tests {
             calls: 0,
         });
         assert!(
-            with_reasons.starts_with("Deleted your 2 ratings with their reasons."),
+            with_reasons.starts_with("Deleted your 2 ratings with their comments."),
             "{with_reasons}"
         );
         assert_eq!(
@@ -2534,19 +2523,24 @@ mod lookup_tests {
     #[test]
     fn only_an_incorrect_rating_says_where_to_report_it() -> Res {
         let (offer, op) = (offer("https://github.com/someone/fork")?, operator()?);
-        assert!(
-            rated(Locale::En, Score::Correct, None, true, &offer, &op, false).contains("judge")
-        );
-        assert!(
-            !rated(Locale::En, Score::Correct, None, false, &offer, &op, false).contains("judge")
-        );
-        for score in [Score::Correct, Score::Partial] {
-            assert!(!rated(Locale::En, score, None, false, &offer, &op, false).contains("a_judge"));
-        }
+        let correct = |commented, judge, public| {
+            rated(
+                Locale::En,
+                Score::Correct,
+                commented,
+                judge,
+                &offer,
+                &op,
+                public,
+            )
+        };
+        assert!(correct(false, true, false).contains("judge"));
+        assert!(!correct(false, false, false).contains("judge"));
+        assert!(!correct(true, false, false).contains("a_judge"));
         let wrong = rated(
             Locale::En,
             Score::Incorrect,
-            Some(FeedbackCategory::WrongCard),
+            true,
             false,
             &offer,
             &op,
@@ -2554,24 +2548,23 @@ mod lookup_tests {
         );
         assert!(wrong.contains("`@a_judge`"), "{wrong}");
         assert!(!wrong.contains("public"), "{wrong}");
-        let public = rated(
-            Locale::En,
-            Score::Incorrect,
-            Some(FeedbackCategory::WrongCard),
-            false,
-            &offer,
-            &op,
-            true,
-        );
+        assert!(wrong.contains("reads your comment"), "{wrong}");
+        for score in [Score::Incorrect, Score::Correct] {
+            let public = rated(Locale::En, score, true, false, &offer, &op, true);
+            assert!(
+                public.contains("public web page without your name"),
+                "{public}"
+            );
+            let bare = rated(Locale::En, score, false, false, &offer, &op, true);
+            assert!(
+                !bare.contains("public") && !bare.contains("your comment"),
+                "a rating without a comment has nothing to show: {bare}"
+            );
+        }
         assert!(
-            public.contains("public web page without your name"),
-            "{public}"
+            wrong.contains("Recorded your rating: Incorrect."),
+            "{wrong}"
         );
-        assert!(
-            !rated(Locale::En, Score::Correct, None, false, &offer, &op, true).contains("public"),
-            "a Correct has no reason to show"
-        );
-        assert!(wrong.contains("Incorrect (Wrong card)"), "{wrong}");
         assert!(
             wrong
                 .contains("<https://github.com/someone/fork/issues/new?template=wrong_answer.yml>"),
@@ -2587,31 +2580,32 @@ mod lookup_tests {
     fn keep_reads_back_the_rating_on_record() {
         let now = Earlier {
             score: Score::Incorrect,
-            category: Some(FeedbackCategory::WrongCard),
+            comment: Some("no".to_owned()),
         };
         assert_eq!(
-            on_record(Locale::En, now),
-            "Nothing changed. Your rating on record: **Incorrect** (Wrong card)."
+            on_record(Locale::En, &now),
+            "Nothing changed. Your rating on record: **Incorrect**, with your comment."
         );
     }
 
     #[test]
     fn the_replace_prompt_names_both_ratings() {
+        // Replacing drops the comment too, so the prompt says there is one.
         let earlier = Earlier {
-            score: Score::Partial,
-            category: Some(FeedbackCategory::WrongCard),
-        };
-        assert_eq!(
-            replace_prompt(Locale::En, earlier, Score::Incorrect),
-            "You already rated this answer **Partially correct** (Wrong card). Replace it with \
-             **Incorrect**?"
-        );
-        let legacy = Earlier {
             score: Score::Incorrect,
-            category: None,
+            comment: Some("no".to_owned()),
         };
         assert_eq!(
-            replace_prompt(Locale::En, legacy, Score::Correct),
+            replace_prompt(Locale::En, &earlier, Score::Correct),
+            "You already rated this answer **Incorrect**, with a comment. Replace both with \
+             **Correct**?"
+        );
+        let bare = Earlier {
+            score: Score::Incorrect,
+            comment: None,
+        };
+        assert_eq!(
+            replace_prompt(Locale::En, &bare, Score::Correct),
             "You already rated this answer **Incorrect**. Replace it with **Correct**?"
         );
     }
@@ -2644,7 +2638,7 @@ mod lookup_tests {
         let wrong = rated(
             Locale::En,
             Score::Incorrect,
-            None,
+            false,
             false,
             &offer("https://gitlab.com/someone/fork")?,
             &operator()?,

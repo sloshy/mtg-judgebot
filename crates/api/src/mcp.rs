@@ -352,6 +352,7 @@ mod gate_tests {
             "queue_show",
             "queue_resolve",
             "queue_dismiss",
+            "queue_tag",
             "judge",
         ] {
             assert!(admin.contains(&t.to_owned()), "{t} missing: {admin:?}");

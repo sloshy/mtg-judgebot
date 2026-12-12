@@ -1,11 +1,18 @@
-//! Ratings with reasons (#27, D38): what a rater says about an answer, and
-//! the operator's work queue those reasons arrive in.
+//! Ratings and feedback (#27, D38, D50): what a rater says about an answer,
+//! and the operator's work queue their words arrive in.
 //!
-//! A rating is one of three, and only the two that find fault carry a
-//! [`Reason`]: [`Rating::Correct`] has no field to put one in, so a "Correct,
-//! because…" cannot be built, stored or shown. The reason is for the
-//! operator, never the model: it reaches the feedback queue beside the call's
-//! question, answer, citations and cards, and nothing in retrieval reads it.
+//! A rating is a verdict, Correct or Incorrect ([`Score`]), and optionally a
+//! comment in the rater's words ([`Rating`]). Either verdict takes one: a
+//! Correct can say what the answer should also have mentioned. The comment
+//! is for the operator, never the answering model: it reaches the feedback
+//! queue beside the call's question, answer, citations and cards, and
+//! nothing in retrieval reads it.
+//!
+//! A comment is filed under one or more [`FeedbackTag`]s ([`Tags`]), by the
+//! tagging model or by the operator. The tags sort the queue and keep spam,
+//! harassment and junk off the public pages; they never change a rating's
+//! score. (A rating given before 3.0 carries the one its rater chose,
+//! [`TaggedBy::Rater`].)
 //!
 //! A rater is a Discord user or a web browser session ([`Rater`]); only a
 //! Discord rating shapes retrieval (`calls_rated`, D10).
@@ -19,8 +26,8 @@ use uuid::Uuid;
 
 use crate::Score;
 
-/// The longest "what's wrong" or "the right answer", in characters.
-pub const FEEDBACK_TEXT_MAX_CHARS: usize = 1000;
+/// The longest comment a rater may write, in characters.
+pub const FEEDBACK_TEXT_MAX_CHARS: usize = 2000;
 /// The longest name a web rater may give, in characters.
 pub const WEB_NAME_MAX_CHARS: usize = 100;
 /// The longest user agent kept, in characters; a longer one is cut.
@@ -33,71 +40,172 @@ pub const FIXED_BY_MAX_CHARS: usize = 200;
 /// user id is all digits, so the two can never collide.
 pub const WEB_RATER_PREFIX: &str = "web:";
 
-/// What kind of problem a rater found. Exhaustive: the Discord form's
-/// options, the stored `ratings.category` and the queue's filter are all
-/// this list.
+/// What a rater's comment is about, or what kind of text it is (D50). A
+/// comment carries one or more ([`Tags`]): the tagging model's reading of
+/// it, or the operator's. Exhaustive: the stored `ratings.tags`, the
+/// queue's filter and the model's output schema are all this list, and
+/// each variant's description is what the model reads.
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
 )]
 #[serde(rename_all = "snake_case")]
-pub enum FeedbackCategory {
-    /// The answer reached the wrong conclusion.
-    WrongConclusion,
-    /// It answered only part of the question.
-    MissedPart,
-    /// A citation does not support what the answer says.
+pub enum FeedbackTag {
+    /// The comment says the answer, or part of it, is wrong, and may say
+    /// what is right.
+    Correction,
+    /// The comment adds something the answer left out (a rule, an example,
+    /// a caveat) without saying the answer is wrong.
+    AdditionalContext,
+    /// The comment says a citation does not support what the answer says,
+    /// or quotes the wrong rule or ruling.
     BadCitation,
-    /// It was about the wrong card.
+    /// The comment says the answer is about a different card than the one
+    /// asked about.
     WrongCard,
-    /// It misread what was asked.
+    /// The comment says the answer misread what was asked.
     MisreadQuestion,
-    /// It refused a question it should have answered.
+    /// The comment says the question was refused or left unanswered when
+    /// it should have been answered.
     WrongRefusal,
-    /// It is out of date (a newer CR, an erratum).
+    /// The comment says the answer is out of date: a newer rules release,
+    /// an erratum, a change to a banned list.
     Outdated,
-    /// Anything else.
+    /// Advertising, links or repeated text posted to fill the queue, with
+    /// nothing to say about the answer.
+    Spam,
+    /// Abuse, threats or slurs aimed at a person or a group.
+    Harassment,
+    /// Text that says nothing: keys mashed, a sentence left unfinished, a
+    /// single stray word.
+    Junk,
+    /// A comment about the answer that none of the others describes.
     Other,
 }
 
-impl FeedbackCategory {
-    /// Every category, in the order the form lists them.
-    pub const ALL: [Self; 8] = [
-        Self::WrongConclusion,
-        Self::MissedPart,
+impl FeedbackTag {
+    /// Every tag, in the order the queue lists them.
+    pub const ALL: [Self; 11] = [
+        Self::Correction,
+        Self::AdditionalContext,
         Self::BadCitation,
         Self::WrongCard,
         Self::MisreadQuestion,
         Self::WrongRefusal,
         Self::Outdated,
+        Self::Spam,
+        Self::Harassment,
+        Self::Junk,
         Self::Other,
     ];
 
-    /// The stored id (`ratings.category`), equal to the serde name, at most
-    /// 16 ASCII characters (it travels in Discord custom ids).
+    /// The three that say a comment is not feedback on the answer: the
+    /// queue leaves them out unless asked, and the public pages never show
+    /// them.
+    pub const UNWANTED: [Self; 3] = [Self::Spam, Self::Harassment, Self::Junk];
+
+    /// The stored id (an entry of `ratings.tags`), equal to the serde name.
     #[must_use]
     pub const fn id(self) -> &'static str {
         match self {
-            Self::WrongConclusion => "wrong_conclusion",
-            Self::MissedPart => "missed_part",
+            Self::Correction => "correction",
+            Self::AdditionalContext => "additional_context",
             Self::BadCitation => "bad_citation",
             Self::WrongCard => "wrong_card",
             Self::MisreadQuestion => "misread_question",
             Self::WrongRefusal => "wrong_refusal",
             Self::Outdated => "outdated",
+            Self::Spam => "spam",
+            Self::Harassment => "harassment",
+            Self::Junk => "junk",
             Self::Other => "other",
         }
     }
 
-    /// The category whose id is `id`.
+    /// The tag whose id is `id`.
     #[must_use]
     pub fn parse(id: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|c| c.id() == id)
+        Self::ALL.into_iter().find(|t| t.id() == id)
+    }
+
+    /// Whether it is one of [`Self::UNWANTED`].
+    #[must_use]
+    pub const fn unwanted(self) -> bool {
+        matches!(self, Self::Spam | Self::Harassment | Self::Junk)
     }
 }
 
-impl fmt::Display for FeedbackCategory {
+impl fmt::Display for FeedbackTag {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.id())
+    }
+}
+
+/// The tags on one comment: at least one, each once, in
+/// [`FeedbackTag::ALL`]'s order. "Tagged, with nothing" cannot be built.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
+#[serde(transparent)]
+pub struct Tags(Vec<FeedbackTag>);
+
+impl Tags {
+    /// `tags` in order and without repeats; `None` when there are none.
+    #[must_use]
+    pub fn new(tags: impl IntoIterator<Item = FeedbackTag>) -> Option<Self> {
+        let mut tags: Vec<FeedbackTag> = tags.into_iter().collect();
+        tags.sort_unstable();
+        tags.dedup();
+        (!tags.is_empty()).then_some(Self(tags))
+    }
+
+    /// The tags.
+    #[must_use]
+    pub fn as_slice(&self) -> &[FeedbackTag] {
+        &self.0
+    }
+
+    /// Their stored ids, in order.
+    #[must_use]
+    pub fn ids(&self) -> Vec<&'static str> {
+        self.0.iter().map(|t| t.id()).collect()
+    }
+
+    /// Whether any is [`FeedbackTag::unwanted`].
+    #[must_use]
+    pub fn unwanted(&self) -> bool {
+        self.0.iter().any(|t| t.unwanted())
+    }
+}
+
+/// Who a comment's tags are from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TaggedBy {
+    /// The rater, who chose one themselves: a rating given before 3.0,
+    /// when the form had a menu. Nothing writes it now.
+    Rater,
+    /// The tagging model.
+    Model,
+    /// The operator, in the queue. The model never tags over these.
+    Operator,
+}
+
+impl TaggedBy {
+    /// Every tagger.
+    pub const ALL: [Self; 3] = [Self::Rater, Self::Model, Self::Operator];
+
+    /// The stored id (`ratings.tagged_by`), equal to the serde name.
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Rater => "rater",
+            Self::Model => "model",
+            Self::Operator => "operator",
+        }
+    }
+
+    /// The tagger whose id is `id`.
+    #[must_use]
+    pub fn parse(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|t| t.id() == id)
     }
 }
 
@@ -146,13 +254,12 @@ fn typed(s: &str) -> bool {
         .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
 }
 
-/// "What's wrong" or "the right answer": trimmed, 1 to
-/// [`FEEDBACK_TEXT_MAX_CHARS`] characters, no control characters but line
-/// breaks and tabs. A blank field is no text at all
-/// ([`FeedbackText::optional`]), never an empty one.
+/// A rater's comment: trimmed, 1 to [`FEEDBACK_TEXT_MAX_CHARS`] characters, no
+/// control characters but line breaks and tabs. A blank field is no text at
+/// all ([`FeedbackText::optional`]), never an empty one.
 #[nutype(
     sanitize(trim),
-    validate(not_empty, len_char_max = 1000, predicate = typed),
+    validate(not_empty, len_char_max = 2000, predicate = typed),
     derive(Clone, Debug, Display, Serialize, Deserialize, PartialEq, Eq, AsRef)
 )]
 pub struct FeedbackText(String);
@@ -200,88 +307,30 @@ fn optional<T>(
     make(trimmed).map(Some).ok_or(BadText::Control)
 }
 
-/// The reason a rater gave for a rating that finds fault: a category, and
-/// optionally what is wrong and what the right answer is.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Reason {
-    /// What kind of problem.
-    pub category: FeedbackCategory,
-    /// What is wrong, in the rater's words.
-    pub wrong: Option<FeedbackText>,
-    /// The right answer, in the rater's words.
-    pub right: Option<FeedbackText>,
-}
-
-/// A rating that finds fault, the two that take a [`Reason`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum Fault {
-    /// Partially correct.
-    Partial,
-    /// Incorrect.
-    Incorrect,
-}
-
-impl Fault {
-    /// The score it stands for.
-    #[must_use]
-    pub const fn score(self) -> Score {
-        match self {
-            Self::Partial => Score::Partial,
-            Self::Incorrect => Score::Incorrect,
-        }
-    }
-
-    /// The fault `score` is, `None` for [`Score::Correct`].
-    #[must_use]
-    pub const fn of(score: Score) -> Option<Self> {
-        match score {
-            Score::Partial => Some(Self::Partial),
-            Score::Incorrect => Some(Self::Incorrect),
-            Score::Correct => None,
-        }
-    }
-}
-
-/// One rater's rating of a call. Only the faulting two carry a reason, so
-/// "Correct with a reason" cannot be built.
+/// One rater's rating of a call: the verdict, and the comment they wrote
+/// with it, if any.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Rating {
-    /// The answer was right.
-    Correct,
-    /// Partially right, and why.
-    Partial(Reason),
-    /// Wrong, and why.
-    Incorrect(Reason),
+pub struct Rating {
+    /// Correct or Incorrect.
+    pub score: Score,
+    /// What the rater wrote: why, or what the answer should also have said.
+    pub comment: Option<FeedbackText>,
 }
 
 impl Rating {
-    /// `fault` with `reason`.
+    /// `score` with no comment.
     #[must_use]
-    pub const fn faulted(fault: Fault, reason: Reason) -> Self {
-        match fault {
-            Fault::Partial => Self::Partial(reason),
-            Fault::Incorrect => Self::Incorrect(reason),
+    pub const fn bare(score: Score) -> Self {
+        Self {
+            score,
+            comment: None,
         }
     }
 
-    /// The score.
+    /// `score` with `comment`.
     #[must_use]
-    pub const fn score(&self) -> Score {
-        match self {
-            Self::Correct => Score::Correct,
-            Self::Partial(_) => Score::Partial,
-            Self::Incorrect(_) => Score::Incorrect,
-        }
-    }
-
-    /// The reason, for a rating that finds fault.
-    #[must_use]
-    pub const fn reason(&self) -> Option<&Reason> {
-        match self {
-            Self::Correct => None,
-            Self::Partial(r) | Self::Incorrect(r) => Some(r),
-        }
+    pub const fn new(score: Score, comment: Option<FeedbackText>) -> Self {
+        Self { score, comment }
     }
 }
 
@@ -393,40 +442,49 @@ impl Rater {
     }
 }
 
-/// A rater's rating of a call as stored, for "you already rated this…".
-/// A rating from before reasons existed has a fault and no category.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A rater's rating of a call as stored, for "you already rated this…" and
+/// for the comment form, which opens on the comment already there.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Earlier {
     /// The score.
     pub score: Score,
-    /// The reason's category, when one was given.
-    pub category: Option<FeedbackCategory>,
+    /// Its comment, which replacing the rating would drop. As stored: one
+    /// merged from a rating given before 3.0 may be two characters past
+    /// [`FEEDBACK_TEXT_MAX_CHARS`].
+    pub comment: Option<String>,
+}
+
+impl Earlier {
+    /// Whether it has a comment.
+    #[must_use]
+    pub const fn commented(&self) -> bool {
+        self.comment.is_some()
+    }
 }
 
 /// What a click on a rating button leads to ([`next_step`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Next {
     /// The same Correct is already recorded: say so, change nothing.
     AlreadyRecorded,
-    /// The rater has another rating, or a fault they may want to restate:
-    /// ask before replacing it.
+    /// The rater has another rating, or an Incorrect they may want to
+    /// restate: ask before replacing it.
     Confirm(Earlier),
     /// Record Correct.
     Record,
-    /// Ask for the reason of this fault.
-    Form(Fault),
+    /// Open the Incorrect form, where the rater may say why.
+    Form,
 }
 
 /// What clicking `clicked` leads to, given the rater's `earlier` rating of
 /// the call. A rating is replaced only after a confirmation, and Correct
 /// twice is no change at all.
 #[must_use]
-pub fn next_step(clicked: Score, earlier: Option<Earlier>) -> Next {
-    match (earlier, Fault::of(clicked)) {
-        (Some(e), None) if e.score == Score::Correct => Next::AlreadyRecorded,
-        (Some(e), _) => Next::Confirm(e),
-        (None, None) => Next::Record,
-        (None, Some(fault)) => Next::Form(fault),
+pub fn next_step(clicked: Score, earlier: Option<&Earlier>) -> Next {
+    match (earlier, clicked) {
+        (Some(e), Score::Correct) if e.score == Score::Correct => Next::AlreadyRecorded,
+        (Some(e), _) => Next::Confirm(e.clone()),
+        (None, clicked) => replace_step(clicked),
     }
 }
 
@@ -434,9 +492,9 @@ pub fn next_step(clicked: Score, earlier: Option<Earlier>) -> Next {
 /// them.
 #[must_use]
 pub const fn replace_step(clicked: Score) -> Next {
-    match Fault::of(clicked) {
-        None => Next::Record,
-        Some(fault) => Next::Form(fault),
+    match clicked {
+        Score::Correct => Next::Record,
+        Score::Incorrect => Next::Form,
     }
 }
 
@@ -444,7 +502,7 @@ pub const fn replace_step(clicked: Score) -> Next {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum QueueStatus {
-    /// Waiting for the operator (new, or reopened by a replaced reason).
+    /// Waiting for the operator (new, or reopened by a replaced comment).
     Open,
     /// The operator fixed it (a note, an alias, a prompt change…).
     Resolved,
@@ -548,20 +606,50 @@ mod tests {
     use super::*;
 
     #[test]
-    fn category_ids_round_trip_and_fit_a_custom_id() {
-        for c in FeedbackCategory::ALL {
-            assert_eq!(FeedbackCategory::parse(c.id()), Some(c));
-            assert!(c.id().len() <= 16 && c.id().is_ascii(), "{c}");
-            let json = serde_json::to_value(c).ok();
-            assert_eq!(json.as_ref().and_then(|v| v.as_str()), Some(c.id()));
-        }
-        assert_eq!(FeedbackCategory::parse("WRONG_CARD"), None);
+    fn stored_ids_round_trip() {
         for s in QueueStatus::ALL {
             assert_eq!(QueueStatus::parse(s.id()), Some(s));
         }
         for k in RaterKind::ALL {
             assert_eq!(RaterKind::parse(k.id()), Some(k));
         }
+        for by in TaggedBy::ALL {
+            assert_eq!(TaggedBy::parse(by.id()), Some(by));
+            let json = serde_json::to_value(by).ok();
+            assert_eq!(json.as_ref().and_then(|v| v.as_str()), Some(by.id()));
+        }
+        assert_eq!(TaggedBy::parse("Model"), None);
+    }
+
+    #[test]
+    fn tag_ids_round_trip() {
+        for t in FeedbackTag::ALL {
+            assert_eq!(FeedbackTag::parse(t.id()), Some(t));
+            let json = serde_json::to_value(t).ok();
+            assert_eq!(json.as_ref().and_then(|v| v.as_str()), Some(t.id()));
+            assert_eq!(t.unwanted(), FeedbackTag::UNWANTED.contains(&t), "{t}");
+        }
+        assert_eq!(FeedbackTag::parse("SPAM"), None);
+        assert_eq!(FeedbackTag::parse("wrong_conclusion"), None);
+    }
+
+    #[test]
+    fn tags_are_never_empty_and_hold_each_once_in_order() {
+        assert_eq!(Tags::new([]), None);
+        let tags = Tags::new([
+            FeedbackTag::Junk,
+            FeedbackTag::Correction,
+            FeedbackTag::Junk,
+        ]);
+        assert_eq!(
+            tags.as_ref().map(Tags::ids),
+            Some(vec!["correction", "junk"])
+        );
+        assert_eq!(tags.as_ref().map(Tags::unwanted), Some(true));
+        let fine = Tags::new([FeedbackTag::Other]);
+        assert_eq!(fine.as_ref().map(Tags::unwanted), Some(false));
+        let json = fine.and_then(|t| serde_json::to_value(t).ok());
+        assert_eq!(json, Some(serde_json::json!(["other"])));
     }
 
     #[test]
@@ -605,51 +693,59 @@ mod tests {
     }
 
     #[test]
-    fn only_a_fault_carries_a_reason() {
-        let reason = Reason {
-            category: FeedbackCategory::WrongCard,
-            wrong: None,
-            right: None,
-        };
-        assert_eq!(Rating::Correct.reason(), None);
-        let r = Rating::faulted(Fault::Partial, reason.clone());
-        assert_eq!(r.score(), Score::Partial);
-        assert_eq!(r.reason(), Some(&reason));
-        assert_eq!(Fault::of(Score::Correct), None);
-        assert_eq!(
-            Fault::of(Score::Incorrect).map(Fault::score),
-            Some(Score::Incorrect)
-        );
+    fn either_verdict_takes_a_comment() {
+        let comment = FeedbackText::optional("also 702.19b").ok().flatten();
+        assert!(comment.is_some());
+        for score in [Score::Correct, Score::Incorrect] {
+            assert_eq!(Rating::bare(score).comment, None);
+            let r = Rating::new(score, comment.clone());
+            assert_eq!((r.score, r.comment), (score, comment.clone()));
+        }
     }
 
     /// The decision table: Correct twice is no change; any other earlier
-    /// rating asks first; nothing earlier records Correct or asks the reason.
+    /// rating asks first; nothing earlier records Correct or opens the
+    /// Incorrect form.
     #[test]
     fn a_click_records_asks_or_confirms() {
-        let earlier = |score, category| Some(Earlier { score, category });
+        let earlier = |score, comment: Option<&str>| Earlier {
+            score,
+            comment: comment.map(str::to_owned),
+        };
         let correct = earlier(Score::Correct, None);
-        let wrong_card = earlier(Score::Partial, Some(FeedbackCategory::WrongCard));
-        let legacy = earlier(Score::Incorrect, None);
-        assert_eq!(next_step(Score::Correct, correct), Next::AlreadyRecorded);
-        for clicked in [Score::Partial, Score::Incorrect] {
-            assert!(matches!(next_step(clicked, correct), Next::Confirm(_)));
-        }
-        for e in [wrong_card, legacy] {
-            for clicked in [Score::Correct, Score::Partial, Score::Incorrect] {
-                assert!(
-                    matches!(next_step(clicked, e), Next::Confirm(x) if Some(x) == e),
+        let explained = earlier(Score::Incorrect, Some("no"));
+        let incorrect = earlier(Score::Incorrect, None);
+        assert!(explained.commented() && !incorrect.commented());
+        assert_eq!(
+            next_step(Score::Correct, Some(&correct)),
+            Next::AlreadyRecorded
+        );
+        // A Correct clicked again changes nothing, comment or not: the
+        // click carries none, so it must not drop the one on record.
+        assert_eq!(
+            next_step(
+                Score::Correct,
+                Some(&earlier(Score::Correct, Some("also 702.19b")))
+            ),
+            Next::AlreadyRecorded
+        );
+        assert!(matches!(
+            next_step(Score::Incorrect, Some(&correct)),
+            Next::Confirm(_)
+        ));
+        for e in [explained, incorrect] {
+            for clicked in [Score::Correct, Score::Incorrect] {
+                assert_eq!(
+                    next_step(clicked, Some(&e)),
+                    Next::Confirm(e.clone()),
                     "{clicked:?} over {e:?}"
                 );
             }
         }
         assert_eq!(next_step(Score::Correct, None), Next::Record);
-        assert_eq!(next_step(Score::Partial, None), Next::Form(Fault::Partial));
-        assert_eq!(
-            next_step(Score::Incorrect, None),
-            Next::Form(Fault::Incorrect)
-        );
+        assert_eq!(next_step(Score::Incorrect, None), Next::Form);
         assert_eq!(replace_step(Score::Correct), Next::Record);
-        assert_eq!(replace_step(Score::Incorrect), Next::Form(Fault::Incorrect));
+        assert_eq!(replace_step(Score::Incorrect), Next::Form);
     }
 
     #[test]

@@ -1433,18 +1433,36 @@ impl Context {
     }
 }
 
-/// A rating: 1 incorrect, 2 partially correct, 3 correct.
+/// A rating's verdict, stored as 1 (incorrect) or 3 (correct): the ends of
+/// the scale the crowd's mean is taken on, whose prior is the 2 between
+/// them (D10). Ratings had a Partially correct there before 3.0, whose
+/// migration made each one Incorrect.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Score {
     /// The answer was wrong.
     Incorrect = 1,
-    /// The answer was partially right.
-    Partial = 2,
     /// The answer was right.
     Correct = 3,
 }
 
 impl Score {
+    /// The verdict a stored `ratings.score` is, `None` for a number that
+    /// is neither.
+    #[must_use]
+    pub const fn stored(score: i16) -> Option<Self> {
+        match score {
+            1 => Some(Self::Incorrect),
+            3 => Some(Self::Correct),
+            _ => None,
+        }
+    }
+
+    /// The number it is stored as.
+    #[must_use]
+    pub const fn as_stored(self) -> i16 {
+        self as i16
+    }
+
     /// Bayesian-smoothed mean: prior 2.0 with weight 3 (ARCHITECTURE.md §4).
     #[must_use]
     pub fn smoothed_mean(scores: &[Score]) -> f32 {
@@ -1719,7 +1737,7 @@ pub struct FailedCall {
 /// What `/forget` removed ([`crate::CallStore::forget_user`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Forgotten {
-    /// Ratings deleted, with their reasons.
+    /// Ratings deleted, with their comments.
     pub ratings: u64,
     /// Their feedback-queue items deleted (the operator's notes on them
     /// included).

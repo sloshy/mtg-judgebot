@@ -31,8 +31,8 @@ pub use category::{Category, UnknownCategory};
 pub use domain::*;
 pub use error::JudgeError;
 pub use feedback::{
-    Close, Closing, Earlier, Fault, FeedbackCategory, FeedbackText, FixedBy, Next, QueueNote,
-    QueueStatus, Rater, RaterId, RaterKind, Rating, Reason, UserAgent, WebName,
+    Close, Closing, Earlier, FeedbackTag, FeedbackText, FixedBy, Next, QueueNote, QueueStatus,
+    Rater, RaterId, RaterKind, Rating, TaggedBy, Tags, UserAgent, WebName,
 };
 pub use freshness::Freshness;
 pub use judge::{
@@ -46,7 +46,8 @@ pub use operator::{
 };
 pub use origin::{Asker, HistoryScope, Interface, Origin, Visibility};
 pub use ports::{
-    CallStore, Embedder, Extractor, InputKind, Rated, RatedNew, Resolver, Retriever, Synthesizer,
+    CallStore, Commented, Embedder, Extractor, InputKind, Rated, RatedNew, Resolver, Retriever,
+    Synthesizer,
 };
 pub use preview::{CardStatus, Coverage, Gap, Release, Upcoming};
 pub use reply::{

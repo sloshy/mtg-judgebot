@@ -1408,19 +1408,19 @@ code {
   margin: 0;
 }
 
-.reasons {
+.comments {
   margin-top: 8px;
   font-size: 0.875rem;
 }
 
-.reasons-title {
+.comments-title {
   margin: 0 0 4px;
   color: var(--muted);
   font-size: 0.8125rem;
   font-weight: 600;
 }
 
-.reasons ul {
+.comments ul {
   list-style: none;
   margin: 0;
   padding: 0;
@@ -1429,16 +1429,16 @@ code {
   background: var(--surface);
 }
 
-.reason {
+.comment {
   padding: 8px 12px;
   overflow-wrap: anywhere;
 }
 
-.reason + .reason {
+.comment + .comment {
   border-top: 1px solid var(--line);
 }
 
-.reasons p {
+.comments p {
   margin: 0;
   white-space: pre-wrap;
 }

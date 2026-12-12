@@ -43,8 +43,9 @@ pub const EN: Messages = Messages {
 | stats [--days N | --from YYYY-MM-DD] [--to YYYY-MM-DD] [--interface I] [--asker A] [--model M] \
 | failures [--limit N] \
 | calls [--interface I] [--asker A] [--model M] [--private | --public] [--search Q] [--cursor C] \
-| call <id> | queue [--status S] [--category C] [--interface I] [--rater R] [--cursor C] \
+| call <id> | queue [--status S] [--tag T] [--unwanted] [--interface I] [--rater R] [--cursor C] \
 | queue-show <item> | queue-resolve <item> --note N [--fixed-by F] | queue-dismiss <item> --note N \
+| queue-tag <item> <tag>.. [--seen T] \
 | admin-url>",
 };
 

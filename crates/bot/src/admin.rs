@@ -18,7 +18,8 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use anyhow::Context as _;
 use judge_core::{
-    CallId, CardId, CardRef, Citation, Confidence, FeedbackCategory, JudgeError, RaterKind, Source,
+    CallId, CardId, CardRef, Citation, Confidence, FeedbackTag, JudgeError, RaterKind, Source,
+    TaggedBy,
 };
 use judge_llm::ApiKey;
 use schemars::JsonSchema;
@@ -352,19 +353,18 @@ pub struct RatingRow {
     pub kind: RaterKind,
     /// The name a web rater gave.
     pub name: Option<String>,
-    /// `correct`, `partial` or `incorrect`.
+    /// `correct` or `incorrect`.
     pub score: String,
     /// Whether the rater held the judge role.
     pub judge: bool,
     /// When, RFC 3339 UTC.
     pub at: String,
-    /// The reason's category, for a rating that finds fault and was given
-    /// one.
-    pub category: Option<FeedbackCategory>,
-    /// What is wrong, in the rater's words.
-    pub wrong: Option<String>,
-    /// The right answer, in the rater's words.
-    pub right: Option<String>,
+    /// What the rater wrote, if anything.
+    pub comment: Option<String>,
+    /// What the comment is filed under; empty until it is tagged.
+    pub tags: Vec<FeedbackTag>,
+    /// Who tagged it; `None` until it is tagged.
+    pub tagged_by: Option<TaggedBy>,
 }
 
 /// One billed request of a run.
@@ -653,7 +653,7 @@ pub async fn call(pool: &PgPool, id: CallId) -> Result<Option<(CallDetail, Names
         .collect();
     let ratings = sqlx::query!(
         r#"
-        SELECT user_id, rater_kind, web_name, score, is_judge, category, what_wrong, right_answer,
+        SELECT user_id, rater_kind, web_name, score, is_judge, comment, tags, tagged_by,
                to_char(ts AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "at!"
         FROM ratings WHERE call_id = $1 ORDER BY ts, user_id
         "#,
@@ -674,16 +674,15 @@ pub async fn call(pool: &PgPool, id: CallId) -> Result<Option<(CallDetail, Names
             score: crate::feedback::score_id(r.score)?.to_owned(),
             judge: r.is_judge,
             at: r.at,
-            category: r
-                .category
+            comment: r.comment,
+            tags: crate::feedback::stored_tags(r.tags.as_deref())?,
+            tagged_by: r
+                .tagged_by
                 .as_deref()
-                .map(|c| {
-                    FeedbackCategory::parse(c)
-                        .ok_or_else(|| bad_row(format!("ratings.category {c:?}")))
+                .map(|t| {
+                    TaggedBy::parse(t).ok_or_else(|| bad_row(format!("ratings.tagged_by {t:?}")))
                 })
                 .transpose()?,
-            wrong: r.what_wrong,
-            right: r.right_answer,
         })
         };
         row()
@@ -988,7 +987,7 @@ mod tests {
         pool: PgPool,
     ) -> anyhow::Result<()> {
         // What a newer build's migration could relax.
-        sqlx::query("ALTER TABLE ratings DROP CONSTRAINT ratings_category_check")
+        sqlx::query("ALTER TABLE ratings DROP CONSTRAINT ratings_tags_check")
             .execute(&pool)
             .await?;
         let good = stored_call(&pool, 30, "web", None, false, "good").await?;
@@ -997,13 +996,14 @@ mod tests {
             .bind(bad)
             .execute(&pool)
             .await?;
-        for (user, category) in [("7", "wrong_card"), ("8", "a_newer_category")] {
+        for (user, tag) in [("7", "wrong_card"), ("8", "a_newer_tag")] {
             sqlx::query(
-                "INSERT INTO ratings (call_id, user_id, score, category) VALUES ($1, $2, 1, $3)",
+                "INSERT INTO ratings (call_id, user_id, score, comment, commented_at, tags, \
+                 tagged_by, tagged_at) VALUES ($1, $2, 1, 'no', now(), ARRAY[$3], 'model', now())",
             )
             .bind(good)
             .bind(user)
-            .bind(category)
+            .bind(tag)
             .execute(&pool)
             .await?;
         }

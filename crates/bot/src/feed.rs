@@ -19,7 +19,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::LazyLock;
 
 use judge_core::{
-    CallId, CardId, CardRef, CardStatus, Citation, Confidence, Depth, FeedbackCategory, Interface,
+    CallId, CardId, CardRef, CardStatus, Citation, Confidence, Depth, FeedbackTag, Interface,
     JudgeError, RaterKind, RulingKey, Score, Source,
 };
 use regex::Regex;
@@ -312,54 +312,60 @@ pub struct Ratings {
 pub struct Counts {
     /// Rated correct.
     pub correct: u32,
-    /// Rated partially correct.
-    pub partial: u32,
     /// Rated incorrect.
     pub incorrect: u32,
 }
 
-/// One rater's reason, as the public may read it when the operator sets
+/// What one rater wrote, as the public may read it when the operator sets
 /// `JUDGE_PUBLIC_FEEDBACK=true`: what kind of rater (so a reader who hides
-/// web ratings hides their reasons too), the score and the reason, and
-/// nothing that names the rater: no user id, no name, no address.
+/// web ratings hides their comments too), the score, the comment and its
+/// tags, and nothing that names the rater: no user id, no name, no address.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct PublicReason {
+pub struct PublicComment {
     /// Discord or the web.
     pub rater_kind: RaterKind,
-    /// `partial` or `incorrect`.
+    /// `correct` or `incorrect`.
     pub score: &'static str,
-    /// What kind of problem.
-    pub category: FeedbackCategory,
-    /// What is wrong, in the rater's words (mentions reduced as the feed's).
-    pub wrong: Option<String>,
-    /// The right answer, likewise.
-    pub right: Option<String>,
+    /// The rater's comment (mentions reduced as the feed's).
+    pub comment: String,
+    /// What it is filed under; empty until it is tagged.
+    pub tags: Vec<FeedbackTag>,
 }
 
-/// A reason as the query reads it.
+/// A comment as the query reads it.
 #[derive(Deserialize)]
-struct StoredReason {
+struct StoredComment {
     kind: String,
     score: i16,
-    category: String,
-    wrong: Option<String>,
-    right: Option<String>,
+    comment: String,
+    tags: Option<Vec<String>>,
 }
 
-impl StoredReason {
-    fn public(self) -> Option<PublicReason> {
-        Some(PublicReason {
+impl StoredComment {
+    fn public(self) -> Option<PublicComment> {
+        Some(PublicComment {
             rater_kind: RaterKind::parse(&self.kind)?,
-            score: match self.score {
-                1 => "incorrect",
-                2 => "partial",
-                _ => return None,
+            score: match Score::stored(self.score)? {
+                Score::Incorrect => "incorrect",
+                Score::Correct => "correct",
             },
-            category: FeedbackCategory::parse(&self.category)?,
-            wrong: self.wrong.as_deref().map(public_text),
-            right: self.right.as_deref().map(public_text),
+            comment: public_text(&self.comment),
+            tags: self
+                .tags
+                .unwrap_or_default()
+                .iter()
+                .map(|t| FeedbackTag::parse(t))
+                .collect::<Option<_>>()?,
         })
     }
+}
+
+/// The ids of the tags a comment is never shown publicly under.
+fn unwanted_ids() -> Vec<String> {
+    FeedbackTag::UNWANTED
+        .iter()
+        .map(|t| t.id().to_owned())
+        .collect()
 }
 
 /// A rater's words as the public reads them: user, role and channel
@@ -372,10 +378,10 @@ fn public_text(text: &str) -> String {
         .replace("@here", "@\u{200b}here")
 }
 
-/// Whether the public reads carry raters' reasons
+/// Whether the public reads carry raters' comments
 /// (`JUDGE_PUBLIC_FEEDBACK`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Reasons {
+pub enum Comments {
     /// Admin-only: the default.
     #[default]
     Hidden,
@@ -383,10 +389,10 @@ pub enum Reasons {
     Shown,
 }
 
-/// `JUDGE_PUBLIC_FEEDBACK`: `true` shows raters' reasons on the public feed.
+/// `JUDGE_PUBLIC_FEEDBACK`: `true` shows raters' comments on the public feed.
 pub const PUBLIC_FEEDBACK_ENV: &str = "JUDGE_PUBLIC_FEEDBACK";
 
-impl Reasons {
+impl Comments {
     /// Parse `JUDGE_PUBLIC_FEEDBACK` (blank: hidden).
     ///
     /// # Errors
@@ -413,7 +419,6 @@ fn score_name<S: serde::Serializer>(s: &Option<Score>, out: S) -> Result<S::Ok, 
     match s {
         None => out.serialize_none(),
         Some(Score::Correct) => out.serialize_str("correct"),
-        Some(Score::Partial) => out.serialize_str("partial"),
         Some(Score::Incorrect) => out.serialize_str("incorrect"),
     }
 }
@@ -447,9 +452,9 @@ pub struct Entry {
     pub cards: Vec<CardRef>,
     /// Its ratings.
     pub ratings: Ratings,
-    /// Raters' reasons, oldest first, when `JUDGE_PUBLIC_FEEDBACK` shows
+    /// Raters' comments, oldest first, when `JUDGE_PUBLIC_FEEDBACK` shows
     /// them; `None` when it does not.
-    pub reasons: Option<Vec<PublicReason>>,
+    pub comments: Option<Vec<PublicComment>>,
     /// Why the retirement pass took it out of the examples, when it has.
     pub retired: Option<String>,
     /// Where it sits in its conversation: 1 for a question, more for a reply.
@@ -540,13 +545,11 @@ struct Row {
     /// The cards the reply noted as unreleased (D42).
     unreleased_cards: Vec<Uuid>,
     d_correct: i64,
-    d_partial: i64,
     d_incorrect: i64,
     w_correct: i64,
-    w_partial: i64,
     w_incorrect: i64,
     judge: Option<i16>,
-    reasons: Option<serde_json::Value>,
+    comments: Option<serde_json::Value>,
     retired_reason: Option<String>,
     depth: i16,
     reply_to: Option<Uuid>,
@@ -570,7 +573,7 @@ pub(crate) fn window_days(window: Option<Days>) -> Option<i32> {
 pub async fn page(
     pool: &PgPool,
     window: Option<Days>,
-    reasons: Reasons,
+    comments: Comments,
     filter: &Filter,
     after: Option<Cursor>,
 ) -> Result<Page, JudgeError> {
@@ -586,10 +589,10 @@ pub async fn page(
                c.interface, c.asker_name, c.question, c.answer, c.confidence, c.source,
                c.cr_version, c.citations, coalesce(c.context_ids->'cards', '[]') AS "cards!",
                c.unreleased_cards,
-               rt.d_correct AS "d_correct!", rt.d_partial AS "d_partial!",
+               rt.d_correct AS "d_correct!",
                rt.d_incorrect AS "d_incorrect!", rt.w_correct AS "w_correct!",
-               rt.w_partial AS "w_partial!", rt.w_incorrect AS "w_incorrect!",
-               rt.judge, rt.reasons, c.retired_reason, c.depth, c.reply_to,
+               rt.w_incorrect AS "w_incorrect!",
+               rt.judge, rt.comments, c.retired_reason, c.depth, c.reply_to,
                -- The call a reply replies to, while the feed shows it.
                (SELECT p.question FROM calls p
                  WHERE p.id = c.reply_to
@@ -600,23 +603,23 @@ pub async fn page(
         FROM calls c
         CROSS JOIN LATERAL (
             SELECT count(*) FILTER (WHERE r.score = 3 AND r.rater_kind = 'discord') AS d_correct,
-                   count(*) FILTER (WHERE r.score = 2 AND r.rater_kind = 'discord') AS d_partial,
                    count(*) FILTER (WHERE r.score = 1 AND r.rater_kind = 'discord') AS d_incorrect,
                    count(*) FILTER (WHERE r.score = 3 AND r.rater_kind = 'web') AS w_correct,
-                   count(*) FILTER (WHERE r.score = 2 AND r.rater_kind = 'web') AS w_partial,
                    count(*) FILTER (WHERE r.score = 1 AND r.rater_kind = 'web') AS w_incorrect,
                    (array_agg(r.score ORDER BY r.ts DESC)
                         FILTER (WHERE r.is_judge AND r.rater_kind = 'discord'))[1] AS judge,
-                   -- Reasons only when the operator shows them, and never
+                   -- Comments only when the operator shows them, and never
                    -- who gave them: no user id, name, address or agent.
                    CASE WHEN $8::boolean THEN coalesce(
                        jsonb_agg(jsonb_build_object(
-                           'kind', r.rater_kind, 'score', r.score, 'category', r.category,
-                           'wrong', r.what_wrong, 'right', r.right_answer) ORDER BY r.ts)
-                           -- A reason the operator dismissed is not shown.
-                           FILTER (WHERE r.category IS NOT NULL
+                           'kind', r.rater_kind, 'score', r.score, 'comment', r.comment,
+                           'tags', r.tags) ORDER BY r.ts)
+                           -- Not one tagged spam, harassment or junk, nor
+                           -- one the operator dismissed.
+                           FILTER (WHERE r.comment IS NOT NULL
+                                     AND NOT coalesce(r.tags && $9::text[], false)
                                      AND q.status IS DISTINCT FROM 'dismissed'),
-                       '[]'::jsonb) END AS reasons
+                       '[]'::jsonb) END AS comments
             FROM ratings r
             LEFT JOIN feedback_queue q ON q.call_id = r.call_id AND q.user_id = r.user_id
             WHERE r.call_id = c.id
@@ -653,7 +656,8 @@ pub async fn page(
         after.map_or(Uuid::nil(), |c| c.id),
         limit,
         filter.search.as_ref().map(Search::pattern),
-        reasons.shown(),
+        comments.shown(),
+        &unwanted_ids(),
     )
     .fetch_all(pool)
     .await
@@ -688,10 +692,10 @@ pub async fn page(
 pub async fn call(
     pool: &PgPool,
     window: Option<Days>,
-    reasons: Reasons,
+    comments: Comments,
     id: CallId,
 ) -> Result<Option<(Entry, Names)>, JudgeError> {
-    let Some(entry) = read_call(pool, window, reasons, id).await? else {
+    let Some(entry) = read_call(pool, window, comments, id).await? else {
         return Ok(None);
     };
     let names = names(pool, std::slice::from_ref(&entry)).await?;
@@ -702,10 +706,10 @@ pub async fn call(
 async fn read_call(
     pool: &PgPool,
     window: Option<Days>,
-    reasons: Reasons,
+    comments: Comments,
     id: CallId,
 ) -> Result<Option<Entry>, JudgeError> {
-    Ok(read_calls(pool, window, reasons, &[id.into_inner()])
+    Ok(read_calls(pool, window, comments, &[id.into_inner()])
         .await?
         .into_iter()
         .next())
@@ -717,7 +721,7 @@ async fn read_call(
 async fn read_calls(
     pool: &PgPool,
     window: Option<Days>,
-    reasons: Reasons,
+    comments: Comments,
     ids: &[Uuid],
 ) -> Result<Vec<Entry>, JudgeError> {
     let rows = sqlx::query_as!(
@@ -729,10 +733,10 @@ async fn read_calls(
                c.interface, c.asker_name, c.question, c.answer, c.confidence, c.source,
                c.cr_version, c.citations, coalesce(c.context_ids->'cards', '[]') AS "cards!",
                c.unreleased_cards,
-               rt.d_correct AS "d_correct!", rt.d_partial AS "d_partial!",
+               rt.d_correct AS "d_correct!",
                rt.d_incorrect AS "d_incorrect!", rt.w_correct AS "w_correct!",
-               rt.w_partial AS "w_partial!", rt.w_incorrect AS "w_incorrect!",
-               rt.judge, rt.reasons, c.retired_reason, c.depth, c.reply_to,
+               rt.w_incorrect AS "w_incorrect!",
+               rt.judge, rt.comments, c.retired_reason, c.depth, c.reply_to,
                -- The call a reply replies to, while the feed shows it.
                (SELECT p.question FROM calls p
                  WHERE p.id = c.reply_to
@@ -743,23 +747,23 @@ async fn read_calls(
         FROM calls c
         CROSS JOIN LATERAL (
             SELECT count(*) FILTER (WHERE r.score = 3 AND r.rater_kind = 'discord') AS d_correct,
-                   count(*) FILTER (WHERE r.score = 2 AND r.rater_kind = 'discord') AS d_partial,
                    count(*) FILTER (WHERE r.score = 1 AND r.rater_kind = 'discord') AS d_incorrect,
                    count(*) FILTER (WHERE r.score = 3 AND r.rater_kind = 'web') AS w_correct,
-                   count(*) FILTER (WHERE r.score = 2 AND r.rater_kind = 'web') AS w_partial,
                    count(*) FILTER (WHERE r.score = 1 AND r.rater_kind = 'web') AS w_incorrect,
                    (array_agg(r.score ORDER BY r.ts DESC)
                         FILTER (WHERE r.is_judge AND r.rater_kind = 'discord'))[1] AS judge,
-                   -- Reasons only when the operator shows them, and never
+                   -- Comments only when the operator shows them, and never
                    -- who gave them: no user id, name, address or agent.
                    CASE WHEN $3::boolean THEN coalesce(
                        jsonb_agg(jsonb_build_object(
-                           'kind', r.rater_kind, 'score', r.score, 'category', r.category,
-                           'wrong', r.what_wrong, 'right', r.right_answer) ORDER BY r.ts)
-                           -- A reason the operator dismissed is not shown.
-                           FILTER (WHERE r.category IS NOT NULL
+                           'kind', r.rater_kind, 'score', r.score, 'comment', r.comment,
+                           'tags', r.tags) ORDER BY r.ts)
+                           -- Not one tagged spam, harassment or junk, nor
+                           -- one the operator dismissed.
+                           FILTER (WHERE r.comment IS NOT NULL
+                                     AND NOT coalesce(r.tags && $4::text[], false)
                                      AND q.status IS DISTINCT FROM 'dismissed'),
-                       '[]'::jsonb) END AS reasons
+                       '[]'::jsonb) END AS comments
             FROM ratings r
             LEFT JOIN feedback_queue q ON q.call_id = r.call_id AND q.user_id = r.user_id
             WHERE r.call_id = c.id
@@ -769,7 +773,8 @@ async fn read_calls(
         "#,
         window_days(window),
         ids,
-        reasons.shown(),
+        comments.shown(),
+        &unwanted_ids(),
     )
     .fetch_all(pool)
     .await
@@ -786,7 +791,7 @@ async fn read_calls(
 pub async fn thread(
     pool: &PgPool,
     window: Option<Days>,
-    reasons: Reasons,
+    comments: Comments,
     id: CallId,
 ) -> Result<Option<Thread>, JudgeError> {
     // The conversation's ids first: up `reply_to` to the first question,
@@ -832,7 +837,7 @@ pub async fn thread(
     .map_err(upstream("read a call's conversation"))?;
     let mut ids: Vec<Uuid> = vec![id.into_inner()];
     ids.extend(around.iter().map(|r| r.id));
-    let mut read = read_calls(pool, window, reasons, &ids).await?;
+    let mut read = read_calls(pool, window, comments, &ids).await?;
     let names = names(pool, &read).await?;
     let mut take = |want: Uuid| {
         let at = read.iter().position(|e| e.id.into_inner() == want)?;
@@ -870,7 +875,7 @@ pub async fn thread(
 pub async fn rateable(pool: &PgPool, window: Option<Days>, id: CallId) -> Result<bool, JudgeError> {
     // A reply is never rated (`judge_core::reply`): the store refuses one
     // too, and this is what lets the route say so before it writes.
-    Ok(read_call(pool, window, Reasons::Hidden, id)
+    Ok(read_call(pool, window, Comments::Hidden, id)
         .await?
         .is_some_and(|e| !e.depth.is_reply()))
 }
@@ -968,10 +973,7 @@ fn entry(r: Row) -> Result<Entry, JudgeError> {
     };
     let judge = match r.judge {
         None => None,
-        Some(1) => Some(Score::Incorrect),
-        Some(2) => Some(Score::Partial),
-        Some(3) => Some(Score::Correct),
-        Some(n) => return Err(bad_row(format!("ratings.score {n}"))),
+        Some(n) => Some(Score::stored(n).ok_or_else(|| bad_row(format!("ratings.score {n}")))?),
     };
     Ok(Entry {
         id: CallId::new(r.id),
@@ -988,22 +990,21 @@ fn entry(r: Row) -> Result<Entry, JudgeError> {
         ratings: Ratings {
             discord: Counts {
                 correct: count(r.d_correct),
-                partial: count(r.d_partial),
                 incorrect: count(r.d_incorrect),
             },
             web: Counts {
                 correct: count(r.w_correct),
-                partial: count(r.w_partial),
                 incorrect: count(r.w_incorrect),
             },
             judge,
         },
-        // A reason in a shape this build does not read is left out.
-        reasons: r.reasons.map(|v| match v {
+        // A comment in a shape this build does not read (a tag it does not
+        // know) is left out.
+        comments: r.comments.map(|v| match v {
             serde_json::Value::Array(items) => items
                 .into_iter()
-                .filter_map(|i| serde_json::from_value::<StoredReason>(i).ok())
-                .filter_map(StoredReason::public)
+                .filter_map(|i| serde_json::from_value::<StoredComment>(i).ok())
+                .filter_map(StoredComment::public)
                 .collect(),
             _ => vec![],
         }),
@@ -1226,7 +1227,7 @@ mod tests {
         )
         .execute(&pool)
         .await?;
-        for (user, score, judge) in [("1", 3_i16, false), ("2", 1, false), ("3", 2, true)] {
+        for (user, score, judge) in [("1", 3_i16, false), ("2", 1, false), ("3", 1, true)] {
             sqlx::query(
                 "INSERT INTO ratings (call_id, user_id, score, is_judge) VALUES ($1, $2, $3, $4)",
             )
@@ -1237,47 +1238,52 @@ mod tests {
             .execute(&pool)
             .await?;
         }
-        // Two web raters, one with a reason that names a Discord user, and a
-        // Discord one whose name the reason must never carry.
+        // Three web raters: one whose comment names a Discord user, one
+        // without a comment, and one whose comment is tagged spam. And a
+        // Discord rater's comment, tagged, which must never carry their id.
         sqlx::query(
-            "INSERT INTO ratings (call_id, user_id, score, rater_kind, category, what_wrong, \
-             web_name, ip, user_agent) VALUES \
-             ($1, 'web:a', 1, 'web', 'wrong_card', 'not <@123>', 'Jaya', '203.0.113.7', 'UA'), \
-             ($1, 'web:b', 3, 'web', NULL, NULL, NULL, NULL, NULL)",
+            "INSERT INTO ratings (call_id, user_id, score, rater_kind, comment, commented_at, tags, \
+             tagged_by, tagged_at, web_name, ip, user_agent) VALUES \
+             ($1, 'web:a', 1, 'web', 'not <@123>', now(), NULL, NULL, NULL, 'Jaya', \
+              '203.0.113.7', 'UA'), \
+             ($1, 'web:b', 3, 'web', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL), \
+             ($1, 'web:c', 1, 'web', 'cheap cards at example.com', now(), '{spam}', 'model', \
+              now(), NULL, NULL, NULL)",
         )
         .bind(alice)
         .execute(&pool)
         .await?;
         sqlx::query(
-            "UPDATE ratings SET category = 'outdated' WHERE call_id = $1 AND user_id = '2'",
+            "UPDATE ratings SET comment = 'changed in the last release', commented_at = now(), \
+             tags = '{outdated}', tagged_by = 'model', tagged_at = now() \
+             WHERE call_id = $1 AND user_id = '2'",
         )
         .bind(alice)
         .execute(&pool)
         .await?;
-
-        let all = page(&pool, None, Reasons::Hidden, &Filter::default(), None).await?;
+        let all = page(&pool, None, Comments::Hidden, &Filter::default(), None).await?;
         assert_eq!(
             ids(&all),
             [web, alice, old],
             "newest first, private left out"
         );
         let thirty = Days::new(30);
-        let windowed = page(&pool, thirty, Reasons::Hidden, &Filter::default(), None).await?;
+        let windowed = page(&pool, thirty, Comments::Hidden, &Filter::default(), None).await?;
         assert_eq!(ids(&windowed), [web, alice]);
         for private in [hidden, mcp_hidden] {
             assert!(
-                call(&pool, None, Reasons::Hidden, CallId::new(private))
+                call(&pool, None, Comments::Hidden, CallId::new(private))
                     .await?
                     .is_none()
             );
         }
         assert!(
-            call(&pool, thirty, Reasons::Hidden, CallId::new(old))
+            call(&pool, thirty, Comments::Hidden, CallId::new(old))
                 .await?
                 .is_none()
         );
         assert!(
-            call(&pool, None, Reasons::Hidden, CallId::new(old))
+            call(&pool, None, Comments::Hidden, CallId::new(old))
                 .await?
                 .is_some()
         );
@@ -1286,7 +1292,7 @@ mod tests {
             ..Filter::default()
         };
         assert_eq!(
-            ids(&page(&pool, None, Reasons::Hidden, &by_alice, None).await?),
+            ids(&page(&pool, None, Comments::Hidden, &by_alice, None).await?),
             [alice]
         );
         for asked in [Asked::Discord, Asked::Mcp] {
@@ -1294,7 +1300,7 @@ mod tests {
                 asked: Some(asked),
                 ..Filter::default()
             };
-            let got = ids(&page(&pool, None, Reasons::Hidden, &only, None).await?);
+            let got = ids(&page(&pool, None, Comments::Hidden, &only, None).await?);
             assert!(
                 !got.contains(&hidden) && !got.contains(&mcp_hidden),
                 "{got:?}"
@@ -1316,38 +1322,38 @@ mod tests {
             ..Filter::default()
         };
         assert_eq!(
-            ids(&page(&pool, None, Reasons::Hidden, &found("SEE"), None).await?),
+            ids(&page(&pool, None, Comments::Hidden, &found("SEE"), None).await?),
             [web]
         );
         assert_eq!(
-            ids(&page(&pool, None, Reasons::Hidden, &found("alic"), None).await?),
+            ids(&page(&pool, None, Comments::Hidden, &found("alic"), None).await?),
             [alice]
         );
         assert!(
-            page(&pool, None, Reasons::Hidden, &found("98765"), None)
+            page(&pool, None, Comments::Hidden, &found("98765"), None)
                 .await?
                 .entries
                 .is_empty()
         );
         // Not across the mention either: its digits are never read.
         assert!(
-            page(&pool, None, Reasons::Hidden, &found("55"), None)
+            page(&pool, None, Comments::Hidden, &found("55"), None)
                 .await?
                 .entries
                 .is_empty()
         );
         assert_eq!(
-            ids(&page(&pool, None, Reasons::Hidden, &found("5@…5 about"), None).await?),
+            ids(&page(&pool, None, Comments::Hidden, &found("5@…5 about"), None).await?),
             [web]
         );
         assert!(
-            page(&pool, None, Reasons::Hidden, &found("%"), None)
+            page(&pool, None, Comments::Hidden, &found("%"), None)
                 .await?
                 .entries
                 .is_empty()
         );
 
-        let Some((entry, names)) = call(&pool, None, Reasons::Hidden, CallId::new(alice)).await?
+        let Some((entry, names)) = call(&pool, None, Comments::Hidden, CallId::new(alice)).await?
         else {
             anyhow::bail!("alice's call is public");
         };
@@ -1376,34 +1382,50 @@ mod tests {
             Ratings {
                 discord: Counts {
                     correct: 1,
-                    partial: 1,
-                    incorrect: 1,
+                    incorrect: 2,
                 },
                 web: Counts {
                     correct: 1,
-                    partial: 0,
-                    incorrect: 1,
+                    incorrect: 2,
                 },
-                judge: Some(Score::Partial),
+                judge: Some(Score::Incorrect),
             },
             "the web's ratings counted apart from Discord's"
         );
-        assert_eq!(entry.reasons, None, "reasons are the operator's by default");
-        let Some((shown, _)) = call(&pool, None, Reasons::Shown, CallId::new(alice)).await? else {
+        assert_eq!(
+            entry.comments, None,
+            "comments are the operator's by default"
+        );
+        let Some((shown, _)) = call(&pool, None, Comments::Shown, CallId::new(alice)).await? else {
             anyhow::bail!("alice's call is public");
         };
-        let reasons = shown.reasons.ok_or_else(|| anyhow::anyhow!("no reasons"))?;
-        assert_eq!(reasons.len(), 2, "{reasons:?}");
-        let web = reasons
+        let comments = shown
+            .comments
+            .ok_or_else(|| anyhow::anyhow!("no comments"))?;
+        assert_eq!(
+            comments.len(),
+            2,
+            "a rating without a comment has none, and spam is never shown: {comments:?}"
+        );
+        let web = comments
             .iter()
             .find(|r| r.rater_kind == RaterKind::Web)
-            .ok_or_else(|| anyhow::anyhow!("no web reason"))?;
-        assert_eq!(web.wrong.as_deref(), Some("not @…"), "mentions reduced");
+            .ok_or_else(|| anyhow::anyhow!("no web comment"))?;
+        assert_eq!(web.comment, "not @…", "mentions reduced");
+        assert!(web.tags.is_empty(), "not tagged yet");
+        let discord = comments
+            .iter()
+            .find(|r| r.rater_kind == RaterKind::Discord)
+            .ok_or_else(|| anyhow::anyhow!("no Discord comment"))?;
+        assert_eq!(
+            (discord.score, discord.tags.as_slice()),
+            ("incorrect", &[FeedbackTag::Outdated][..])
+        );
         assert_eq!(
             public_text("@everyone and @here"),
             "@\u{200b}everyone and @\u{200b}here"
         );
-        // A reason the operator dismissed leaves the public reads.
+        // A comment the operator dismissed leaves the public reads.
         sqlx::query(
             "INSERT INTO feedback_queue (call_id, user_id, status, note, resolved_at) \
              VALUES ($1, 'web:a', 'dismissed', 'spam', now())",
@@ -1411,25 +1433,27 @@ mod tests {
         .bind(alice)
         .execute(&pool)
         .await?;
-        let Some((after, _)) = call(&pool, None, Reasons::Shown, CallId::new(alice)).await? else {
+        let Some((after, _)) = call(&pool, None, Comments::Shown, CallId::new(alice)).await? else {
             anyhow::bail!("alice's call is public");
         };
-        let left = after.reasons.ok_or_else(|| anyhow::anyhow!("no reasons"))?;
+        let left = after
+            .comments
+            .ok_or_else(|| anyhow::anyhow!("no comments"))?;
         assert!(
             left.iter().all(|r| r.rater_kind != RaterKind::Web),
-            "the dismissed reason is gone: {left:?}"
+            "the dismissed comment is gone: {left:?}"
         );
         assert_eq!(left.len(), 1);
         assert_eq!(
             after.ratings, entry.ratings,
             "the counts are not the queue's"
         );
-        let text = serde_json::to_string(&reasons)?;
-        for identity in ["Jaya", "203.0.113.7", "UA", "web:a", "\"2\""] {
+        let text = serde_json::to_string(&comments)?;
+        for identity in ["Jaya", "203.0.113.7", "UA", "web:a", "\"2\"", "example.com"] {
             assert!(!text.contains(identity), "{identity} in {text}");
         }
-        let page = page(&pool, None, Reasons::Shown, &Filter::default(), None).await?;
-        assert!(page.entries.iter().all(|e| e.reasons.is_some()));
+        let page = page(&pool, None, Comments::Shown, &Filter::default(), None).await?;
+        assert!(page.entries.iter().all(|e| e.comments.is_some()));
         Ok(())
     }
 
@@ -1481,7 +1505,7 @@ mod tests {
         reply_to(&pool, aside, first).await?;
         reply_to(&pool, sibling, root).await?;
         let ids = |es: &[Entry]| es.iter().map(|e| e.id.into_inner()).collect::<Vec<_>>();
-        let read = |window, id| thread(&pool, window, Reasons::Hidden, CallId::new(id));
+        let read = |window, id| thread(&pool, window, Comments::Hidden, CallId::new(id));
 
         let t = read(None, first)
             .await?
@@ -1513,14 +1537,14 @@ mod tests {
         for hidden in [root, first, second, sibling] {
             assert!(read(thirty, hidden).await?.is_none(), "{hidden}");
         }
-        let recent = page(&pool, thirty, Reasons::Hidden, &Filter::default(), None).await?;
+        let recent = page(&pool, thirty, Comments::Hidden, &Filter::default(), None).await?;
         assert!(
             recent.entries.is_empty(),
             "nor listed: {:?}",
             ids(&recent.entries)
         );
         // The feed's page carries the same fields.
-        let page = page(&pool, None, Reasons::Hidden, &Filter::default(), None).await?;
+        let page = page(&pool, None, Comments::Hidden, &Filter::default(), None).await?;
         let listed = page
             .entries
             .iter()
@@ -1593,11 +1617,11 @@ mod tests {
         // The private call does not make user 3 the holder: the public cannot
         // see it, so it cannot tell it exists.
         assert_eq!(
-            ids(&page(&pool, None, Reasons::Hidden, &bob, None).await?),
+            ids(&page(&pool, None, Comments::Hidden, &bob, None).await?),
             vec![current]
         );
         // The earlier holder's call is still in the feed, under its name.
-        let all = ids(&page(&pool, None, Reasons::Hidden, &Filter::default(), None).await?);
+        let all = ids(&page(&pool, None, Comments::Hidden, &Filter::default(), None).await?);
         assert!(all.contains(&earlier) && all.contains(&current));
         Ok(())
     }
@@ -1636,14 +1660,14 @@ mod tests {
             sqlx::query(sql).bind(id).execute(&pool).await?;
             unreadable.push(id);
         }
-        let first = page(&pool, None, Reasons::Hidden, &Filter::default(), None).await?;
+        let first = page(&pool, None, Comments::Hidden, &Filter::default(), None).await?;
         assert_eq!(first.entries.len(), PAGE_SIZE - 3);
         let after = first.next.ok_or_else(|| anyhow::anyhow!("a next page"))?;
         assert_eq!(after.id(), last_of_first);
         let second = page(
             &pool,
             None,
-            Reasons::Hidden,
+            Comments::Hidden,
             &Filter::default(),
             Some(after),
         )
@@ -1659,7 +1683,7 @@ mod tests {
         assert_eq!(seen, expected);
         for id in unreadable {
             assert!(
-                call(&pool, None, Reasons::Hidden, CallId::new(id))
+                call(&pool, None, Comments::Hidden, CallId::new(id))
                     .await?
                     .is_none()
             );
@@ -1668,7 +1692,7 @@ mod tests {
         }
         let good = *asked.get(1).ok_or_else(|| anyhow::anyhow!("calls"))?;
         assert!(
-            call(&pool, None, Reasons::Hidden, CallId::new(good))
+            call(&pool, None, Comments::Hidden, CallId::new(good))
                 .await?
                 .is_some()
         );
@@ -1689,7 +1713,7 @@ mod tests {
         let mut seen = vec![];
         let mut after = None;
         loop {
-            let p = page(&pool, None, Reasons::Hidden, &Filter::default(), after).await?;
+            let p = page(&pool, None, Comments::Hidden, &Filter::default(), after).await?;
             assert!(p.entries.len() <= PAGE_SIZE);
             seen.extend(ids(&p));
             match p.next {

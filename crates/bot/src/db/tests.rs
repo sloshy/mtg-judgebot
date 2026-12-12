@@ -35,19 +35,13 @@ fn rater(id: u64, judge: bool) -> judge_core::Rater {
     }
 }
 
-/// A rating of `score`, a fault given the reason "wrong card".
+/// A rating of `score`, an Incorrect with the comment "wrong card".
 fn rating(score: Score) -> judge_core::Rating {
-    match judge_core::Fault::of(score) {
-        None => judge_core::Rating::Correct,
-        Some(fault) => judge_core::Rating::faulted(
-            fault,
-            judge_core::Reason {
-                category: judge_core::FeedbackCategory::WrongCard,
-                wrong: None,
-                right: None,
-            },
-        ),
-    }
+    let comment = match score {
+        Score::Correct => None,
+        Score::Incorrect => judge_core::FeedbackText::try_new("wrong card").ok(),
+    };
+    judge_core::Rating::new(score, comment)
 }
 
 const BOB: Uuid = Uuid::from_u128(1);
@@ -2202,9 +2196,9 @@ async fn forget_user_deletes_only_that_users_ratings_and_anonymizes_their_calls(
             attempts: vec![],
         })
         .await?;
-    // User 11 also has a reason on a call of their own, in the queue.
+    // User 11 also has a comment on a call of their own, in the queue.
     store
-        .rate(call, &rater(11, false), &rating(Score::Partial))
+        .rate(call, &rater(11, false), &rating(Score::Incorrect))
         .await?;
     let gone = store.forget_user("11").await?;
     assert_eq!(

@@ -18,7 +18,7 @@ use std::{fmt, time::Duration};
 
 use super::permissions::{Answered, Needed};
 
-use judge_core::{Confidence, Fault, FeedbackCategory, Forgotten, Locale, Score, locale::Catalogs};
+use judge_core::{Confidence, Forgotten, Locale, Score, locale::Catalogs};
 
 /// One locale's Discord text.
 #[derive(Clone, Copy)]
@@ -96,13 +96,30 @@ pub struct Messages {
     pub unknown_button: &'static str,
     /// A rating button's label.
     pub rating_label: fn(Score) -> &'static str,
-    /// The rating's acknowledgement, given its label, its reason's category
-    /// (labelled) when it has one, and whether it counts as a judge's.
-    pub rated: fn(&str, Option<&str>, bool) -> String,
-    /// The same, for a rating with a reason, when `JUDGE_PUBLIC_FEEDBACK`
-    /// shows reasons on the public pages.
-    pub rated_public: fn(&str, Option<&str>, bool) -> String,
-    /// After an *Incorrect* rating: who reads the reason, given the
+    /// The rating's acknowledgement, given its label, whether a comment
+    /// came with it, and whether it counts as a judge's.
+    pub rated: fn(&str, bool, bool) -> String,
+    /// The same, for a rating with a comment, when
+    /// `JUDGE_PUBLIC_FEEDBACK` shows comments on the public pages.
+    pub rated_public: fn(&str, bool) -> String,
+    /// Add a comment, under the acknowledgement of a Correct (a button's
+    /// label, at most 80 characters).
+    pub comment_label: &'static str,
+    /// The same button when the Correct already has a comment (at most 80
+    /// characters).
+    pub comment_edit_label: &'static str,
+    /// The Correct form sent back empty when there was no comment: nothing
+    /// was added.
+    pub no_comment: &'static str,
+    /// The comment on a Correct was saved; `true` when
+    /// `JUDGE_PUBLIC_FEEDBACK` shows comments on the public pages.
+    pub comment_saved: fn(bool) -> String,
+    /// The Correct form sent back empty over a comment: it was removed.
+    pub comment_removed: &'static str,
+    /// A submitted form with no comment field, opened by another build
+    /// (across an upgrade): nothing was recorded.
+    pub form_expired: &'static str,
+    /// After an *Incorrect* rating: who reads the comment, given the
     /// operator's username.
     pub report_wrong: fn(&str) -> String,
     /// After [`Self::report_wrong`]: the issue form, given its URL.
@@ -113,9 +130,10 @@ pub struct Messages {
     pub call_gone: &'static str,
     /// Correct clicked again: it is already recorded.
     pub already_rated: &'static str,
-    /// "You already rated this…": the earlier rating's label, its
-    /// category's label when it had one, and the new rating's label.
-    pub replace_prompt: fn(&str, Option<&str>, &str) -> String,
+    /// "You already rated this…": the earlier rating's label, whether it
+    /// has a comment (which replacing it drops), and the new rating's
+    /// label.
+    pub replace_prompt: fn(&str, bool, &str) -> String,
     /// The Reply button's label, under an answer where replies are on.
     pub reply_label: &'static str,
     /// The reply form's title.
@@ -140,33 +158,20 @@ pub struct Messages {
     pub replace_label: &'static str,
     /// The Keep button's label.
     pub keep_label: &'static str,
-    /// After Keep: the rating on record now, given its label and its
-    /// category's label when it has one.
-    pub on_record: fn(&str, Option<&str>) -> String,
+    /// After Keep: the rating on record now, given its label and whether
+    /// it has a comment.
+    pub on_record: fn(&str, bool) -> String,
     /// After Keep, when the rater has no rating on the answer any more.
     pub no_rating: &'static str,
-    /// A feedback category, as the form lists it (at most 100 characters).
-    pub category_label: fn(FeedbackCategory) -> &'static str,
-    /// The rating form's title (at most 45 characters).
-    pub form_title: fn(Fault) -> &'static str,
-    /// The form's category menu: its label (at most 45 characters).
-    pub form_category: &'static str,
-    /// The category menu's placeholder (at most 100 characters).
-    pub form_category_placeholder: &'static str,
-    /// "What's wrong": the field's label (at most 45 characters).
-    pub form_wrong: &'static str,
+    /// The rating form's title, for the verdict its comment goes with (at
+    /// most 45 characters).
+    pub form_title: fn(Score) -> &'static str,
+    /// The comment field's label (at most 45 characters).
+    pub form_comment: fn(Score) -> &'static str,
     /// Its hint (at most 100 characters).
-    pub form_wrong_hint: &'static str,
-    /// Its hint when reasons are shown publicly (at most 100 characters).
-    pub form_wrong_hint_public: &'static str,
-    /// "The right answer": the field's label (at most 45 characters).
-    pub form_right: &'static str,
-    /// Its hint (at most 100 characters).
-    pub form_right_hint: &'static str,
-    /// Its hint when reasons are shown publicly (at most 100 characters).
-    pub form_right_hint_public: &'static str,
-    /// A form that came back without its category: nothing was recorded.
-    pub form_incomplete: &'static str,
+    pub form_comment_hint: fn(Score) -> &'static str,
+    /// Its hint when comments are shown publicly (at most 100 characters).
+    pub form_comment_hint_public: &'static str,
     /// A form field over its limit, given the limit: nothing was recorded.
     pub form_too_long: fn(usize) -> String,
     /// A form field holding a control character: nothing was recorded.
@@ -430,37 +435,55 @@ question to keep going."
     unknown_button: "That button no longer works.",
     rating_label: |score| match score {
         Score::Incorrect => "Incorrect",
-        Score::Partial => "Partially correct",
         Score::Correct => "Correct",
     },
-    rated: |label, category, as_judge| {
+    rated: |label, commented, as_judge| {
         let who = if as_judge { " as a judge ruling" } else { "" };
-        match category {
-            Some(category) => format!(
-                "Recorded your rating{who}: {label} ({category}). The operator sees your reason \
-beside the answer."
-            ),
-            None => {
-                format!("Recorded your rating{who}: {label}.")
-            }
+        if commented {
+            format!(
+                "Recorded your rating{who}: {label}. The operator reads your comment beside the \
+answer."
+            )
+        } else {
+            format!("Recorded your rating{who}: {label}.")
         }
     },
-    rated_public: |label, category, as_judge| {
+    rated_public: |label, as_judge| {
         let who = if as_judge { " as a judge ruling" } else { "" };
-        let category = category.map_or_default(|c| format!(" ({c})"));
         format!(
-            "Recorded your rating{who}: {label}{category}. The operator sees your reason beside the \
+            "Recorded your rating{who}: {label}. The operator reads your comment beside the \
 answer, and it is shown on the answer's public web page without your name."
         )
     },
-    report_wrong: |username| format!("`@{username}` runs this bot and reads every reason given."),
+    comment_label: "Add a comment",
+    comment_edit_label: "Edit your comment",
+    no_comment: "The comment was empty, so nothing was added. Your rating stands.",
+    comment_saved: |public| {
+        if public {
+            "Saved your comment. The operator reads it beside the answer, and it is shown on the \
+answer's public web page without your name."
+                .to_owned()
+        } else {
+            "Saved your comment. The operator reads it beside the answer.".to_owned()
+        }
+    },
+    comment_removed: "Removed your comment. Your rating stands.",
+    form_expired: "That form was opened before an update and no longer works, so nothing was \
+recorded. Please rate the answer again.",
+    report_wrong: |username| format!("`@{username}` runs this bot and reads every comment given."),
     report_link: |url| format!(" You can also [report a wrong answer to the project](<{url}>)."),
     rate_failed: "Sorry, I couldn't record that rating. Please try again.",
     call_gone: "This answer is no longer stored, so it can't be rated.",
     already_rated: "You already rated this answer **Correct**. Nothing changed.",
-    replace_prompt: |earlier, category, new| {
-        let category = category.map_or_default(|c| format!(" ({c})"));
-        format!("You already rated this answer **{earlier}**{category}. Replace it with **{new}**?")
+    replace_prompt: |earlier, commented, new| {
+        if commented {
+            format!(
+                "You already rated this answer **{earlier}**, with a comment. Replace both with \
+**{new}**?"
+            )
+        } else {
+            format!("You already rated this answer **{earlier}**. Replace it with **{new}**?")
+        }
     },
     reply_label: "Reply",
     reply_form_title: "Reply to this answer",
@@ -468,41 +491,29 @@ answer, and it is shown on the answer's public web page without your name."
     reply_form_hint: "A follow-up question, or what the answer got wrong. Answered in the channel.",
     replace_label: "Replace",
     keep_label: "Keep",
-    on_record: |label, category| {
-        let category = category.map_or_default(|c| format!(" ({c})"));
-        format!("Nothing changed. Your rating on record: **{label}**{category}.")
+    on_record: |label, commented| {
+        let comment = if commented { ", with your comment" } else { "" };
+        format!("Nothing changed. Your rating on record: **{label}**{comment}.")
     },
     no_rating: "Nothing changed. You have no rating on this answer.",
-    category_label: |category| match category {
-        FeedbackCategory::WrongConclusion => "Wrong conclusion",
-        FeedbackCategory::MissedPart => "Missed part of the question",
-        FeedbackCategory::BadCitation => "A citation doesn't support it",
-        FeedbackCategory::WrongCard => "Wrong card",
-        FeedbackCategory::MisreadQuestion => "Misread the question",
-        FeedbackCategory::WrongRefusal => "Shouldn't have refused",
-        FeedbackCategory::Outdated => "Outdated",
-        FeedbackCategory::Other => "Other",
+    form_title: |score| match score {
+        Score::Incorrect => "Incorrect: what went wrong?",
+        Score::Correct => "Correct: add a comment",
     },
-    form_title: |fault| match fault {
-        Fault::Incorrect => "Incorrect: what went wrong?",
-        Fault::Partial => "Partially correct: what's missing?",
+    form_comment: |score| match score {
+        Score::Incorrect => "What went wrong",
+        Score::Correct => "Your comment",
     },
-    form_category: "What kind of problem?",
-    form_category_placeholder: "Choose one",
-    form_wrong: "What's wrong",
-    form_wrong_hint: "Optional. What did the answer get wrong?",
-    form_wrong_hint_public: "Optional. Shown on the public web page, without your name.",
-    form_right: "The right answer",
-    form_right_hint: "Optional. What should it have said?",
-    form_right_hint_public: "Optional. Also shown publicly, without your name.",
-    form_incomplete: "That form came back without a category, so nothing was recorded. Please rate the \
-answer again.",
-    form_bad_text: "A field contained a control character, so nothing was recorded. Please rate the \
-answer again.",
+    form_comment_hint: |score| match score {
+        Score::Incorrect => "Optional. What did it get wrong, and what should it have said?",
+        Score::Correct => "Optional. Something the answer should also have said.",
+    },
+    form_comment_hint_public: "Optional. Shown on the public web page, without your name.",
+    form_bad_text: "The comment contained a control character, so nothing was recorded. Please try \
+again.",
     form_too_long: |limit| {
         format!(
-            "Each field takes at most {limit} characters, so nothing was recorded. Please rate the \
-answer again."
+            "A comment takes at most {limit} characters, so nothing was recorded. Please try again."
         )
     },
     retry_body: "Judgebot is being upgraded and will be back in a minute or two. \
@@ -570,16 +581,16 @@ it, and it is stored for the operator only.\n\n\
 - `/card` shows a card's Oracle text and rulings.\n\
 - `/rule` shows rules text by number.\n\n\
 **Rating.**\n\
-- The buttons under an answer record how right it was.\n\
-- *Partially correct* and *Incorrect* open a short form that goes to the operator.\n\
+- The buttons under an answer say whether it was right.\n\
+- *Incorrect* opens a short form for the operator, and *Correct* offers one.\n\
 - Rating again asks before it replaces your earlier rating.\n\
 - Ratings decide which past answers are shown as examples later. The rules always take priority over them.\n\
 - A rating from a member with the server's judge role overrides the others.",
     help_stored: "**What is stored.**\n\
 - Each question and answer, the channel it was asked in, and your user id and username.\n\
-- Your ratings and the reasons you give.\n\
+- Your ratings and the comments you give.\n\
 - A question whose answer failed, kept for debugging.\n\
-- `/forget` deletes your ratings and their reasons and removes your id and username from your questions. \
+- `/forget` deletes your ratings and comments and removes your id and username from your questions. \
 It also removes the text of your private and failed questions.",
     help_receives: "- The bot reads nothing else. It receives only its own commands, buttons and forms.",
     help_receives_replies: "- Discord also sends the bot the messages of channels it can see. It reads one \
@@ -748,31 +759,23 @@ pub const STUB: Messages = Messages {
     unknown_button: "⟦unknown_button⟧",
     rating_label: |score| match score {
         Score::Incorrect => "⟦rating_label incorrect⟧",
-        Score::Partial => "⟦rating_label partial⟧",
         Score::Correct => "⟦rating_label correct⟧",
     },
-    rated: |label, category, as_judge| {
-        format!(
-            "⟦rated {label} {} {as_judge}⟧",
-            category.unwrap_or_default()
-        )
-    },
-    rated_public: |label, category, as_judge| {
-        format!(
-            "⟦rated_public {label} {} {as_judge}⟧",
-            category.unwrap_or_default()
-        )
-    },
+    rated: |label, commented, as_judge| format!("⟦rated {label} {commented} {as_judge}⟧"),
+    rated_public: |label, as_judge| format!("⟦rated_public {label} {as_judge}⟧"),
+    comment_label: "⟦comment_label⟧",
+    comment_edit_label: "⟦comment_edit_label⟧",
+    no_comment: "⟦no_comment⟧",
+    comment_saved: |public| format!("⟦comment_saved {public}⟧"),
+    comment_removed: "⟦comment_removed⟧",
+    form_expired: "⟦form_expired⟧",
     report_wrong: |username| format!("⟦report_wrong {username}⟧"),
     report_link: |url| format!(" ⟦report_link <{url}>⟧"),
     rate_failed: "⟦rate_failed⟧",
     call_gone: "⟦call_gone⟧",
     already_rated: "⟦already_rated⟧",
-    replace_prompt: |earlier, category, new| {
-        format!(
-            "⟦replace_prompt {earlier} {} {new}⟧",
-            category.unwrap_or_default()
-        )
+    replace_prompt: |earlier, commented, new| {
+        format!("⟦replace_prompt {earlier} {commented} {new}⟧")
     },
     reply_label: "⟦reply_label⟧",
     reply_form_title: "⟦reply_form_title⟧",
@@ -780,31 +783,21 @@ pub const STUB: Messages = Messages {
     reply_form_hint: "⟦reply_form_hint⟧",
     replace_label: "⟦replace_label⟧",
     keep_label: "⟦keep_label⟧",
-    on_record: |label, category| format!("⟦on_record {label} {}⟧", category.unwrap_or_default()),
+    on_record: |label, commented| format!("⟦on_record {label} {commented}⟧"),
     no_rating: "⟦no_rating⟧",
-    category_label: |category| match category {
-        FeedbackCategory::WrongConclusion => "⟦category_label wrong_conclusion⟧",
-        FeedbackCategory::MissedPart => "⟦category_label missed_part⟧",
-        FeedbackCategory::BadCitation => "⟦category_label bad_citation⟧",
-        FeedbackCategory::WrongCard => "⟦category_label wrong_card⟧",
-        FeedbackCategory::MisreadQuestion => "⟦category_label misread_question⟧",
-        FeedbackCategory::WrongRefusal => "⟦category_label wrong_refusal⟧",
-        FeedbackCategory::Outdated => "⟦category_label outdated⟧",
-        FeedbackCategory::Other => "⟦category_label other⟧",
+    form_title: |score| match score {
+        Score::Incorrect => "⟦form_title incorrect⟧",
+        Score::Correct => "⟦form_title correct⟧",
     },
-    form_title: |fault| match fault {
-        Fault::Incorrect => "⟦form_title incorrect⟧",
-        Fault::Partial => "⟦form_title partial⟧",
+    form_comment: |score| match score {
+        Score::Incorrect => "⟦form_comment incorrect⟧",
+        Score::Correct => "⟦form_comment correct⟧",
     },
-    form_category: "⟦form_category⟧",
-    form_category_placeholder: "⟦form_category_placeholder⟧",
-    form_wrong: "⟦form_wrong⟧",
-    form_wrong_hint: "⟦form_wrong_hint⟧",
-    form_wrong_hint_public: "⟦form_wrong_hint_public⟧",
-    form_right: "⟦form_right⟧",
-    form_right_hint: "⟦form_right_hint⟧",
-    form_right_hint_public: "⟦form_right_hint_public⟧",
-    form_incomplete: "⟦form_incomplete⟧",
+    form_comment_hint: |score| match score {
+        Score::Incorrect => "⟦form_comment_hint incorrect⟧",
+        Score::Correct => "⟦form_comment_hint correct⟧",
+    },
+    form_comment_hint_public: "⟦form_comment_hint_public⟧",
     form_bad_text: "⟦form_bad_text⟧",
     form_too_long: |limit| format!("⟦form_too_long {limit}⟧"),
     retry_body: "⟦retry_body⟧",
@@ -931,13 +924,13 @@ fn en_forgotten(f: Forgotten) -> String {
     };
     let mut done = Vec::new();
     if f.ratings > 0 {
-        let reasons = if f.feedback > 0 {
-            " with their reasons"
+        let comments = if f.feedback > 0 {
+            " with their comments"
         } else {
             ""
         };
         done.push(format!(
-            "deleted your {}{reasons}",
+            "deleted your {}{comments}",
             count(f.ratings, "rating", "ratings")
         ));
     }
@@ -1003,18 +996,23 @@ mod tests {
                 m.retrying.to_owned(),
                 (m.working)("Card"),
                 m.unknown_button.to_owned(),
-                (m.rating_label)(Score::Partial).to_owned(),
-                (m.rated)("Correct", None, true),
-                (m.rated)("Incorrect", Some("Wrong card"), false),
-                (m.rated_public)("Incorrect", Some("Wrong card"), false),
+                (m.rating_label)(Score::Incorrect).to_owned(),
+                (m.rated)("Correct", false, true),
+                (m.rated)("Incorrect", true, false),
+                (m.rated_public)("Incorrect", false),
+                m.comment_label.to_owned(),
+                m.comment_edit_label.to_owned(),
+                m.no_comment.to_owned(),
+                (m.comment_saved)(true),
+                m.comment_removed.to_owned(),
+                m.form_expired.to_owned(),
                 m.already_rated.to_owned(),
-                (m.replace_prompt)("Partially correct", Some("Wrong card"), "Incorrect"),
+                (m.replace_prompt)("Incorrect", true, "Correct"),
                 m.replace_label.to_owned(),
                 m.keep_label.to_owned(),
-                (m.on_record)("Incorrect", Some("Wrong card")),
+                (m.on_record)("Incorrect", true),
                 m.no_rating.to_owned(),
-                m.form_incomplete.to_owned(),
-                (m.form_too_long)(1000),
+                (m.form_too_long)(2000),
                 m.form_bad_text.to_owned(),
                 (m.report_wrong)("op"),
                 (m.report_link)("https://example.com"),
@@ -1096,25 +1094,19 @@ mod tests {
         };
         for l in Locale::ALL {
             let m = messages(l);
-            for f in [Fault::Partial, Fault::Incorrect] {
-                assert!(fits((m.form_title)(f), 45), "{l}: title");
+            for score in [Score::Correct, Score::Incorrect] {
+                assert!(fits((m.form_title)(score), 45), "{l}: title");
+                assert!(fits((m.form_comment)(score), 45), "{l}: label");
+                assert!(fits((m.form_comment_hint)(score), 100), "{l}: hint");
             }
-            for label in [m.form_category, m.form_wrong, m.form_right] {
-                assert!(fits(label, 45), "{l}: {label:?}");
-            }
-            for hint in [
-                m.form_category_placeholder,
-                m.form_wrong_hint,
-                m.form_right_hint,
-                m.form_wrong_hint_public,
-                m.form_right_hint_public,
+            assert!(fits(m.form_comment_hint_public, 100), "{l}: public hint");
+            for label in [
+                m.replace_label,
+                m.keep_label,
+                m.reply_label,
+                m.comment_label,
+                m.comment_edit_label,
             ] {
-                assert!(fits(hint, 100), "{l}: {hint:?}");
-            }
-            for c in FeedbackCategory::ALL {
-                assert!(fits((m.category_label)(c), 100), "{l}: {c}");
-            }
-            for label in [m.replace_label, m.keep_label, m.reply_label] {
                 assert!(fits(label, 80), "{l}: {label:?}");
             }
             // The reply form: a title and a label of 45, a description of 100.

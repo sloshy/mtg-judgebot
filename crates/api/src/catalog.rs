@@ -9,7 +9,7 @@
 use std::fmt;
 
 use judge_bot::discord::catalog as discord;
-use judge_core::{FeedbackCategory, Locale, Score, locale::Catalogs};
+use judge_core::{Locale, Score, locale::Catalogs};
 
 /// One locale's API text.
 #[derive(Clone, Copy)]
@@ -98,28 +98,37 @@ pub struct Messages {
     pub bad_fixed_by: fn(usize) -> String,
     /// A closing's body that is not the JSON it takes.
     pub bad_body: &'static str,
+    /// A tagging whose body is not `{"tags": […]}` with at least one known
+    /// tag, given the tags there are.
+    pub bad_tags: fn(&str) -> String,
+    /// A tagging of an item whose rating has no comment (any more).
+    pub tag_no_comment: &'static str,
+    /// A tagging of a comment the rater has replaced since it was read.
+    pub tag_replaced: &'static str,
 
     // ---- rating from the web (`POST /api/calls/{id}/feedback`) ----
     /// A rating's name, as the buttons say it.
     pub rating_label: fn(Score) -> &'static str,
-    /// A feedback category's name.
-    pub category_label: fn(FeedbackCategory) -> &'static str,
-    /// The rating was stored: its label and its category's, when it has one.
-    pub rated: fn(&str, Option<&str>) -> String,
-    /// The same, with a reason, when `JUDGE_PUBLIC_FEEDBACK` shows reasons
-    /// on the public pages.
-    pub rated_public: fn(&str, Option<&str>) -> String,
+    /// The rating was stored: its label, and whether a comment came with
+    /// it.
+    pub rated: fn(&str, bool) -> String,
+    /// The same, with a comment, when `JUDGE_PUBLIC_FEEDBACK` shows
+    /// comments on the public pages.
+    pub rated_public: fn(&str) -> String,
     /// Correct again, when Correct is on record: nothing changed.
     pub already_rated: &'static str,
-    /// "You already rated this…": the earlier rating's label, its
-    /// category's when it had one, and the new rating's.
-    pub confirm_replace: fn(&str, Option<&str>, &str) -> String,
+    /// A comment was written onto the Correct on record; `true` when
+    /// `JUDGE_PUBLIC_FEEDBACK` shows comments on the public pages.
+    pub comment_saved: fn(bool) -> String,
+    /// The comment on the Correct on record was taken off.
+    pub comment_removed: &'static str,
+    /// "You already rated this…": the earlier rating's label, whether it
+    /// has a comment (which replacing it drops), and the new rating's.
+    pub confirm_replace: fn(&str, bool, &str) -> String,
     /// The caller's address rated too many answers in its window.
     pub feedback_rate_limited: &'static str,
-    /// A Correct sent with a reason.
-    pub correct_takes_no_reason: &'static str,
-    /// A Partially correct or Incorrect sent without its category.
-    pub category_required: &'static str,
+    /// A name sent without a comment for it to sign.
+    pub name_needs_comment: &'static str,
     /// A text over its limit or holding a control character: the field's
     /// name and the limit.
     pub bad_feedback_text: fn(&str, usize) -> String,
@@ -185,30 +194,51 @@ Your question was not answered, so please try again shortly.",
         format!("fixed_by must be at most {n} characters of text, without control characters")
     },
     bad_body: "The body must be JSON: {\"note\": \"…\", \"fixed_by\": \"…\"} (fixed_by optional).",
+    bad_tags: |all| {
+        format!("The body must be JSON: {{\"tags\": […]}}, with at least one of: {all}")
+    },
+    tag_no_comment: "This rating has no comment to tag. Nothing was tagged.",
+    tag_replaced: "The rater has replaced this comment since the page loaded it. Nothing was \
+tagged: reload to read the new one.",
 
     rating_label: discord::EN.rating_label,
-    category_label: discord::EN.category_label,
-    rated: |label, category| match category {
-        Some(category) => format!(
-            "Recorded your rating: {label} ({category}). The operator sees your reason beside the answer."
-        ),
-        None => format!("Recorded your rating: {label}."),
+    rated: |label, commented| {
+        if commented {
+            format!(
+                "Recorded your rating: {label}. The operator reads your comment beside the answer."
+            )
+        } else {
+            format!("Recorded your rating: {label}.")
+        }
     },
-    rated_public: |label, category| match category {
-        Some(category) => format!(
-            "Recorded your rating: {label} ({category}). The operator sees your reason beside the \
-answer, and it is shown on this answer's public page, without your name."
-        ),
-        None => format!("Recorded your rating: {label}."),
+    rated_public: |label| {
+        format!(
+            "Recorded your rating: {label}. The operator reads your comment beside the answer, and \
+it is shown on this answer's public page, without your name."
+        )
     },
     already_rated: "You already rated this answer Correct. Nothing changed.",
-    confirm_replace: |earlier, category, new| {
-        let category = category.map_or_default(|c| format!(" ({c})"));
-        format!("You already rated this answer {earlier}{category}. Replace it with {new}?")
+    comment_saved: |public| {
+        if public {
+            "Saved your comment. The operator reads it beside the answer, and it is shown on this \
+answer's public page, without your name."
+                .to_owned()
+        } else {
+            "Saved your comment. The operator reads it beside the answer.".to_owned()
+        }
+    },
+    comment_removed: "Removed your comment. Your rating stands.",
+    confirm_replace: |earlier, commented, new| {
+        if commented {
+            format!(
+                "You already rated this answer {earlier}, with a comment. Replace both with {new}?"
+            )
+        } else {
+            format!("You already rated this answer {earlier}. Replace it with {new}?")
+        }
     },
     feedback_rate_limited: "You've rated many answers in a short time. Please wait a few minutes.",
-    correct_takes_no_reason: "A Correct rating takes no category, text or name.",
-    category_required: "A Partially correct or Incorrect rating needs its category.",
+    name_needs_comment: "A name signs a comment, so send one with it.",
     bad_feedback_text: |field, n| {
         format!("{field} must be at most {n} characters of text, without control characters")
     },
@@ -256,23 +286,21 @@ pub const STUB: Messages = Messages {
     bad_note: |n| format!("⟦bad_note {n}⟧"),
     bad_fixed_by: |n| format!("⟦bad_fixed_by {n}⟧"),
     bad_body: "⟦bad_body⟧",
+    bad_tags: |all| format!("⟦bad_tags {all}⟧"),
+    tag_no_comment: "⟦tag_no_comment⟧",
+    tag_replaced: "⟦tag_replaced⟧",
 
     rating_label: discord::STUB.rating_label,
-    category_label: discord::STUB.category_label,
-    rated: |label, category| format!("⟦rated {label} {}⟧", category.unwrap_or_default()),
-    rated_public: |label, category| {
-        format!("⟦rated_public {label} {}⟧", category.unwrap_or_default())
-    },
+    rated: |label, commented| format!("⟦rated {label} {commented}⟧"),
+    rated_public: |label| format!("⟦rated_public {label}⟧"),
     already_rated: "⟦already_rated⟧",
-    confirm_replace: |earlier, category, new| {
-        format!(
-            "⟦confirm_replace {earlier} {} {new}⟧",
-            category.unwrap_or_default()
-        )
+    comment_saved: |public| format!("⟦comment_saved {public}⟧"),
+    comment_removed: "⟦comment_removed⟧",
+    confirm_replace: |earlier, commented, new| {
+        format!("⟦confirm_replace {earlier} {commented} {new}⟧")
     },
     feedback_rate_limited: "⟦feedback_rate_limited⟧",
-    correct_takes_no_reason: "⟦correct_takes_no_reason⟧",
-    category_required: "⟦category_required⟧",
+    name_needs_comment: "⟦name_needs_comment⟧",
     bad_feedback_text: |field, n| format!("⟦bad_feedback_text {field} {n}⟧"),
     feedback_failed: "⟦feedback_failed⟧",
 };
@@ -323,15 +351,19 @@ mod tests {
                 (m.bad_note)(2000),
                 (m.bad_fixed_by)(200),
                 m.bad_body.to_owned(),
-                (m.rated)("Incorrect", Some("Wrong card")),
-                (m.rated)("Correct", None),
-                (m.rated_public)("Incorrect", Some("Wrong card")),
+                (m.bad_tags)("spam, other"),
+                m.tag_no_comment.to_owned(),
+                m.tag_replaced.to_owned(),
+                (m.rated)("Incorrect", true),
+                (m.rated)("Correct", false),
+                (m.rated_public)("Incorrect"),
                 m.already_rated.to_owned(),
-                (m.confirm_replace)("Partially correct", None, "Correct"),
+                (m.comment_saved)(true),
+                m.comment_removed.to_owned(),
+                (m.confirm_replace)("Incorrect", true, "Correct"),
                 m.feedback_rate_limited.to_owned(),
-                m.correct_takes_no_reason.to_owned(),
-                m.category_required.to_owned(),
-                (m.bad_feedback_text)("wrong", 1000),
+                m.name_needs_comment.to_owned(),
+                (m.bad_feedback_text)("comment", 2000),
                 m.feedback_failed.to_owned(),
             ] {
                 assert!(!t.trim().is_empty(), "{l}");

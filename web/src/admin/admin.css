@@ -25,26 +25,39 @@
   color: var(--accent);
 }
 
-/* The rater's reason, as their message. */
-.admin-reason {
+/* The rater's comment, as their message. */
+.admin-comment {
   display: flex;
   flex-direction: column;
   gap: 4px;
 }
 
-.admin-reason p {
+.admin-comment p {
   margin: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
-.admin-reason h4 {
-  margin: 8px 0 0;
-  font-size: 0.8125rem;
+.admin-rating-tag {
+  margin-left: 8px;
 }
 
-.admin-rating-reason {
-  margin-left: 8px;
+/* The tagging form: one checkbox per tag, wrapping. */
+.admin-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.admin-tags label,
+.admin-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.875rem;
 }
 
 .admin-list li > .admin-rating-text {

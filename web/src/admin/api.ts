@@ -12,7 +12,7 @@ import type {
   AdminCallFilter,
   AdminQueueFilter,
   AdminUsageFilter,
-  FeedbackCategory,
+  FeedbackTag,
   QueueStatus,
   RaterKind,
 } from "../router";
@@ -192,9 +192,13 @@ export interface Run {
 }
 
 /** A rating's score. */
-export type Score = "correct" | "partial" | "incorrect";
+export type Score = "correct" | "incorrect";
 
-/** One rating with its rater and reason (`judge_bot::admin::RatingRow`). */
+/** Who a comment's tags are from (`judge_core::TaggedBy`): the rater on a
+ * rating from before 3.0, else the tagging model or the operator. */
+export type TaggedBy = "rater" | "model" | "operator";
+
+/** One rating with its rater and comment (`judge_bot::admin::RatingRow`). */
 export interface Rating {
   user: string;
   kind: RaterKind;
@@ -202,9 +206,10 @@ export interface Rating {
   score: Score;
   judge: boolean;
   at: string;
-  category: FeedbackCategory | null;
-  wrong: string | null;
-  right: string | null;
+  comment: string | null;
+  /** Empty until the comment is tagged. */
+  tags: FeedbackTag[];
+  tagged_by: TaggedBy | null;
 }
 
 /** Everything stored about a call (`judge_api::admin::CallView`). */
@@ -352,16 +357,16 @@ export interface Usage extends Dashboard {
     ratings: number;
     retired: boolean;
   }[];
-  /** The feedback queue by category (`judge_bot::feedback::QueueCount`). */
+  /** The feedback queue by tag (`judge_bot::feedback::QueueCount`). */
   feedback: QueueCount[];
   refresh_runs: RefreshRun[];
   refresh_runs_note: string | null;
 }
 
-/** Items per category by status; a null category is an item re-rated
- * Correct. */
+/** Items per tag by status, an item with two tags in both; a null tag is
+ * the items with none. */
 export interface QueueCount {
-  category: FeedbackCategory | null;
+  tag: FeedbackTag | null;
   open: number;
   resolved: number;
   dismissed: number;
@@ -406,9 +411,14 @@ export interface QueueItem {
   fixed_by: string | null;
   /** The rating as it stands now. */
   score: Score;
-  category: FeedbackCategory | null;
-  wrong: string | null;
-  right: string | null;
+  /** Null once the rater re-rated without a comment. */
+  comment: string | null;
+  /** When the comment was written or last changed: which comment this is.
+   * Sent back with a tagging, so it lands on these words only. */
+  commented_at: string | null;
+  /** Empty until the comment is tagged. */
+  tags: FeedbackTag[];
+  tagged_by: TaggedBy | null;
   rater_kind: RaterKind;
   rater: string;
   rater_name: string | null;
@@ -438,7 +448,8 @@ export function fetchQueue(
   const q = new URLSearchParams();
   if (cursor) q.set("cursor", cursor);
   if (filter.status) q.set("status", filter.status);
-  if (filter.category) q.set("category", filter.category);
+  if (filter.tag) q.set("tag", filter.tag);
+  if (filter.unwanted) q.set("unwanted", "true");
   if (filter.interface) q.set("interface", filter.interface);
   if (filter.rater) q.set("rater", filter.rater);
   const s = q.toString();
@@ -451,7 +462,8 @@ function isQueueItem(v: unknown): v is QueueItem {
     typeof v.id === "string" &&
     typeof v.call === "string" &&
     typeof v.status === "string" &&
-    typeof v.question === "string"
+    typeof v.question === "string" &&
+    Array.isArray(v.tags)
   );
 }
 
@@ -481,16 +493,39 @@ function isItemView(v: unknown): v is ItemView {
 
 /** POST /admin/api/queue/{id}/resolve or …/dismiss: the item as it now
  * stands. */
-export async function closeItem(
+export function closeItem(
   id: string,
   closing: "resolve" | "dismiss",
   body: { note: string; fixed_by?: string },
   token: string,
   m: AdminMessages,
 ): Promise<Read<QueueItem>> {
+  return writeItem(id, closing, body, token, m);
+}
+
+/** POST /admin/api/queue/{id}/tags: file `item`'s comment under `tags`,
+ * as the operator's, if it is still the comment `item` shows (a 409
+ * otherwise, with nothing tagged); the item as it now stands. */
+export function tagItem(
+  item: QueueItem,
+  tags: FeedbackTag[],
+  token: string,
+  m: AdminMessages,
+): Promise<Read<QueueItem>> {
+  return writeItem(item.id, "tags", { tags, seen: item.commented_at }, token, m);
+}
+
+/** One of the queue's writes, each answered with the item. */
+async function writeItem(
+  id: string,
+  action: "resolve" | "dismiss" | "tags",
+  body: unknown,
+  token: string,
+  m: AdminMessages,
+): Promise<Read<QueueItem>> {
   let res: Response;
   try {
-    res = await fetch(`/admin/api/queue/${encodeURIComponent(id)}/${closing}`, {
+    res = await fetch(`/admin/api/queue/${encodeURIComponent(id)}/${action}`, {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify(body),

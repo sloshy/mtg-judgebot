@@ -4,10 +4,9 @@ use std::{fmt, sync::Arc};
 
 use async_trait::async_trait;
 use judge_core::{
-    CallId, CallStore, Chain, Citation, Context, Earlier, FailedCall, FailedCallId,
-    FeedbackCategory, Forgotten, HistoryScope, InputKind, JudgeError, Left, Origin, Qa, Question,
-    Rated, RatedNew, Rater, RaterId, Rating, RunRecord, Score, Tally, Turn, Validated, Verdict,
-    oracle_fingerprint,
+    CallId, CallStore, Chain, Citation, Commented, Context, Earlier, FailedCall, FailedCallId,
+    Forgotten, HistoryScope, InputKind, JudgeError, Left, Origin, Qa, Question, Rated, RatedNew,
+    Rater, RaterId, Rating, RunRecord, Score, Tally, Turn, Validated, Verdict, oracle_fingerprint,
 };
 use nonempty::NonEmpty;
 use pgvector::Vector;
@@ -20,20 +19,10 @@ use crate::{
     session::{PersistCall, SessionId},
 };
 
-/// A stored rating's score and category.
-fn earlier(score: i16, category: Option<&str>) -> Result<Earlier, JudgeError> {
-    let score = match score {
-        1 => Score::Incorrect,
-        2 => Score::Partial,
-        3 => Score::Correct,
-        n => return Err(bad_row(format!("ratings.score {n}"))),
-    };
-    let category = category
-        .map(|c| {
-            FeedbackCategory::parse(c).ok_or_else(|| bad_row(format!("ratings.category {c:?}")))
-        })
-        .transpose()?;
-    Ok(Earlier { score, category })
+/// A stored rating's score and comment.
+fn earlier(score: i16, comment: Option<String>) -> Result<Earlier, JudgeError> {
+    let score = Score::stored(score).ok_or_else(|| bad_row(format!("ratings.score {score}")))?;
+    Ok(Earlier { score, comment })
 }
 
 /// Calls + ratings. Only `Verdict<Validated>` can be persisted (invariant I3).
@@ -73,7 +62,9 @@ impl PgCallStore {
         self
     }
 
-    /// The rater's rating of `call`, read in `tx`.
+    /// The rater's rating of `call`, read in `tx` and locked there, so
+    /// what the transaction then decides about its comment stays true
+    /// until it commits.
     async fn earlier_in(
         &self,
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
@@ -81,7 +72,7 @@ impl PgCallStore {
         rater: RaterId,
     ) -> Result<Option<Earlier>, JudgeError> {
         let Some(row) = sqlx::query!(
-            "SELECT score, category FROM ratings WHERE call_id = $1 AND user_id = $2",
+            "SELECT score, comment FROM ratings WHERE call_id = $1 AND user_id = $2 FOR UPDATE",
             call.into_inner(),
             rater.stored(),
         )
@@ -91,7 +82,61 @@ impl PgCallStore {
         else {
             return Ok(None);
         };
-        earlier(row.score, row.category.as_deref()).map(Some)
+        earlier(row.score, row.comment).map(Some)
+    }
+
+    /// The feedback-queue item of a rating whose comment is now `comment`,
+    /// in `tx`, after the rating row was written (the lock order
+    /// `forget_user` takes them in; the sweep skips rows it cannot lock).
+    /// A comment that `changed` is new work: its item is opened, or
+    /// reopened with the operator's earlier note kept for reference. The
+    /// same words sent again reopen nothing, so an item the operator
+    /// dismissed stays dismissed. No comment: nothing left to read, but
+    /// the operator's own writing on an item is never deleted by a rater.
+    async fn queue_item(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        call: CallId,
+        user_id: &str,
+        comment: Option<&str>,
+        changed: bool,
+    ) -> Result<(), JudgeError> {
+        match (comment, changed) {
+            (Some(_), true) => sqlx::query!(
+                r#"
+                INSERT INTO feedback_queue (call_id, user_id) VALUES ($1, $2)
+                ON CONFLICT (call_id, user_id)
+                DO UPDATE SET status = 'open', resolved_at = NULL, opened_at = now()
+                "#,
+                call.into_inner(),
+                user_id,
+            )
+            .execute(&mut **tx)
+            .await
+            .map_err(upstream("open a queue item")),
+            (Some(_), false) => sqlx::query!(
+                r#"
+                INSERT INTO feedback_queue (call_id, user_id) VALUES ($1, $2)
+                ON CONFLICT (call_id, user_id) DO NOTHING
+                "#,
+                call.into_inner(),
+                user_id,
+            )
+            .execute(&mut **tx)
+            .await
+            .map_err(upstream("keep a queue item")),
+            (None, _) => sqlx::query!(
+                r#"
+                DELETE FROM feedback_queue
+                WHERE call_id = $1 AND user_id = $2 AND note IS NULL AND fixed_by IS NULL
+                "#,
+                call.into_inner(),
+                user_id,
+            )
+            .execute(&mut **tx)
+            .await
+            .map_err(upstream("drop a queue item")),
+        }
+        .map(|_| ())
     }
 
     /// [`CallStore::rate`] (`replace`) or [`CallStore::rate_if_new`]: the
@@ -118,38 +163,54 @@ impl PgCallStore {
                 user_agent.as_ref().map(|u| u.as_str().to_owned()),
             ),
         };
-        let reason = rating.reason();
-        let text =
-            |t: Option<&judge_core::FeedbackText>| t.map(|t| AsRef::<str>::as_ref(t).to_owned());
+        let comment = rating.comment.as_ref().map(AsRef::<str>::as_ref);
         let mut tx = self.pool.begin().await.map_err(upstream("begin rating"))?;
+        // The rating as it stands, locked: whether the comment changes is
+        // decided against it.
+        let before = self.earlier_in(&mut tx, call, id).await?;
+        if let (false, Some(taken)) = (replace, &before) {
+            return Ok(RatedNew::Taken(taken.clone()));
+        }
+        let changed = before.as_ref().and_then(|e| e.comment.as_deref()) != comment;
         // No row when the call is gone (the retention deleted it) or is a
         // reply, which is never rated; a call deleted between the check and
         // the insert fails the foreign key. Every field is written, so a
-        // replaced rating keeps nothing of the reason, name or address it
-        // replaces.
+        // replaced rating keeps nothing of the name or address it replaces.
+        // Of the comment's tags and time it keeps what belongs to the same
+        // words: sent again unchanged they stay as they were, and any other
+        // comment (or none) starts untagged.
         let written = if replace {
             sqlx::query!(
                 r#"
-                INSERT INTO ratings (call_id, user_id, score, is_judge, rater_kind, category,
-                                     what_wrong, right_answer, web_name, ip, user_agent)
-                SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10::text::inet, $11
+                INSERT INTO ratings (call_id, user_id, score, is_judge, rater_kind, comment,
+                                     commented_at, web_name, ip, user_agent)
+                SELECT $1, $2, $3, $4, $5, $6, CASE WHEN $6::text IS NOT NULL THEN now() END,
+                       $7, $8::text::inet, $9
                 WHERE EXISTS (SELECT 1 FROM calls WHERE id = $1 AND reply_to IS NULL)
                 ON CONFLICT (call_id, user_id)
                 DO UPDATE SET score = EXCLUDED.score, is_judge = EXCLUDED.is_judge,
-                              rater_kind = EXCLUDED.rater_kind, category = EXCLUDED.category,
-                              what_wrong = EXCLUDED.what_wrong,
-                              right_answer = EXCLUDED.right_answer,
+                              rater_kind = EXCLUDED.rater_kind, comment = EXCLUDED.comment,
+                              commented_at = CASE
+                                  WHEN ratings.comment IS DISTINCT FROM EXCLUDED.comment
+                                  THEN EXCLUDED.commented_at ELSE ratings.commented_at END,
+                              tags = CASE
+                                  WHEN ratings.comment IS DISTINCT FROM EXCLUDED.comment
+                                  THEN NULL ELSE ratings.tags END,
+                              tagged_by = CASE
+                                  WHEN ratings.comment IS DISTINCT FROM EXCLUDED.comment
+                                  THEN NULL ELSE ratings.tagged_by END,
+                              tagged_at = CASE
+                                  WHEN ratings.comment IS DISTINCT FROM EXCLUDED.comment
+                                  THEN NULL ELSE ratings.tagged_at END,
                               web_name = EXCLUDED.web_name, ip = EXCLUDED.ip,
                               user_agent = EXCLUDED.user_agent, ts = now()
                 "#,
                 call.into_inner(),
                 user_id,
-                i16::from(rating.score() as u8),
+                rating.score.as_stored(),
                 rater.is_judge(),
                 id.kind().id(),
-                reason.map(|r| r.category.id()),
-                text(reason.and_then(|r| r.wrong.as_ref())),
-                text(reason.and_then(|r| r.right.as_ref())),
+                comment,
                 name,
                 ip,
                 user_agent,
@@ -161,20 +222,19 @@ impl PgCallStore {
             // back below to say so.
             sqlx::query!(
                 r#"
-                INSERT INTO ratings (call_id, user_id, score, is_judge, rater_kind, category,
-                                     what_wrong, right_answer, web_name, ip, user_agent)
-                SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10::text::inet, $11
+                INSERT INTO ratings (call_id, user_id, score, is_judge, rater_kind, comment,
+                                     commented_at, web_name, ip, user_agent)
+                SELECT $1, $2, $3, $4, $5, $6, CASE WHEN $6::text IS NOT NULL THEN now() END,
+                       $7, $8::text::inet, $9
                 WHERE EXISTS (SELECT 1 FROM calls WHERE id = $1 AND reply_to IS NULL)
                 ON CONFLICT (call_id, user_id) DO NOTHING
                 "#,
                 call.into_inner(),
                 user_id,
-                i16::from(rating.score() as u8),
+                rating.score.as_stored(),
                 rater.is_judge(),
                 id.kind().id(),
-                reason.map(|r| r.category.id()),
-                text(reason.and_then(|r| r.wrong.as_ref())),
-                text(reason.and_then(|r| r.right.as_ref())),
+                comment,
                 name,
                 ip,
                 user_agent,
@@ -195,43 +255,63 @@ impl PgCallStore {
             }
             Err(e) => return Err(upstream("write rating")(e)),
         }
-        // Lock order: the rating row (above), then its queue item (below),
-        // as `forget_user` takes them; the sweep skips rows it cannot lock.
-        if reason.is_some() {
-            // A new reason is new work: open the item, or reopen it with the
-            // operator's earlier note kept for reference.
-            sqlx::query!(
-                r#"
-                INSERT INTO feedback_queue (call_id, user_id) VALUES ($1, $2)
-                ON CONFLICT (call_id, user_id)
-                DO UPDATE SET status = 'open', resolved_at = NULL, opened_at = now()
-                "#,
-                call.into_inner(),
-                user_id,
-            )
-            .execute(&mut *tx)
-            .await
-            .map_err(upstream("open a queue item"))?;
-        } else {
-            // Re-rated Correct: nothing left to work on, but the operator's
-            // own writing on an item is never deleted by a rater.
-            sqlx::query!(
-                r#"
-                DELETE FROM feedback_queue
-                WHERE call_id = $1 AND user_id = $2 AND note IS NULL AND fixed_by IS NULL
-                "#,
-                call.into_inner(),
-                user_id,
-            )
-            .execute(&mut *tx)
-            .await
-            .map_err(upstream("drop a queue item"))?;
-        }
+        Self::queue_item(&mut tx, call, &user_id, comment, changed).await?;
         feedback::sweep(&mut *tx, self.ip_days)
             .await
             .map_err(upstream("sweep raters' addresses"))?;
         tx.commit().await.map_err(upstream("commit rating"))?;
         Ok(RatedNew::Recorded)
+    }
+
+    /// [`CallStore::comment`]: the comment alone, on the rating as it
+    /// stands, in one transaction with its queue item.
+    async fn write_comment(
+        &self,
+        call: CallId,
+        rater: &Rater,
+        score: Score,
+        comment: Option<&judge_core::FeedbackText>,
+    ) -> Result<Commented, JudgeError> {
+        let id = rater.id();
+        let user_id = id.stored();
+        let comment = comment.map(AsRef::<str>::as_ref);
+        let name = match rater {
+            Rater::Discord { .. } => None,
+            Rater::Web { name, .. } => name.as_ref().map(|n| AsRef::<str>::as_ref(n).to_owned()),
+        };
+        let mut tx = self.pool.begin().await.map_err(upstream("begin comment"))?;
+        let before = match self.earlier_in(&mut tx, call, id).await? {
+            Some(e) if e.score == score => e,
+            other => return Ok(Commented::Refused(other)),
+        };
+        let done = match (before.comment.as_deref(), comment) {
+            (None, None) => return Ok(Commented::Unchanged),
+            // The same words again: nothing to write, and their tags stay.
+            (Some(old), Some(new)) if old == new => return Ok(Commented::Set),
+            (_, Some(_)) => Commented::Set,
+            (Some(_), None) => Commented::Removed,
+        };
+        // Only the comment, with the time and tags that go with it: the
+        // score, `ts` and `is_judge` are the verdict's, which this is not.
+        sqlx::query!(
+            r#"
+            UPDATE ratings
+            SET comment = $3, commented_at = CASE WHEN $3::text IS NOT NULL THEN now() END,
+                tags = NULL, tagged_by = NULL, tagged_at = NULL,
+                web_name = coalesce($4, web_name)
+            WHERE call_id = $1 AND user_id = $2
+            "#,
+            call.into_inner(),
+            user_id,
+            comment,
+            name,
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(upstream("write a comment"))?;
+        Self::queue_item(&mut tx, call, &user_id, comment, true).await?;
+        tx.commit().await.map_err(upstream("commit comment"))?;
+        Ok(done)
     }
 
     /// Embed each persisted public question so later calls can be found by
@@ -481,13 +561,23 @@ impl CallStore for PgCallStore {
         self.write(call, rater, rating, false).await
     }
 
+    async fn comment(
+        &self,
+        call: CallId,
+        rater: &Rater,
+        score: Score,
+        comment: Option<&judge_core::FeedbackText>,
+    ) -> Result<Commented, JudgeError> {
+        self.write_comment(call, rater, score, comment).await
+    }
+
     async fn earlier_rating(
         &self,
         call: CallId,
         rater: RaterId,
     ) -> Result<Option<Earlier>, JudgeError> {
         let Some(row) = sqlx::query!(
-            "SELECT score, category FROM ratings WHERE call_id = $1 AND user_id = $2",
+            "SELECT score, comment FROM ratings WHERE call_id = $1 AND user_id = $2",
             call.into_inner(),
             rater.stored(),
         )
@@ -497,7 +587,7 @@ impl CallStore for PgCallStore {
         else {
             return Ok(None);
         };
-        earlier(row.score, row.category.as_deref()).map(Some)
+        earlier(row.score, row.comment).map(Some)
     }
 
     async fn record_failure(&self, failed: &FailedCall) -> Result<FailedCallId, JudgeError> {

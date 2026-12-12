@@ -16,22 +16,25 @@
 //!
 //! Flows:
 //! * `/judge question:<text>` → defer → `judge()` with the thread's last N
-//!   Q&A → persist → answer + three rating buttons. Beyond
+//!   Q&A → persist → answer + two rating buttons. Beyond
 //!   [`Config::max_concurrent`] runs in flight a caller waits up to
 //!   [`ACQUIRE_WAIT`] for a slot (FIFO), then gets "busy".
-//! * Rating button (D38) → the rater's earlier rating of the call, read
-//!   within Discord's 3 s (nothing is deferred first: a form must be the
-//!   click's initial response) → [`judge_core::feedback::next_step`]: the
-//!   same Correct again is "already recorded"; any other earlier rating gets
-//!   a private Replace / Keep prompt first; otherwise Correct is recorded
-//!   (deferred ack, then the judge-role lookup over HTTP and
-//!   `CallStore::rate`) and *Partially correct* or *Incorrect* opens the
-//!   rating form ([`feedback`]): over HTTP one modal with the category menu
-//!   and the two texts, over the gateway a private category menu first and
-//!   then a modal with the texts. Submitting it defers, looks up the role,
-//!   stores the rating with its reason (which opens a feedback-queue item)
-//!   and confirms privately. Every step's id carries the call and score
-//!   ([`ids`]), so any process answers it.
+//! * Rating button (D38, D50) → the rater's earlier rating of the call,
+//!   read within Discord's 3 s (nothing is deferred first: a form must be
+//!   the click's initial response) → [`judge_core::feedback::next_step`]:
+//!   the same Correct again is "already recorded"; any other earlier rating
+//!   gets a private Replace / Keep prompt first; otherwise *Correct* is
+//!   recorded (deferred ack, then the judge-role lookup over HTTP and
+//!   `CallStore::rate_if_new`) and confirmed with an *Add a comment*
+//!   button, and *Incorrect* opens the rating form ([`feedback`]): one
+//!   modal with one optional text, the comment. Submitting it defers,
+//!   looks up the role, stores the rating with its comment (which opens a
+//!   feedback-queue item) and confirms privately. *Add a comment* reads
+//!   the rating again and opens the form on the Correct's own comment;
+//!   submitting that changes the comment alone (`CallStore::comment`),
+//!   never the verdict. A rating is written over another only from the
+//!   Replace prompt. Every step's id carries the call and score ([`ids`]),
+//!   so any process answers it.
 //! * `AmbiguousCards` → up to five "did you mean…?" buttons for the first
 //!   ambiguous span, on a message that restates the question verbatim
 //!   ([`render::PickPrompt`]). Nothing is held in memory: a click is answered
@@ -88,10 +91,9 @@ use std::{
 
 use anyhow::Context as _;
 use judge_core::{
-    Ambiguous, Asker, CallId, CallStore, Card, Deps, DiscordOperator, Earlier, Fault,
-    FeedbackCategory, JudgeError, Locale, Next, Origin, Preceding, Question, Rated, Rater, RaterId,
-    Rating, ReplyDepth, ReplyTo, Resolution, RuleId, Score, SourceOffer, Validated, Verdict,
-    Visibility,
+    Ambiguous, Asker, CallId, CallStore, Card, Commented, Deps, DiscordOperator, Earlier,
+    JudgeError, Locale, Next, Origin, Preceding, Question, Rated, RatedNew, Rater, RaterId, Rating,
+    ReplyDepth, ReplyTo, Resolution, RuleId, Score, SourceOffer, Validated, Verdict, Visibility,
     feedback::{next_step, replace_step},
 };
 use judge_llm::ApiKey;
@@ -587,7 +589,7 @@ pub struct Data {
     locale: Locale,
     /// Whether `/help` says public calls may be on the web feed.
     feed: Feed,
-    /// Whether raters' reasons are shown on the public pages
+    /// Whether raters' comments are shown on the public pages
     /// (`JUDGE_PUBLIC_FEEDBACK`), which the form and its confirmation say.
     public_feedback: bool,
     /// How long a conversation of replies may be (`JUDGE_REPLY_DEPTH`).
@@ -645,7 +647,7 @@ impl Data {
         let feed = serving.judge().feed();
         let public_feedback = matches!(
             serving.judge().public_feedback(),
-            crate::feed::Reasons::Shown
+            crate::feed::Comments::Shown
         );
         Self {
             deps,
@@ -1625,7 +1627,7 @@ impl Data {
                 ButtonAction::Rate { .. }
                 | ButtonAction::Replace { .. }
                 | ButtonAction::Keep { .. }
-                | ButtonAction::Category { .. }
+                | ButtonAction::Comment { .. }
                 | ButtonAction::Reply { .. }
                 | ButtonAction::Pick(_),
             ) if !self.availability.is_open() => ephemeral(http, c, ack, m.maintenance).await,
@@ -1636,8 +1638,8 @@ impl Data {
                 self.on_replace(http, c, ack, locale, call, score).await
             }
             Ok(ButtonAction::Keep { call }) => self.on_keep(http, c, ack, locale, call).await,
-            Ok(ButtonAction::Category { call, fault }) => {
-                self.on_category(http, c, ack, locale, call, fault).await
+            Ok(ButtonAction::Comment { call }) => {
+                self.on_comment_button(http, c, ack, locale, call).await
             }
             Ok(ButtonAction::Reply { call }) => {
                 self.on_reply_button(http, c, ack, locale, call).await
@@ -1676,11 +1678,21 @@ impl Data {
         let Ok(earlier) = self.current_rating(ack, call, c.user.id).await else {
             return ephemeral(http, c, ack, m.rate_failed).await;
         };
-        match next_step(score, earlier) {
-            Next::AlreadyRecorded => ephemeral(http, c, ack, m.already_rated).await,
+        match next_step(score, earlier.as_ref()) {
+            Next::AlreadyRecorded => {
+                // Nothing to record, but its comment can be added or changed.
+                let commented = earlier.is_some_and(|e| e.commented());
+                let already = Body::default()
+                    .content(m.already_rated)
+                    .components(vec![comment_row(locale, call, commented)])
+                    .ephemeral(true);
+                respond(http, c, ack, Response::Message(already))
+                    .await
+                    .context("say the rating is already recorded")
+            }
             Next::Confirm(earlier) => {
                 let prompt = Body::default()
-                    .content(render::replace_prompt(locale, earlier, score))
+                    .content(render::replace_prompt(locale, &earlier, score))
                     .components(vec![replace_row(locale, call, score)])
                     .ephemeral(true);
                 respond(http, c, ack, Response::Message(prompt))
@@ -1691,7 +1703,14 @@ impl Data {
                 self.record_correct(http, c, ack, locale, call, Shown::New)
                     .await
             }
-            Next::Form(fault) => self.ask_reason(http, c, ack, locale, call, fault).await,
+            Next::Form => {
+                let form = FormId {
+                    call,
+                    score: Score::Incorrect,
+                    replace: false,
+                };
+                self.ask_comment(http, c, ack, locale, form, None).await
+            }
         }
     }
 
@@ -1738,7 +1757,7 @@ impl Data {
     ) -> anyhow::Result<()> {
         let m = catalog::messages(locale);
         let text = match self.current_rating(ack, call, c.user.id).await {
-            Ok(Some(now)) => render::on_record(locale, now),
+            Ok(Some(now)) => render::on_record(locale, &now),
             Ok(None) => m.no_rating.to_owned(),
             Err(()) => m.rate_failed.to_owned(),
         };
@@ -1749,7 +1768,8 @@ impl Data {
     }
 
     /// Replace on "you already rated this": the new rating's flow, shown in
-    /// place of the prompt.
+    /// place of the prompt. What it writes may replace the earlier rating:
+    /// the rater has just said so.
     async fn on_replace(
         &self,
         http: &Rest,
@@ -1760,7 +1780,14 @@ impl Data {
         score: Score,
     ) -> anyhow::Result<()> {
         match replace_step(score) {
-            Next::Form(fault) => self.ask_reason(http, c, ack, locale, call, fault).await,
+            Next::Form => {
+                let form = FormId {
+                    call,
+                    score: Score::Incorrect,
+                    replace: true,
+                };
+                self.ask_comment(http, c, ack, locale, form, None).await
+            }
             // `replace_step` never confirms; record whatever is not a form.
             Next::Record | Next::AlreadyRecorded | Next::Confirm(_) => {
                 self.record_correct(http, c, ack, locale, call, Shown::Update)
@@ -1769,9 +1796,41 @@ impl Data {
         }
     }
 
-    /// Record Correct: acknowledged first (the role lookup and the upsert
+    /// Add a comment, under a Correct's confirmation: the form for the
+    /// Correct on record, holding the comment it has. The button outlives
+    /// the rating it was shown for, so the rating is read first: one that
+    /// is no longer Correct (or is gone) gets no form, and is said instead.
+    async fn on_comment_button(
+        &self,
+        http: &Rest,
+        c: &ComponentInteraction,
+        ack: &Ack,
+        locale: Locale,
+        call: CallId,
+    ) -> anyhow::Result<()> {
+        let m = catalog::messages(locale);
+        match self.current_rating(ack, call, c.user.id).await {
+            Ok(Some(now)) if now.score == Score::Correct => {
+                let form = FormId {
+                    call,
+                    score: Score::Correct,
+                    replace: false,
+                };
+                self.ask_comment(http, c, ack, locale, form, now.comment.as_deref())
+                    .await
+            }
+            Ok(Some(now)) => ephemeral(http, c, ack, &render::on_record(locale, &now)).await,
+            Ok(None) => ephemeral(http, c, ack, m.no_rating).await,
+            Err(()) => ephemeral(http, c, ack, m.rate_failed).await,
+        }
+    }
+
+    /// Record Correct: acknowledged first (the role lookup and the write
     /// can outlast Discord's 3 s), then confirmed privately, as a new
-    /// message or in place of the prompt the click was on.
+    /// message or in place of the prompt the click was on, with Add a
+    /// comment under it when it was recorded. From the answer's own button
+    /// it is written only as a first rating; in place of the Replace prompt
+    /// it replaces.
     async fn record_correct(
         &self,
         http: &Rest,
@@ -1793,71 +1852,48 @@ impl Data {
             user: c.user.id.into(),
             judge,
         };
-        let text = self.rate(locale, call, &rater, &Rating::Correct).await;
+        let replace = matches!(shown, Shown::Update);
+        let (text, recorded) = self
+            .rate(locale, call, &rater, &Rating::bare(Score::Correct), replace)
+            .await;
+        let components = if recorded {
+            vec![comment_row(locale, call, false)]
+        } else {
+            vec![]
+        };
+        let confirmed = Body::default().content(text).components(components);
         match shown {
-            Shown::New => ephemeral_followup(http, c, &text).await,
+            Shown::New => http
+                .followup(c.application_id, &c.token, &confirmed.ephemeral(true))
+                .await
+                .context("confirm the rating"),
             Shown::Update => http
-                .edit_original(
-                    c.application_id,
-                    &c.token,
-                    &Body::default().content(text).components(vec![]),
-                )
+                .edit_original(c.application_id, &c.token, &confirmed)
                 .await
                 .context("confirm the replaced rating"),
         }
     }
 
-    /// Ask the reason for `fault`: the one form, with its category menu,
-    /// in place of a click on a private prompt or as the click's reply.
-    async fn ask_reason(
+    /// Open `form`: Incorrect's, where the rater may say what went wrong,
+    /// or Correct's, from Add a comment, holding the comment `current`ly
+    /// on the rating. In place of a click on a private prompt or as the
+    /// click's reply.
+    async fn ask_comment(
         &self,
         http: &Rest,
         c: &ComponentInteraction,
         ack: &Ack,
         locale: Locale,
-        call: CallId,
-        fault: Fault,
+        form: FormId,
+        current: Option<&str>,
     ) -> anyhow::Result<()> {
-        let form = feedback::modal(locale, feedback::form(call, fault), self.public_feedback);
+        let form = feedback::modal(locale, form, current, self.public_feedback);
         respond(http, c, ack, Response::Modal(form))
             .await
             .context("open the rating form")
     }
 
-    /// A category chosen from the menu earlier builds sent over the gateway
-    /// before the form: open the form for the texts, the category in its id.
-    /// Nothing sends that menu now; a private message still showing one
-    /// keeps working.
-    async fn on_category(
-        &self,
-        http: &Rest,
-        c: &ComponentInteraction,
-        ack: &Ack,
-        locale: Locale,
-        call: CallId,
-        fault: Fault,
-    ) -> anyhow::Result<()> {
-        // A string menu (component type 3) sends its choice.
-        let chosen = (c.data.component_type == 3)
-            .then(|| c.data.values.first())
-            .flatten()
-            .and_then(|v| FeedbackCategory::parse(v));
-        let Some(category) = chosen else {
-            tracing::warn!(custom_id = %c.data.custom_id, "a category menu without a category");
-            return ephemeral(http, c, ack, catalog::messages(locale).unknown_button).await;
-        };
-        let form = FormId {
-            call,
-            fault,
-            category: Some(category),
-        };
-        let modal = feedback::modal(locale, form, self.public_feedback);
-        respond(http, c, ack, Response::Modal(modal))
-            .await
-            .context("open the rating form")
-    }
-
-    /// A submitted form: a rating's reason, or a reply.
+    /// A submitted form: a rating's comment, or a reply.
     async fn on_form(&self, http: &Rest, f: &ModalInteraction, ack: &Ack) -> anyhow::Result<()> {
         let locale = self.locale_of(&f.locale);
         match Form::parse(&f.data.custom_id) {
@@ -1871,10 +1907,18 @@ impl Data {
         }
     }
 
-    /// A submitted rating form: the reason read from it (its components as
+    /// A submitted rating form: the comment read from it (its components as
     /// Discord sent them), then, acknowledged (the role lookup and the
-    /// upsert can outlast Discord's 3 s), the rating stored with it and
-    /// confirmed privately.
+    /// write can outlast Discord's 3 s), what the form was for, confirmed
+    /// privately.
+    ///
+    /// * The Incorrect form stores the rating with its comment: as a first
+    ///   rating, or over the earlier one when the form followed Replace.
+    /// * The Correct form changes the comment alone, and only while the
+    ///   rating on record is still Correct ([`CallStore::comment`]): a form
+    ///   left open cannot bring back a Correct the rater has since
+    ///   replaced, nor make an old rating a judge's newest. Sent back
+    ///   empty it removes the comment the form opened with.
     async fn on_rating_form(
         &self,
         http: &Rest,
@@ -1887,11 +1931,11 @@ impl Data {
         if !self.availability.is_open() {
             return modal_ephemeral(http, f, ack, m.maintenance).await;
         }
-        let reason = match feedback::reason(form, &feedback::fields(&f.data.components)) {
-            Ok(reason) => reason,
-            Err(FormProblem::NoCategory) => {
-                tracing::warn!(call = %form.call, "a rating form came back without its category");
-                return modal_ephemeral(http, f, ack, m.form_incomplete).await;
+        let comment = match feedback::comment(&f.data.components) {
+            Ok(comment) => comment,
+            Err(FormProblem::NotThisForm) => {
+                tracing::warn!(call = %form.call, "a rating form with no comment field; nothing recorded");
+                return modal_ephemeral(http, f, ack, m.form_expired).await;
             }
             Err(FormProblem::BadText(BadText::TooLong { limit })) => {
                 return modal_ephemeral(http, f, ack, &(m.form_too_long)(limit)).await;
@@ -1903,17 +1947,67 @@ impl Data {
         respond(http, f, ack, Response::Defer { ephemeral: true })
             .await
             .context("acknowledge the rating form")?;
-        let judge = self.is_judge(http, f.guild_id, f.member.as_ref()).await;
-        let rater = Rater::Discord {
-            user: f.user.id.into(),
-            judge,
+        let text = match form.score {
+            Score::Correct => {
+                self.comment_on(locale, f, form.call, comment.as_ref())
+                    .await
+            }
+            Score::Incorrect => {
+                let judge = self.is_judge(http, f.guild_id, f.member.as_ref()).await;
+                let rater = Rater::Discord {
+                    user: f.user.id.into(),
+                    judge,
+                };
+                let rating = Rating::new(Score::Incorrect, comment);
+                let (text, _) = self
+                    .rate(locale, form.call, &rater, &rating, form.replace)
+                    .await;
+                text
+            }
         };
-        let rating = Rating::faulted(form.fault, reason);
-        let text = self.rate(locale, form.call, &rater, &rating).await;
         let msg = Body::default().content(text).ephemeral(true);
         http.followup(f.application_id, &f.token, &msg)
             .await
             .context("confirm the rating")
+    }
+
+    /// Set, change or remove the comment on the Correct the form's sender
+    /// has on `call`, and say what became of it, in `locale`. Whether the
+    /// rating counts as a judge's is not this write's to change, so the
+    /// role is not looked up.
+    async fn comment_on(
+        &self,
+        locale: Locale,
+        f: &ModalInteraction,
+        call: CallId,
+        comment: Option<&judge_core::FeedbackText>,
+    ) -> String {
+        let m = catalog::messages(locale);
+        let rater = Rater::Discord {
+            user: f.user.id.into(),
+            judge: false,
+        };
+        match self
+            .store
+            .comment(call, &rater, Score::Correct, comment)
+            .await
+        {
+            Ok(Commented::Set) => {
+                tracing::info!(%call, user = %rater.id().stored(), "commented on a Correct");
+                (m.comment_saved)(self.public_feedback)
+            }
+            Ok(Commented::Removed) => {
+                tracing::info!(%call, user = %rater.id().stored(), "removed the comment on a Correct");
+                m.comment_removed.to_owned()
+            }
+            Ok(Commented::Unchanged) => m.no_comment.to_owned(),
+            Ok(Commented::Refused(Some(now))) => render::on_record(locale, &now),
+            Ok(Commented::Refused(None)) => m.no_rating.to_owned(),
+            Err(e) => {
+                tracing::error!(%call, error = format_args!("{e:#}"), "comment failed");
+                m.rate_failed.to_owned()
+            }
+        }
     }
 
     /// Whether the member holds the judge role, looked up over HTTP.
@@ -1924,38 +2018,62 @@ impl Data {
         }
     }
 
-    /// Store `rating` and say what became of it, in `locale`.
-    async fn rate(&self, locale: Locale, call: CallId, rater: &Rater, rating: &Rating) -> String {
+    /// Store `rating` and say what became of it, in `locale`; `true` when
+    /// it was recorded. With `replace` it is written over the rater's
+    /// earlier rating (they confirmed it); without, only as a first one,
+    /// and a rating made since the click that led here is said, not
+    /// replaced.
+    async fn rate(
+        &self,
+        locale: Locale,
+        call: CallId,
+        rater: &Rater,
+        rating: &Rating,
+        replace: bool,
+    ) -> (String, bool) {
         let m = catalog::messages(locale);
         let user = rater.id().stored();
-        match self.store.rate(call, rater, rating).await {
-            Ok(Rated::CallGone) => {
+        let written = if replace {
+            self.store.rate(call, rater, rating).await.map(|r| match r {
+                Rated::Recorded => RatedNew::Recorded,
+                Rated::CallGone => RatedNew::CallGone,
+            })
+        } else {
+            self.store.rate_if_new(call, rater, rating).await
+        };
+        match written {
+            Ok(RatedNew::CallGone) => {
                 tracing::info!(%call, "rating for a call no longer stored");
-                m.call_gone.to_owned()
+                (m.call_gone.to_owned(), false)
             }
-            Ok(Rated::Recorded) => {
-                let category = rating.reason().map(|r| r.category);
+            Ok(RatedNew::Taken(now)) => {
+                tracing::info!(%call, %user, "a rating was already there; not replaced unasked");
+                (render::on_record(locale, &now), false)
+            }
+            Ok(RatedNew::Recorded) => {
+                let commented = rating.comment.is_some();
                 tracing::info!(
                     %call,
                     %user,
-                    score = rating.score() as u8,
-                    category = category.map(FeedbackCategory::id),
+                    score = rating.score.as_stored(),
+                    commented,
                     is_judge = rater.is_judge(),
                     "rated"
                 );
-                render::rated(
+                let text = render::rated(
                     locale,
-                    rating.score(),
-                    category,
+                    rating.score,
+                    commented,
                     rater.is_judge(),
                     &self.offer,
                     &self.operator,
                     self.public_feedback,
-                )
+                );
+                (text, true)
             }
             Err(e) => {
                 tracing::error!(%call, error = format_args!("{e:#}"), "rate failed");
-                m.rate_failed.to_owned()
+                (m.rate_failed.to_owned(), false)
             }
         }
     }
@@ -2445,8 +2563,8 @@ impl Outgoing {
     }
 }
 
-/// The buttons under an answer: the three ratings, then Reply where the
-/// answer can be replied to (`replies`).
+/// The buttons under an answer: Incorrect and Correct, then Reply where
+/// the answer can be replied to (`replies`).
 fn rating_row(locale: Locale, call: CallId, replies: bool) -> Row {
     let button = |score: Score, style: Style| {
         Button::new(
@@ -2457,7 +2575,6 @@ fn rating_row(locale: Locale, call: CallId, replies: bool) -> Row {
     };
     let mut buttons = vec![
         button(Score::Incorrect, Style::Danger),
-        button(Score::Partial, Style::Secondary),
         button(Score::Correct, Style::Success),
     ];
     if replies {
@@ -2473,6 +2590,21 @@ fn reply_button(locale: Locale, call: CallId) -> Button {
         catalog::messages(locale).reply_label,
         Style::Primary,
     )
+}
+
+/// Add a comment, under the confirmation of a Correct; Edit your comment
+/// when it already has one (`commented`).
+fn comment_row(locale: Locale, call: CallId, commented: bool) -> Row {
+    let m = catalog::messages(locale);
+    Row::Buttons(vec![Button::new(
+        ButtonAction::Comment { call }.to_custom_id(),
+        if commented {
+            m.comment_edit_label
+        } else {
+            m.comment_label
+        },
+        Style::Secondary,
+    )])
 }
 
 /// Replace and Keep, under "you already rated this…".
@@ -3672,10 +3804,13 @@ mod tests {
     #[test]
     fn rows_carry_typed_ids_and_at_most_five_picks() {
         let call = CallId::new(uuid::Uuid::from_u128(5));
-        assert_eq!(custom_ids(rating_row(Locale::En, call, false)).len(), 3);
+        assert_eq!(
+            custom_ids(rating_row(Locale::En, call, false)),
+            [Score::Incorrect, Score::Correct].map(|score| ButtonAction::Rate { call, score })
+        );
         // Where the answer can be replied to, Reply comes after the ratings.
         let with_reply = custom_ids(rating_row(Locale::En, call, true));
-        assert_eq!(with_reply.len(), 4);
+        assert_eq!(with_reply.len(), 3);
         assert_eq!(with_reply.last(), Some(&ButtonAction::Reply { call }));
         let seven = (1..=7).map(|i| card(i, &format!("Card {i}")));
         let candidates = NonEmpty::collect(seven).unwrap_or_else(|| NonEmpty::new(card(1, "x")));
@@ -4192,7 +4327,7 @@ mod tests {
             .collect();
         let (rates, last) = ids.split_at(ids.len().saturating_sub(1));
         assert!(
-            rates.len() == 3
+            rates.len() == 2
                 && rates
                     .iter()
                     .all(|id| id.starts_with(&format!("rate:{}:", stored.0)))
@@ -4350,9 +4485,7 @@ mod tests {
         let sent = posted(&server).await;
         assert_eq!(sent.len(), 4);
         assert!(
-            sent.iter()
-                .skip(2)
-                .all(|m| kinds(m) == ["rate", "rate", "rate"]),
+            sent.iter().skip(2).all(|m| kinds(m) == ["rate", "rate"]),
             "both are first questions, rated, with no Reply button: {sent:?}"
         );
         let new: i64 = sqlx::query_scalar(
@@ -4454,6 +4587,224 @@ mod tests {
                 }],
             },
         }))?)
+    }
+
+    /// A submitted rating form for `form`, its comment field holding `text`.
+    fn rating_form_submitted(form: FormId, text: &str) -> anyhow::Result<Interaction> {
+        rating_form_with(
+            &form.to_custom_id(),
+            &json!([{
+                "type": 18,
+                "component": { "type": 4, "custom_id": feedback::COMMENT_FIELD, "value": text },
+            }]),
+        )
+    }
+
+    /// A submitted form with the id `custom_id`, holding `components`.
+    fn rating_form_with(custom_id: &str, components: &Value) -> anyhow::Result<Interaction> {
+        Ok(Interaction::from_value(json!({
+            "id": "11", "application_id": "22", "type": 5, "token": "t", "guild_id": "400",
+            "channel_id": "300", "locale": "en-US",
+            "member": {
+                "user": { "id": "7", "username": "urza" }, "roles": [], "permissions": MEMBER,
+            },
+            "data": { "custom_id": custom_id, "components": components },
+        }))?)
+    }
+
+    /// Rating through the buttons, end to end (D50). Correct is recorded on
+    /// the click and offers a comment; the comment form changes the comment
+    /// alone; an answer's old Partially correct button rates Incorrect, and
+    /// asks first when there is a rating; and nothing left on screen from
+    /// before a change (a comment button, an open form) can undo it:
+    /// neither bring the Correct back, nor replace a rating unasked.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_rating_is_never_changed_by_what_was_left_on_screen(
+        pool: sqlx::PgPool,
+    ) -> anyhow::Result<()> {
+        let root = stored_answer(&pool).await?;
+        let (server, rest) = interaction_11().await?;
+        // More follow-ups than `interaction_11` answers.
+        Mock::given(method("POST"))
+            .and(path("/webhooks/22/t"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "699" })))
+            .mount(&server)
+            .await;
+        let data = hearing(&pool, "1", Availability::open(), Mentions::Off)?;
+        let ack = Ack::none();
+        let on_record = || {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_as::<_, (i16, Option<String>)>(
+                    "SELECT score, comment FROM ratings WHERE user_id = '7'",
+                )
+                .fetch_optional(&pool)
+                .await
+            }
+        };
+        let last = |sent: Vec<Value>| sent.last().cloned().unwrap_or_default();
+        let content = |v: &Value| {
+            v.get("content")
+                .or_else(|| v.pointer("/data/content"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let form_id = |score, replace| FormId {
+            call: root,
+            score,
+            replace,
+        };
+
+        // Correct: recorded on the click, with Add a comment under it.
+        data.dispatch(&rest, &click(&format!("rate:{root}:3"))?, &ack)
+            .await;
+        let confirmed = last(sent_to(&server, "/webhooks/22/t").await);
+        assert_eq!(content(&confirmed), "Recorded your rating: Correct.");
+        assert_eq!(
+            confirmed.pointer("/components/0/components/0/custom_id"),
+            Some(&json!(format!("rate-comment:{root}")))
+        );
+        assert_eq!(on_record().await?, Some((3, None)));
+
+        // Add a comment opens the Correct form, empty; sending it writes
+        // the comment and leaves the rating.
+        data.dispatch(&rest, &click(&format!("rate-comment:{root}"))?, &ack)
+            .await;
+        let form = last(sent_to(&server, "/interactions/11/t/callback").await);
+        assert_eq!(form.get("type"), Some(&json!(9)), "a form: {form}");
+        assert_eq!(
+            form.pointer("/data/custom_id"),
+            Some(&json!(format!("rate-form:{root}:3")))
+        );
+        assert_eq!(form.pointer("/data/components/0/component/value"), None);
+        let correct = form_id(Score::Correct, false);
+        data.dispatch(
+            &rest,
+            &rating_form_submitted(correct, " also 702.15b ")?,
+            &ack,
+        )
+        .await;
+        let saved = content(&last(sent_to(&server, "/webhooks/22/t").await));
+        assert!(saved.starts_with("Saved your comment."), "{saved}");
+        assert_eq!(
+            on_record().await?,
+            Some((3, Some("also 702.15b".to_owned())))
+        );
+        // Opened again, the form holds the comment, and the button on a
+        // second Correct click says Edit.
+        data.dispatch(&rest, &click(&format!("rate-comment:{root}"))?, &ack)
+            .await;
+        let form = last(sent_to(&server, "/interactions/11/t/callback").await);
+        assert_eq!(
+            form.pointer("/data/components/0/component/value"),
+            Some(&json!("also 702.15b"))
+        );
+        data.dispatch(&rest, &click(&format!("rate:{root}:3"))?, &ack)
+            .await;
+        let already = last(sent_to(&server, "/interactions/11/t/callback").await);
+        assert!(content(&already).contains("Nothing changed"), "{already}");
+        assert_eq!(
+            already.pointer("/data/components/0/components/0/label"),
+            Some(&json!("Edit your comment"))
+        );
+
+        // The Partially correct button of an answer posted before 3.0 is
+        // an Incorrect: with a rating on record it asks, naming the comment.
+        data.dispatch(&rest, &click(&format!("rate:{root}:2"))?, &ack)
+            .await;
+        let prompt = last(sent_to(&server, "/interactions/11/t/callback").await);
+        assert_eq!(
+            content(&prompt),
+            "You already rated this answer **Correct**, with a comment. Replace both with \
+             **Incorrect**?"
+        );
+        assert_eq!(
+            prompt.pointer("/data/components/0/components/0/custom_id"),
+            Some(&json!(format!("rate-replace:{root}:1")))
+        );
+        assert_eq!(
+            on_record().await?,
+            Some((3, Some("also 702.15b".to_owned())))
+        );
+        // Replace opens the Incorrect form, which may then write over it.
+        data.dispatch(&rest, &click(&format!("rate-replace:{root}:1"))?, &ack)
+            .await;
+        let form = last(sent_to(&server, "/interactions/11/t/callback").await);
+        assert_eq!(
+            form.pointer("/data/custom_id"),
+            Some(&json!(format!("rate-form:{root}:1:r")))
+        );
+        data.dispatch(
+            &rest,
+            &rating_form_submitted(form_id(Score::Incorrect, true), "it does stack")?,
+            &ack,
+        )
+        .await;
+        let incorrect = Some((1, Some("it does stack".to_owned())));
+        assert_eq!(on_record().await?, incorrect);
+
+        // What is still on screen from before cannot undo that. The old
+        // Add a comment button opens no form: it says what is on record.
+        let forms_before = sent_to(&server, "/interactions/11/t/callback")
+            .await
+            .iter()
+            .filter(|r| r.get("type") == Some(&json!(9)))
+            .count();
+        data.dispatch(&rest, &click(&format!("rate-comment:{root}"))?, &ack)
+            .await;
+        let said = last(sent_to(&server, "/interactions/11/t/callback").await);
+        assert_eq!(
+            content(&said),
+            "Nothing changed. Your rating on record: **Incorrect**, with your comment."
+        );
+        let forms_after = sent_to(&server, "/interactions/11/t/callback")
+            .await
+            .iter()
+            .filter(|r| r.get("type") == Some(&json!(9)))
+            .count();
+        assert_eq!(
+            forms_after, forms_before,
+            "no form for a rating that is not Correct"
+        );
+        // A Correct form left open, sent now: refused, with or without text.
+        for text in ["bring it back", ""] {
+            data.dispatch(&rest, &rating_form_submitted(correct, text)?, &ack)
+                .await;
+            let said = content(&last(sent_to(&server, "/webhooks/22/t").await));
+            assert!(
+                said.contains("on record: **Incorrect**"),
+                "{text:?}: {said}"
+            );
+            assert_eq!(on_record().await?, incorrect, "{text:?}");
+        }
+        // An Incorrect form opened as a first rating (before any rating
+        // was there) does not replace the one made since.
+        data.dispatch(
+            &rest,
+            &rating_form_submitted(form_id(Score::Incorrect, false), "from another device")?,
+            &ack,
+        )
+        .await;
+        let said = content(&last(sent_to(&server, "/webhooks/22/t").await));
+        assert!(said.contains("Nothing changed"), "{said}");
+        assert_eq!(on_record().await?, incorrect);
+        // A form a 2.x process opened has the same id and other fields:
+        // refused whole, never recorded as an Incorrect with nothing said.
+        let older = json!([
+            { "type": 18, "component": { "type": 3, "custom_id": "category", "values": ["other"] } },
+            { "type": 18, "component": { "type": 4, "custom_id": "wrong", "value": "typed in 2.x" } },
+        ]);
+        data.dispatch(
+            &rest,
+            &rating_form_with(&format!("rate-form:{root}:1"), &older)?,
+            &ack,
+        )
+        .await;
+        let said = content(&last(sent_to(&server, "/interactions/11/t/callback").await));
+        assert!(said.contains("no longer works"), "{said}");
+        assert_eq!(on_record().await?, incorrect);
+        Ok(())
     }
 
     /// The Reply button under an answer opens a form, and the reply it
@@ -4844,9 +5195,9 @@ mod tests {
                 .collect()
         };
         let public = data.answer(Locale::En, &q, &from, Audience::Channel).await;
-        assert_eq!(kinds(public), ["rate", "rate", "rate", "reply"]);
+        assert_eq!(kinds(public), ["rate", "rate", "reply"]);
         let private = data.answer(Locale::En, &q, &from, Audience::Private).await;
-        assert_eq!(kinds(private), ["rate", "rate", "rate"]);
+        assert_eq!(kinds(private), ["rate", "rate"]);
         Ok(())
     }
 

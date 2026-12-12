@@ -6,7 +6,12 @@
   "version": 1,
   "guild_id": "1100000000000000003",
   "channel_id": "1100000000000000004",
-  "channel": { "id": "1100000000000000004", "type": 0, "name": "rules", "guild_id": "1100000000000000003" },
+  "channel": {
+    "id": "1100000000000000004",
+    "type": 0,
+    "name": "rules",
+    "guild_id": "1100000000000000003"
+  },
   "member": {
     "user": {
       "id": "42",
@@ -32,7 +37,9 @@
   "guild_locale": "en-US",
   "app_permissions": "0",
   "entitlements": [],
-  "authorizing_integration_owners": { "0": "1100000000000000003" },
+  "authorizing_integration_owners": {
+    "0": "1100000000000000003"
+  },
   "context": 0,
   "attachment_size_limit": 10485760,
   "data": {
@@ -41,22 +48,12 @@
       {
         "type": 18,
         "id": 1,
-        "component": { "type": 3, "id": 2, "custom_id": "category", "values": ["wrong_card"] }
-      },
-      {
-        "type": 18,
-        "id": 3,
         "component": {
           "type": 4,
-          "id": 4,
-          "custom_id": "wrong",
+          "id": 2,
+          "custom_id": "comment",
           "value": "  It read Bob as the wrong card.  "
         }
-      },
-      {
-        "type": 18,
-        "id": 5,
-        "component": { "type": 4, "id": 6, "custom_id": "right", "value": "" }
       }
     ]
   }

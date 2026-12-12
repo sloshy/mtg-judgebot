@@ -354,7 +354,7 @@ export function answeredShare(m: Messages, d: Dashboard): string | null {
 }
 
 function ratingTotal(r: RatingCounts): number {
-  return r.correct + r.partial + r.incorrect;
+  return r.correct + r.incorrect;
 }
 
 /** Everything the public dashboard shows after its headline numbers. */
@@ -377,13 +377,12 @@ export function DashboardSections(props: { m: Messages; d: Dashboard; links: Sta
     const shown: RatingCounts = webRatingsShown()
       ? {
           correct: r.discord.correct + r.web.correct,
-          partial: r.discord.partial + r.web.partial,
           incorrect: r.discord.incorrect + r.web.incorrect,
         }
       : r.discord;
     const total = ratingTotal(shown);
     if (total === 0) return [];
-    return (["correct", "partial", "incorrect"] as const).map((k) => ({
+    return (["correct", "incorrect"] as const).map((k) => ({
       key: k,
       label: m().scoreName[k],
       n: shown[k],

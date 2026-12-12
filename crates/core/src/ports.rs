@@ -75,7 +75,7 @@ pub enum Rated {
 
 /// What became of a rating written only if the rater had none
 /// ([`CallStore::rate_if_new`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RatedNew {
     /// Stored: the rater had no rating on the call.
     Recorded,
@@ -83,6 +83,22 @@ pub enum RatedNew {
     Taken(Earlier),
     /// The call is no longer stored.
     CallGone,
+}
+
+/// What became of a comment written onto a rating as it stands
+/// ([`CallStore::comment`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Commented {
+    /// The comment is on the rating now, in place of any it had.
+    Set,
+    /// The rating had a comment and has none now.
+    Removed,
+    /// No comment was given and the rating had none: nothing changed.
+    Unchanged,
+    /// Not written: the rater's rating of the call is not the one the
+    /// comment was for (it comes back), or they have none (`None`; the
+    /// call may be gone too).
+    Refused(Option<Earlier>),
 }
 
 /// What an embedding will be used for; retrieval quality depends on telling
@@ -127,12 +143,12 @@ pub trait CallStore: Send + Sync {
         ctx: &Context,
         tally: &Tally,
     ) -> Result<CallId, JudgeError>;
-    /// Record (or replace) one rater's rating of a call, with its reason
-    /// when it finds fault, or say the call is no longer stored (the
+    /// Record (or replace) one rater's rating of a call, with its comment
+    /// when they wrote one, or say the call is no longer stored (the
     /// retention deleted it). A reply is never rated: to a rater it is a
-    /// call that is not there. A reason opens the rating's feedback-queue
-    /// item, or reopens it; a Correct closes nothing but drops an item the
-    /// operator has not written on. Each write also clears web raters'
+    /// call that is not there. A comment opens the rating's feedback-queue
+    /// item, or reopens it; a rating without one closes nothing but drops
+    /// an item the operator has not written on. Each write also clears web raters'
     /// addresses older than `FEEDBACK_IP_DAYS`.
     async fn rate(&self, call: CallId, rater: &Rater, rating: &Rating)
     -> Result<Rated, JudgeError>;
@@ -147,6 +163,22 @@ pub trait CallStore: Send + Sync {
         rater: &Rater,
         rating: &Rating,
     ) -> Result<RatedNew, JudgeError>;
+    /// Set, replace or (with `None`) remove the comment on the rater's
+    /// rating of a call, only while that rating is still `score`: the
+    /// verdict, when it was given and whether it counts as a judge's are
+    /// left as they are, so a comment added later never changes what
+    /// retrieval reads. A rating that is no longer `score`, or is gone, is
+    /// left alone and comes back ([`Commented::Refused`]). A comment set
+    /// opens the rating's feedback-queue item or reopens it, as
+    /// [`Self::rate`] does; one removed drops an item the operator has not
+    /// written on. A web rater's name is stored with a comment set.
+    async fn comment(
+        &self,
+        call: CallId,
+        rater: &Rater,
+        score: crate::Score,
+        comment: Option<&crate::FeedbackText>,
+    ) -> Result<Commented, JudgeError>;
     /// The rater's current rating of a call, if they have one. One indexed
     /// read: a Discord click must be answered within 3 s of arriving.
     async fn earlier_rating(
@@ -172,7 +204,7 @@ pub trait CallStore: Send + Sync {
     /// to say, not the store's.
     async fn chain(&self, call: CallId) -> Result<Option<Chain>, JudgeError>;
     /// "Forget me" for the Discord user `user_id`: delete their ratings
-    /// with their reasons and feedback-queue items, remove their id and username from the calls they asked (and, on a
+    /// with their comments and feedback-queue items, remove their id and username from the calls they asked (and, on a
     /// private call, its question and answer), and anonymize the failed calls
     /// they asked, returning how many of each.
     async fn forget_user(&self, user_id: &str) -> Result<Forgotten, JudgeError>;

@@ -147,7 +147,7 @@ pub struct App {
     rateable: Option<Arc<dyn Rateable>>,
     /// The ratings' own per-address window ([`rating::LIMIT`]).
     ratings: RateLimiter,
-    /// Whether raters' reasons are shown on the public pages
+    /// Whether raters' comments are shown on the public pages
     /// (`JUDGE_PUBLIC_FEEDBACK`), which a rater is told.
     public_feedback: bool,
     /// Replies to `POST /api/judge`, where they are on: how long a
@@ -240,7 +240,7 @@ impl App {
         Ok(depth.admit(chain, &Origin::Web, thread_id)?)
     }
 
-    /// Tell raters their reasons are shown on the public pages
+    /// Tell raters their comments are shown on the public pages
     /// (`JUDGE_PUBLIC_FEEDBACK=true`).
     #[must_use]
     pub const fn with_public_feedback(mut self, shown: bool) -> Self {
@@ -248,7 +248,7 @@ impl App {
         self
     }
 
-    /// Whether raters' reasons are shown publicly.
+    /// Whether raters' comments are shown publicly.
     pub(crate) const fn public_feedback(&self) -> bool {
         self.public_feedback
     }
@@ -619,7 +619,7 @@ struct AboutReply {
     feed: bool,
     /// Whether answers may be rated here (`POST /api/calls/{id}/feedback`).
     ratings: bool,
-    /// Whether raters' reasons are shown on the public pages
+    /// Whether raters' comments are shown on the public pages
     /// (`JUDGE_PUBLIC_FEEDBACK`), so the form can say so.
     public_feedback: bool,
     /// The public dashboard (`/dashboard`, `GET /api/stats`) and what it
@@ -1054,6 +1054,15 @@ mod tests {
             _rating: &judge_core::Rating,
         ) -> Result<judge_core::Rated, JudgeError> {
             Ok(judge_core::Rated::Recorded)
+        }
+        async fn comment(
+            &self,
+            _call: CallId,
+            _rater: &judge_core::Rater,
+            _score: Score,
+            _comment: Option<&judge_core::FeedbackText>,
+        ) -> Result<judge_core::Commented, JudgeError> {
+            Ok(judge_core::Commented::Unchanged)
         }
         async fn earlier_rating(
             &self,
@@ -1795,15 +1804,14 @@ mod tests {
             citations: vec![],
             cards: vec![],
             ratings: judge_bot::feed::Ratings {
-                judge: Some(Score::Partial),
+                judge: Some(Score::Incorrect),
                 web: judge_bot::feed::Counts {
                     correct: 0,
-                    partial: 0,
                     incorrect: 2,
                 },
                 ..judge_bot::feed::Ratings::default()
             },
-            reasons: None,
+            comments: None,
             retired: None,
             depth: judge_core::Depth::ROOT,
             reply_to: None,
@@ -1921,7 +1929,7 @@ mod tests {
         assert_eq!(first.get("asker"), Some(&serde_json::json!("alice")));
         assert_eq!(
             first.pointer("/ratings/judge"),
-            Some(&serde_json::json!("partial"))
+            Some(&serde_json::json!("incorrect"))
         );
         assert_eq!(
             first.pointer("/ratings/web/incorrect"),
@@ -1932,7 +1940,11 @@ mod tests {
             first.pointer("/ratings/discord/incorrect"),
             Some(&serde_json::json!(0))
         );
-        assert!(first.get("reasons").is_none(), "no reasons unless shown");
+        assert!(first.get("comments").is_none(), "no comments unless shown");
+        assert!(
+            first.pointer("/ratings/web/partial").is_none(),
+            "two verdicts: {first}"
+        );
         assert!(first.get("asker_id").is_none(), "{first}");
         let next = j
             .get("next")
@@ -2351,8 +2363,45 @@ mod tests {
         }
     }
 
+    /// A stored rating as a read gives it.
+    fn earlier(rating: &judge_core::Rating) -> judge_core::Earlier {
+        judge_core::Earlier {
+            score: rating.score,
+            comment: rating.comment.as_ref().map(ToString::to_string),
+        }
+    }
+
     #[async_trait]
     impl CallStore for RatingStore {
+        async fn comment(
+            &self,
+            call: CallId,
+            rater: &judge_core::Rater,
+            score: Score,
+            comment: Option<&judge_core::FeedbackText>,
+        ) -> Result<judge_core::Commented, JudgeError> {
+            use judge_core::Commented;
+            let mut all = self
+                .ratings
+                .lock()
+                .map_err(|_| JudgeError::Upstream(anyhow::anyhow!("poisoned")))?;
+            let Some((_, _, on_record)) = all
+                .iter_mut()
+                .find(|(c, r, _)| *c == call && r.id() == rater.id())
+            else {
+                return Ok(Commented::Refused(None));
+            };
+            if on_record.score != score {
+                return Ok(Commented::Refused(Some(earlier(on_record))));
+            }
+            let done = match (&on_record.comment, comment) {
+                (None, None) => return Ok(Commented::Unchanged),
+                (_, Some(_)) => Commented::Set,
+                (Some(_), None) => Commented::Removed,
+            };
+            on_record.comment = comment.cloned();
+            Ok(done)
+        }
         async fn persist(
             &self,
             _q: &Question,
@@ -2385,10 +2434,7 @@ mod tests {
             if self.stale_reads {
                 return Ok(None);
             }
-            Ok(self.of(call, rater).map(|(_, g)| judge_core::Earlier {
-                score: g.score(),
-                category: g.reason().map(|r| r.category),
-            }))
+            Ok(self.of(call, rater).map(|(_, g)| earlier(&g)))
         }
         async fn rate_if_new(
             &self,
@@ -2397,10 +2443,7 @@ mod tests {
             rating: &judge_core::Rating,
         ) -> Result<judge_core::RatedNew, JudgeError> {
             if let Some((_, g)) = self.of(call, rater.id()) {
-                return Ok(judge_core::RatedNew::Taken(judge_core::Earlier {
-                    score: g.score(),
-                    category: g.reason().map(|r| r.category),
-                }));
+                return Ok(judge_core::RatedNew::Taken(earlier(&g)));
             }
             self.rate(call, rater, rating).await?;
             Ok(judge_core::RatedNew::Recorded)
@@ -2517,7 +2560,8 @@ mod tests {
 
     /// The server decides when a rating replaces another: without
     /// `replace: true` an earlier rating is a 409 and nothing is written,
-    /// whatever the client did; Correct over Correct changes nothing.
+    /// whatever the client did; a bare Correct over Correct changes
+    /// nothing, and a comment added to it is a change to confirm.
     #[tokio::test]
     async fn a_web_rating_replaces_another_only_when_confirmed() -> Res {
         let (app, store) = rating_app(
@@ -2527,8 +2571,8 @@ mod tests {
         );
         let call = CallId::new(Uuid::from_u128(1));
         let incorrect = serde_json::json!({
-            "session_id": SESSION, "score": "incorrect", "category": "wrong_card",
-            "wrong": "  Not Bob. ", "name": "Jaya",
+            "session_id": SESSION, "score": "incorrect",
+            "comment": "  Not Bob. ", "name": "Jaya",
         });
         let (status, j) =
             post_rating(&app, ONE, &incorrect, &[("user-agent", "TestBrowser/1")]).await?;
@@ -2552,11 +2596,7 @@ mod tests {
             Some("TestBrowser/1")
         );
         assert_eq!(
-            rating
-                .reason()
-                .and_then(|r| r.wrong.as_ref())
-                .map(ToString::to_string)
-                .as_deref(),
+            rating.comment.as_ref().map(ToString::to_string).as_deref(),
             Some("Not Bob.")
         );
 
@@ -2569,11 +2609,12 @@ mod tests {
             Some(&serde_json::json!("incorrect"))
         );
         assert_eq!(
-            j.pointer("/earlier/category"),
-            Some(&serde_json::json!("wrong_card"))
+            j.pointer("/earlier/commented"),
+            Some(&serde_json::json!(true)),
+            "replacing it would drop the comment: {j}"
         );
         assert_eq!(
-            store.of(call, web_rater()).map(|(_, g)| g.score()),
+            store.of(call, web_rater()).map(|(_, g)| g.score),
             Some(Score::Incorrect),
             "a confirmation writes nothing"
         );
@@ -2584,11 +2625,72 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{j}");
         assert_eq!(j.get("replaced"), Some(&serde_json::json!("incorrect")));
         assert_eq!(
-            store.of(call, web_rater()).map(|(_, g)| g.score()),
+            store.of(call, web_rater()).map(|(_, g)| g.score),
             Some(Score::Correct)
         );
-        let (status, j) = post_rating(&app, ONE, &replace, &[]).await?;
+        // Correct again with nothing to add or take off: no write,
+        // confirmed or not.
+        for body in [&correct, &replace] {
+            let (status, j) = post_rating(&app, ONE, body, &[]).await?;
+            assert_eq!(
+                (status, kind(&j)),
+                (StatusCode::OK, Some("already_rated")),
+                "{body}"
+            );
+        }
+        // A comment for that Correct, which has none, replaces nothing: it
+        // is written without a confirmation, onto the rating as it stands.
+        let add = |comment: &str, replace: bool| {
+            serde_json::json!({
+                "session_id": SESSION, "score": "correct",
+                "comment": comment, "replace": replace,
+            })
+        };
+        let (status, j) = post_rating(&app, ONE, &add("also 702.19b", false), &[]).await?;
+        assert_eq!((status, kind(&j)), (StatusCode::OK, Some("rated")), "{j}");
+        assert_eq!(j.get("replaced"), Some(&serde_json::Value::Null));
+        let stored = || {
+            store
+                .of(call, web_rater())
+                .map(|(_, g)| (g.score, g.comment.map(|c| c.to_string())))
+        };
+        assert_eq!(
+            stored(),
+            Some((Score::Correct, Some("also 702.19b".to_owned())))
+        );
+        // Another comment over it is a change: asked about, then written.
+        let (status, j) = post_rating(&app, ONE, &add("and 702.19c", false), &[]).await?;
+        assert_eq!(
+            (status, kind(&j)),
+            (StatusCode::CONFLICT, Some("confirm")),
+            "{j}"
+        );
+        assert_eq!(
+            j.pointer("/earlier/commented"),
+            Some(&serde_json::json!(true))
+        );
+        assert_eq!(
+            stored(),
+            Some((Score::Correct, Some("also 702.19b".to_owned()))),
+            "nothing written unconfirmed"
+        );
+        let (status, j) = post_rating(&app, ONE, &add("and 702.19c", true), &[]).await?;
+        assert_eq!((status, kind(&j)), (StatusCode::OK, Some("rated")), "{j}");
+        assert_eq!(
+            stored(),
+            Some((Score::Correct, Some("and 702.19c".to_owned())))
+        );
+        // A bare Correct after it does not drop the comment…
+        let (status, j) = post_rating(&app, ONE, &correct, &[]).await?;
         assert_eq!((status, kind(&j)), (StatusCode::OK, Some("already_rated")));
+        assert_eq!(
+            stored(),
+            Some((Score::Correct, Some("and 702.19c".to_owned())))
+        );
+        // …unless it says to: that is how a comment is taken back.
+        let (status, j) = post_rating(&app, ONE, &replace, &[]).await?;
+        assert_eq!((status, kind(&j)), (StatusCode::OK, Some("rated")), "{j}");
+        assert_eq!(stored(), Some((Score::Correct, None)));
         Ok(())
     }
 
@@ -2610,7 +2712,7 @@ mod tests {
         );
         let call = CallId::new(Uuid::from_u128(1));
         let incorrect = serde_json::json!({
-            "session_id": SESSION, "score": "incorrect", "category": "outdated",
+            "session_id": SESSION, "score": "incorrect",
         });
         assert_eq!(
             post_rating(&app, ONE, &incorrect, &[]).await?.0,
@@ -2624,7 +2726,7 @@ mod tests {
             "{j}"
         );
         assert_eq!(
-            store.of(call, web_rater()).map(|(_, g)| g.score()),
+            store.of(call, web_rater()).map(|(_, g)| g.score),
             Some(Score::Incorrect),
             "nothing written over"
         );
@@ -2643,10 +2745,11 @@ mod tests {
         Ok(())
     }
 
-    /// With reasons shown publicly, a rater is told so, and the page can
-    /// say it before they write one.
+    /// With comments shown publicly, a rater who wrote one is told so, and
+    /// the page can say it before they write one. A rating without a
+    /// comment has nothing to show.
     #[tokio::test]
-    async fn a_rater_is_told_when_reasons_are_public() -> Res {
+    async fn a_rater_is_told_when_comments_are_public() -> Res {
         for public in [false, true] {
             let (app, _) = rating_app_over(
                 RatingStore::default(),
@@ -2660,15 +2763,31 @@ mod tests {
                 about.get("public_feedback"),
                 Some(&serde_json::json!(public))
             );
-            let body = serde_json::json!({
-                "session_id": SESSION, "score": "partial", "category": "other",
-            });
-            let (_, j) = post_rating(&app, ONE, &body, &[]).await?;
-            let message = j
-                .get("message")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("");
-            assert_eq!(message.contains("public page"), public, "{message}");
+            // A first rating with a comment, then the comment changed: each
+            // says the comment is public when it is.
+            for (score, comment, replace) in [
+                ("correct", None, false),
+                ("incorrect", Some("it does stack"), true),
+                ("incorrect", Some("see 702.19b"), true),
+                ("correct", Some("also 702.19b"), true),
+                ("correct", Some("and 702.19c"), true),
+            ] {
+                let body = serde_json::json!({
+                    "session_id": SESSION, "score": score,
+                    "comment": comment, "replace": replace,
+                });
+                let (status, j) = post_rating(&app, ONE, &body, &[]).await?;
+                assert_eq!(status, StatusCode::OK, "{j}");
+                let message = j
+                    .get("message")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("");
+                assert_eq!(
+                    message.contains("public page"),
+                    public && comment.is_some(),
+                    "{message}"
+                );
+            }
         }
         Ok(())
     }
@@ -2681,14 +2800,20 @@ mod tests {
             &[Interface::Api],
         );
         for body in [
-            serde_json::json!({"session_id": SESSION, "score": "incorrect"}),
-            serde_json::json!({"session_id": SESSION, "score": "correct", "category": "other"}),
+            // What 2.x took: a third verdict, a category and two texts.
+            serde_json::json!({"session_id": SESSION, "score": "partial"}),
+            serde_json::json!({"session_id": SESSION, "score": "incorrect", "category": "other"}),
+            serde_json::json!({"session_id": SESSION, "score": "incorrect", "wrong": "x"}),
+            serde_json::json!({"session_id": SESSION, "score": "incorrect", "right": "x"}),
+            // A name signs a comment.
             serde_json::json!({"session_id": SESSION, "score": "correct", "name": "Jaya"}),
-            serde_json::json!({"session_id": SESSION, "score": "partial", "category": "other",
-                               "right": "x".repeat(1001)}),
-            serde_json::json!({"session_id": SESSION, "score": "partial", "category": "other",
-                               "wrong": "a\u{0}b"}),
-            serde_json::json!({"session_id": SESSION, "score": "partial", "category": "other",
+            serde_json::json!({"session_id": SESSION, "score": "incorrect", "name": "Jaya",
+                               "comment": "  "}),
+            serde_json::json!({"session_id": SESSION, "score": "incorrect",
+                               "comment": "x".repeat(2001)}),
+            serde_json::json!({"session_id": SESSION, "score": "correct",
+                               "comment": "a\u{0}b"}),
+            serde_json::json!({"session_id": SESSION, "score": "incorrect", "comment": "x",
                                "name": "n".repeat(101)}),
             serde_json::json!({"session_id": SESSION, "score": "correct", "confirm": true}),
             serde_json::json!({"session_id": "not-a-uuid", "score": "correct"}),

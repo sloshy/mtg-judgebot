@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT (extract(epoch FROM q.opened_at) * 1000000)::bigint AS \"at_micros!\",\n               q.id, q.call_id, q.status,\n               to_char(q.opened_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"opened_at!\",\n               to_char(q.resolved_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS resolved_at,\n               q.note, q.fixed_by, r.score, r.category, r.what_wrong, r.right_answer,\n               r.rater_kind, r.user_id, r.web_name, r.is_judge, host(r.ip) AS ip, r.user_agent,\n               to_char(r.ts AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"rated_at!\",\n               c.interface, c.confidence, c.source, c.private, c.question, c.retired_reason\n        FROM feedback_queue q\n        JOIN ratings r ON r.call_id = q.call_id AND r.user_id = q.user_id\n        JOIN calls c ON c.id = q.call_id\n        WHERE ($1::text IS NULL OR q.status = $1)\n          AND ($2::text IS NULL OR r.category = $2)\n          AND ($3::text IS NULL OR c.interface = $3)\n          AND ($4::text IS NULL OR r.rater_kind = $4)\n          AND ($5::bigint IS NULL\n               OR (q.opened_at, q.id) < ('epoch'::timestamptz + $5 * interval '1 microsecond', $6))\n        ORDER BY q.opened_at DESC, q.id DESC\n        LIMIT $7\n        ",
+  "query": "\n        SELECT (extract(epoch FROM q.opened_at) * 1000000)::bigint AS \"at_micros!\",\n               q.id, q.call_id, q.status,\n               to_char(q.opened_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"opened_at!\",\n               to_char(q.resolved_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS resolved_at,\n               q.note, q.fixed_by, r.score, r.comment,\n               to_char(r.commented_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS commented_at,\n               r.tags, r.tagged_by,\n               r.rater_kind, r.user_id, r.web_name, r.is_judge, host(r.ip) AS ip, r.user_agent,\n               to_char(r.ts AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"rated_at!\",\n               c.interface, c.confidence, c.source, c.private, c.question, c.retired_reason\n        FROM feedback_queue q\n        JOIN ratings r ON r.call_id = q.call_id AND r.user_id = q.user_id\n        JOIN calls c ON c.id = q.call_id\n        WHERE ($1::text IS NULL OR q.status = $1)\n          AND ($2::text IS NULL OR coalesce($2 = ANY(r.tags), false))\n          -- Nothing tagged spam, harassment or junk unless asked for\n          -- (`$8`), whatever else it is tagged. An untagged comment has no\n          -- array to overlap, hence the coalesce.\n          AND ($8::boolean OR NOT coalesce(r.tags && $9::text[], false))\n          AND ($3::text IS NULL OR c.interface = $3)\n          AND ($4::text IS NULL OR r.rater_kind = $4)\n          AND ($5::bigint IS NULL\n               OR (q.opened_at, q.id) < ('epoch'::timestamptz + $5 * interval '1 microsecond', $6))\n        ORDER BY q.opened_at DESC, q.id DESC\n        LIMIT $7\n        ",
   "describe": {
     "columns": [
       {
@@ -89,39 +89,45 @@
       },
       {
         "ordinal": 9,
-        "name": "category",
+        "name": "comment",
         "type_info": "Text",
         "origin": {
           "Table": {
             "table": "ratings",
-            "name": "category"
+            "name": "comment"
           }
         }
       },
       {
         "ordinal": 10,
-        "name": "what_wrong",
+        "name": "commented_at",
         "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "ratings",
-            "name": "what_wrong"
-          }
-        }
+        "origin": "Expression"
       },
       {
         "ordinal": 11,
-        "name": "right_answer",
-        "type_info": "Text",
+        "name": "tags",
+        "type_info": "TextArray",
         "origin": {
           "Table": {
             "table": "ratings",
-            "name": "right_answer"
+            "name": "tags"
           }
         }
       },
       {
         "ordinal": 12,
+        "name": "tagged_by",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ratings",
+            "name": "tagged_by"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
         "name": "rater_kind",
         "type_info": "Text",
         "origin": {
@@ -132,7 +138,7 @@
         }
       },
       {
-        "ordinal": 13,
+        "ordinal": 14,
         "name": "user_id",
         "type_info": "Text",
         "origin": {
@@ -143,7 +149,7 @@
         }
       },
       {
-        "ordinal": 14,
+        "ordinal": 15,
         "name": "web_name",
         "type_info": "Text",
         "origin": {
@@ -154,7 +160,7 @@
         }
       },
       {
-        "ordinal": 15,
+        "ordinal": 16,
         "name": "is_judge",
         "type_info": "Bool",
         "origin": {
@@ -165,13 +171,13 @@
         }
       },
       {
-        "ordinal": 16,
+        "ordinal": 17,
         "name": "ip",
         "type_info": "Text",
         "origin": "Expression"
       },
       {
-        "ordinal": 17,
+        "ordinal": 18,
         "name": "user_agent",
         "type_info": "Text",
         "origin": {
@@ -182,13 +188,13 @@
         }
       },
       {
-        "ordinal": 18,
+        "ordinal": 19,
         "name": "rated_at!",
         "type_info": "Text",
         "origin": "Expression"
       },
       {
-        "ordinal": 19,
+        "ordinal": 20,
         "name": "interface",
         "type_info": "Text",
         "origin": {
@@ -199,7 +205,7 @@
         }
       },
       {
-        "ordinal": 20,
+        "ordinal": 21,
         "name": "confidence",
         "type_info": "Text",
         "origin": {
@@ -210,7 +216,7 @@
         }
       },
       {
-        "ordinal": 21,
+        "ordinal": 22,
         "name": "source",
         "type_info": "Text",
         "origin": {
@@ -221,7 +227,7 @@
         }
       },
       {
-        "ordinal": 22,
+        "ordinal": 23,
         "name": "private",
         "type_info": "Bool",
         "origin": {
@@ -232,7 +238,7 @@
         }
       },
       {
-        "ordinal": 23,
+        "ordinal": 24,
         "name": "question",
         "type_info": "Text",
         "origin": {
@@ -243,7 +249,7 @@
         }
       },
       {
-        "ordinal": 24,
+        "ordinal": 25,
         "name": "retired_reason",
         "type_info": "Text",
         "origin": {
@@ -262,7 +268,9 @@
         "Text",
         "Int8",
         "Uuid",
-        "Int8"
+        "Int8",
+        "Bool",
+        "TextArray"
       ]
     },
     "nullable": [
@@ -276,6 +284,7 @@
       true,
       false,
       true,
+      null,
       true,
       true,
       false,
@@ -293,5 +302,5 @@
       true
     ]
   },
-  "hash": "34697fc963929583ee24715f0828e4b1a29a47182669c43d6db83e0cf181a7c3"
+  "hash": "f34a0ab1865cf0c7151bf258edf4dbf6f0750a4ba7f1742a0aa4f271f0d11eb3"
 }

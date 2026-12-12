@@ -1668,9 +1668,9 @@ pub struct Config {
     locale: Locale,
     /// The public feed (`JUDGE_FEED`, `JUDGE_FEED_DAYS`).
     feed: Feed,
-    /// Whether the public reads carry raters' reasons
+    /// Whether the public reads carry raters' comments
     /// (`JUDGE_PUBLIC_FEEDBACK`).
-    public_feedback: feed::Reasons,
+    public_feedback: feed::Comments,
     /// What the public dashboard shows beyond the counts
     /// (`JUDGE_PUBLIC_COST`, `JUDGE_PUBLIC_MODELS`).
     public_stats: crate::db::stats::Disclosure,
@@ -1754,13 +1754,15 @@ pub fn call_retention(env: impl Fn(&str) -> Option<String>) -> Result<Retention,
         .map_err(|value| ConfigError::BadRetention { value })
 }
 
-/// Whether the public reads show raters' reasons, from `env`
+/// Whether the public reads show raters' comments, from `env`
 /// (`JUDGE_PUBLIC_FEEDBACK`), blank meaning hidden.
 ///
 /// # Errors
 /// [`ConfigError::BadPublicFeedback`] for anything but a boolean.
-pub fn public_feedback(env: impl Fn(&str) -> Option<String>) -> Result<feed::Reasons, ConfigError> {
-    feed::Reasons::parse(env(feed::PUBLIC_FEEDBACK_ENV).as_deref())
+pub fn public_feedback(
+    env: impl Fn(&str) -> Option<String>,
+) -> Result<feed::Comments, ConfigError> {
+    feed::Comments::parse(env(feed::PUBLIC_FEEDBACK_ENV).as_deref())
         .map_err(|value| ConfigError::BadPublicFeedback { value })
 }
 
@@ -2128,10 +2130,10 @@ impl Config {
         self.feed
     }
 
-    /// Whether the public reads show raters' reasons
+    /// Whether the public reads show raters' comments
     /// (`JUDGE_PUBLIC_FEEDBACK`).
     #[must_use]
-    pub const fn public_feedback(&self) -> feed::Reasons {
+    pub const fn public_feedback(&self) -> feed::Comments {
         self.public_feedback
     }
 
@@ -3452,11 +3454,11 @@ model = "qwen3:8b"
         assert!(matches!(err, ConfigError::BadFeedDays { .. }), "{err}");
         assert_eq!(
             Config::from_vars(|_| None)?.public_feedback(),
-            feed::Reasons::Hidden
+            feed::Comments::Hidden
         );
         assert_eq!(
             with(feed::PUBLIC_FEEDBACK_ENV, "true")?.public_feedback(),
-            feed::Reasons::Shown
+            feed::Comments::Shown
         );
         let err = with(feed::PUBLIC_FEEDBACK_ENV, "sometimes")
             .err()

@@ -5,7 +5,7 @@
 
 import type { Interface } from "../api";
 import type { Locale } from "../messages";
-import type { FeedbackCategory, QueueStatus, RaterKind } from "../router";
+import type { FeedbackTag, QueueStatus, RaterKind } from "../router";
 
 export type AdminMessages = {
   /** The bar's name for the admin pages. */
@@ -105,25 +105,34 @@ export type AdminMessages = {
   feedbackEmpty: string;
   loadMoreFeedback: string;
   filterStatus: string;
-  filterCategory: string;
+  filterTag: string;
+  /** The checkbox that also lists spam, harassment and junk. */
+  filterUnwanted: string;
   filterRater: string;
-  /** Each status, category, kind of rater and score by name. */
+  /** Each status, tag, kind of rater and score by name. */
   statusName: Record<QueueStatus, string>;
-  categoryName: Record<FeedbackCategory, string>;
+  tagName: Record<FeedbackTag, string>;
   raterName: Record<RaterKind, string>;
   scoreName: Record<Rating, string>;
-  /** An item whose rating was re-rated Correct has no category. */
-  noCategory: string;
+  /** A comment with no tag yet, or an item whose comment is gone. */
+  noTags: string;
+  /** Who a comment's tags are from. */
+  taggedBy: Record<"rater" | "model" | "operator", string>;
   /** Who rated: a Discord user id, or a web session with the name given. */
   raterText: (kind: RaterKind, rater: string, name: string | null) => string;
   judgeTag: string;
   backToFeedback: string;
   itemMissingTitle: string;
   /** The item page's sections and facts. */
-  reasonTitle: string;
-  reasonWrong: string;
-  reasonRight: string;
-  reasonNoText: string;
+  /** An item whose rating has no comment (any more). */
+  commentNone: string;
+  /** The tagging form. */
+  tagsTitle: string;
+  tagsIntro: string;
+  tagsSave: string;
+  tagsSaved: string;
+  /** Saving with no tag ticked. */
+  tagsNeedOne: string;
   itemTitle: string;
   factStatus: string;
   factRating: string;
@@ -219,7 +228,7 @@ export type AdminMessages = {
 };
 
 /** A rating's score. */
-type Rating = "correct" | "partial" | "incorrect";
+type Rating = "correct" | "incorrect";
 
 const dateTime = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" });
 const dateOnly = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeZone: "UTC" });
@@ -309,7 +318,7 @@ export const en = {
   ratingsTitle: (n) => (n === 1 ? "1 rating" : `${n} ratings`),
   ratingsEmpty: "Not rated.",
   ratingLine: (user, score, judge) =>
-    `${user}: ${{ correct: "correct", partial: "partially correct", incorrect: "incorrect" }[score]}${judge ? " (judge)" : ""}`,
+    `${user}: ${{ correct: "correct", incorrect: "incorrect" }[score]}${judge ? " (judge)" : ""}`,
   runsTitle: "Run",
   runsEmpty:
     "No run is recorded. Agent sessions have none, and neither do calls from before runs were recorded.",
@@ -332,26 +341,36 @@ export const en = {
       : `${count.format(input)} in · ${count.format(output)} out`,
 
   feedbackTitle: "Feedback",
-  feedbackIntro: "Partially correct and Incorrect ratings that were given a reason, newest first.",
+  feedbackIntro:
+    "Ratings that came with a comment, newest first. Spam, harassment and junk are left out unless you ask for them.",
   feedbackEmpty: "No feedback matches.",
   loadMoreFeedback: "Show older feedback",
   filterStatus: "Status",
-  filterCategory: "Problem",
+  filterTag: "Tag",
+  filterUnwanted: "Also spam, harassment and junk",
   filterRater: "Rater",
   statusName: { open: "Open", resolved: "Resolved", dismissed: "Dismissed" },
-  categoryName: {
-    wrong_conclusion: "Wrong conclusion",
-    missed_part: "Missed part of the question",
-    bad_citation: "A citation doesn't support it",
+  tagName: {
+    correction: "Correction",
+    additional_context: "Additional context",
+    bad_citation: "Citation",
     wrong_card: "Wrong card",
     misread_question: "Misread the question",
     wrong_refusal: "Shouldn't have refused",
     outdated: "Outdated",
+    spam: "Spam",
+    harassment: "Harassment",
+    junk: "Junk",
     other: "Other",
   },
   raterName: { discord: "Discord", web: "Web" },
-  scoreName: { correct: "Correct", partial: "Partially correct", incorrect: "Incorrect" },
-  noCategory: "No reason (re-rated correct)",
+  scoreName: { correct: "Correct", incorrect: "Incorrect" },
+  noTags: "Not tagged",
+  taggedBy: {
+    rater: "chosen by the rater",
+    model: "tagged by the model",
+    operator: "tagged by you",
+  },
   raterText: (kind, rater, name) =>
     kind === "discord"
       ? `Discord user ${rater}`
@@ -359,10 +378,13 @@ export const en = {
   judgeTag: "Judge",
   backToFeedback: "Feedback",
   itemMissingTitle: "Feedback not found",
-  reasonTitle: "Reason",
-  reasonWrong: "What's wrong",
-  reasonRight: "The right answer",
-  reasonNoText: "No details given.",
+  commentNone: "No comment.",
+  tagsTitle: "Tags",
+  tagsIntro:
+    "What this comment is filed under. Your tags replace the ones it has and stay until the rater writes a new comment.",
+  tagsSave: "Save tags",
+  tagsSaved: "Tags saved.",
+  tagsNeedOne: "Tick at least one tag.",
   itemTitle: "Item",
   factStatus: "Status",
   factRating: "Rating now",

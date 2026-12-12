@@ -296,6 +296,15 @@ mod tests {
         ) -> Result<judge_core::Rated, JudgeError> {
             Ok(judge_core::Rated::Recorded)
         }
+        async fn comment(
+            &self,
+            _c: CallId,
+            _r: &judge_core::Rater,
+            _s: judge_core::Score,
+            _t: Option<&judge_core::FeedbackText>,
+        ) -> Result<judge_core::Commented, JudgeError> {
+            Ok(judge_core::Commented::Unchanged)
+        }
         async fn earlier_rating(
             &self,
             _c: CallId,

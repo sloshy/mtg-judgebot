@@ -307,15 +307,15 @@ function Report(props: { ctx: AdminContext; usage: Usage }) {
             <For each={(u().feedback ?? []).filter((c) => c.open + c.resolved + c.dismissed > 0)}>
               {(c) => (
                 <li>
-                  <Show when={c.category} fallback={<span>{m().noCategory}</span>}>
-                    {(category) => (
+                  <Show when={c.tag} fallback={<span>{m().noTags}</span>}>
+                    {(tag) => (
                       <a
                         href={href({
                           page: "admin",
-                          view: { view: "feedback", filter: { category: category() } },
+                          view: { view: "feedback", filter: { tag: tag() } },
                         })}
                       >
-                        {m().categoryName[category()]}
+                        {m().tagName[tag()]}
                       </a>
                     )}
                   </Show>

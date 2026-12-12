@@ -13,13 +13,18 @@
 //!     operator's dashboard (`judge_bot::db::stats::usage`): every call
 //!     counted, private ones included, with the spend, the budget, the runs'
 //!     cost and latency, the failed calls, the queue and the refreshes.
-//!   - `GET /admin/api/queue?cursor&status&category&interface&rater`: the
-//!     feedback queue (#27, D38), newest first.
+//!   - `GET /admin/api/queue?cursor&status&tag&unwanted&interface&rater`:
+//!     the feedback queue (#27, D38, D50), newest first; `unwanted=true`
+//!     also lists what is tagged spam, harassment or junk.
 //!   - `GET /admin/api/queue/{id}`: one item with its call, whole.
 //!   - `POST /admin/api/queue/{id}/resolve` and `…/dismiss`, body
 //!     `{"note", "fixed_by"}`: close an item. A write, behind the same
 //!     bearer: the token travels in a header, never a cookie, so another
 //!     site's page cannot send it.
+//!   - `POST /admin/api/queue/{id}/tags`, body `{"tags": […], "seen"}`:
+//!     file the item's comment under the operator's tags, only while it is
+//!     still the comment read (`seen`, the item's `commented_at`). The
+//!     other write.
 //! * `/admin` and the pages under it: the web app (`WEB_DIST`), which reads
 //!   the token from the address's `#token=` fragment. `/` redirects there;
 //!   the page's assets are served, nothing else.
@@ -50,13 +55,13 @@ use judge_bot::{
     admin::{AdminSettings, AdminToken, CallDetail, CallFilter, CallsPage, FilterText, RunRow},
     db::stats::{self, FailedRow, OperatorQuery, StatsError, Usage},
     feed::{self, Asked, Cursor, Names},
-    feedback::{QueueDetail, QueueFilter, QueueItem, QueuePage},
+    feedback::{QueueDetail, QueueFilter, QueueItem, QueuePage, Retag},
     maintenance::{self, Availability},
     shutdown::Shutdown,
 };
 use judge_core::{
-    CallId, Close, Closing, Confidence, FeedbackCategory, FixedBy, JudgeError, Locale, QueueNote,
-    QueueStatus, RaterKind, Source,
+    CallId, Close, Closing, Confidence, FeedbackTag, FixedBy, JudgeError, Locale, QueueNote,
+    QueueStatus, RaterKind, Source, Tags,
 };
 use nonempty::NonEmpty;
 use serde::{Deserialize, Serialize};
@@ -248,8 +253,9 @@ impl AdminListening {
     }
 }
 
-/// The operator's reads, and the feedback queue's one write (closing an
-/// item), behind a trait so the routes are tested without a database.
+/// The operator's reads, and the feedback queue's two writes (closing an
+/// item, tagging its comment), behind a trait so the routes are tested
+/// without a database.
 #[async_trait::async_trait]
 pub trait AdminReads: Send + Sync {
     /// A page of every stored call.
@@ -272,8 +278,11 @@ pub trait AdminReads: Send + Sync {
     ) -> Result<QueuePage, JudgeError>;
     /// One feedback item with its call; `None` when there is none.
     async fn item(&self, id: Uuid) -> Result<Option<(QueueDetail, Names)>, JudgeError>;
-    /// Close a feedback item; `None` when there is none. The one write.
+    /// Close a feedback item; `None` when there is none. A write.
     async fn close(&self, id: Uuid, close: &Close) -> Result<Option<QueueItem>, JudgeError>;
+    /// File a feedback item's comment under `tags`, when it is still the
+    /// comment `seen`. A write.
+    async fn tag(&self, id: Uuid, tags: &Tags, seen: Option<&str>) -> Result<Retag, JudgeError>;
 }
 
 /// [`AdminReads`] over the database.
@@ -327,6 +336,10 @@ impl AdminReads for PgAdminReads {
     async fn close(&self, id: Uuid, close: &Close) -> Result<Option<QueueItem>, JudgeError> {
         judge_bot::feedback::close(&self.pool, id, close).await
     }
+
+    async fn tag(&self, id: Uuid, tags: &Tags, seen: Option<&str>) -> Result<Retag, JudgeError> {
+        judge_bot::feedback::retag(&self.pool, id, tags, seen).await
+    }
 }
 
 /// What every admin route shares.
@@ -364,6 +377,7 @@ pub fn router(
         .route("/admin/api/queue/{id}", get(item_route))
         .route("/admin/api/queue/{id}/resolve", post(resolve_route))
         .route("/admin/api/queue/{id}/dismiss", post(dismiss_route))
+        .route("/admin/api/queue/{id}/tags", post(tags_route))
         .route("/admin/api/{*rest}", any(not_routed))
         .route("/admin/api", any(not_routed))
         .route("/admin/api/", any(not_routed))
@@ -794,8 +808,10 @@ pub struct QueueQuery {
     pub cursor: Option<String>,
     /// `open`, `resolved` or `dismissed`.
     pub status: Option<String>,
-    /// A feedback category id.
-    pub category: Option<String>,
+    /// A feedback tag id.
+    pub tag: Option<String>,
+    /// `true` to list what is tagged spam, harassment or junk too.
+    pub unwanted: Option<String>,
     /// The call's interface.
     pub interface: Option<String>,
     /// `discord` or `web`.
@@ -845,13 +861,12 @@ pub fn parse_queue_query(
                 &QueueStatus::ALL,
                 QueueStatus::id,
             )?,
-            category: one(
-                m,
-                "category",
-                q.category.as_ref(),
-                &FeedbackCategory::ALL,
-                FeedbackCategory::id,
-            )?,
+            tag: one(m, "tag", q.tag.as_ref(), &FeedbackTag::ALL, FeedbackTag::id)?,
+            unwanted: match q.unwanted.as_deref().map(str::trim) {
+                None | Some("" | "false") => false,
+                Some("true") => true,
+                Some(_) => return Err((m.bad_choice)("unwanted", "true, false")),
+            },
             asked: one(m, "interface", q.interface.as_ref(), &Asked::ALL, Asked::id)?,
             rater: one(m, "rater", q.rater.as_ref(), &RaterKind::ALL, RaterKind::id)?,
         },
@@ -995,6 +1010,53 @@ async fn dismiss_route(
     close_route(&state, &headers, &id, body, Closing::Dismissed).await
 }
 
+/// A tagging's body.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TagsBody {
+    /// The tags to file the comment under: at least one.
+    pub tags: Vec<FeedbackTag>,
+    /// The item's `commented_at` as the page read it: the tags are written
+    /// only if the comment is still that one.
+    #[serde(default)]
+    pub seen: Option<String>,
+}
+
+async fn tags_route(
+    State(state): State<Arc<AdminState>>,
+    headers: HeaderMap,
+    UrlPath(id): UrlPath<String>,
+    body: Result<Json<TagsBody>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let m = messages(&state, &headers);
+    if let Some(reply) = closed(&state, m) {
+        return reply;
+    }
+    let Ok(id) = Uuid::try_parse(&id) else {
+        return error(StatusCode::NOT_FOUND, m.admin_item_not_found);
+    };
+    let all = || FeedbackTag::ALL.map(FeedbackTag::id).join(", ");
+    // A body that is not this one, a tag that is none, or no tag at all.
+    let Some((tags, seen)) = body
+        .ok()
+        .and_then(|Json(b)| Some((Tags::new(b.tags)?, b.seen)))
+    else {
+        return error(StatusCode::BAD_REQUEST, (m.bad_tags)(&all()));
+    };
+    let seen = seen.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    match state.reads.tag(id, &tags, seen).await {
+        Ok(Retag::Tagged(item)) => {
+            tracing::info!(%id, tags = ?tags.ids(), "feedback item tagged by the operator");
+            Json(*item).into_response()
+        }
+        Ok(Retag::Missing) => error(StatusCode::NOT_FOUND, m.admin_item_not_found),
+        // Nothing was tagged: the page shows why and reads the item again.
+        Ok(Retag::NoComment) => error(StatusCode::CONFLICT, m.tag_no_comment),
+        Ok(Retag::Replaced) => error(StatusCode::CONFLICT, m.tag_replaced),
+        Err(e) => failed(m, "POST /admin/api/queue/{id}/tags", &e),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1111,7 +1173,29 @@ mod tests {
             Ok((id == Uuid::from_u128(5))
                 .then(|| item(close.closing.status(), Some(close.note.to_string()))))
         }
+        async fn tag(
+            &self,
+            id: Uuid,
+            tags: &Tags,
+            seen: Option<&str>,
+        ) -> Result<Retag, JudgeError> {
+            if id != Uuid::from_u128(5) {
+                return Ok(Retag::Missing);
+            }
+            let now = item(QueueStatus::Open, None);
+            if seen.is_some_and(|s| Some(s) != now.commented_at.as_deref()) {
+                return Ok(Retag::Replaced);
+            }
+            Ok(Retag::Tagged(Box::new(QueueItem {
+                tags: tags.as_slice().to_vec(),
+                tagged_by: Some(judge_core::TaggedBy::Operator),
+                ..now
+            })))
+        }
     }
+
+    /// When the stub item's comment was written.
+    const SEEN: &str = "2026-10-20T12:00:00.000001Z";
 
     fn item(status: QueueStatus, note: Option<String>) -> QueueItem {
         QueueItem {
@@ -1123,9 +1207,10 @@ mod tests {
             note,
             fixed_by: None,
             score: "incorrect".into(),
-            category: Some(FeedbackCategory::WrongCard),
-            wrong: Some("Bob".into()),
-            right: None,
+            comment: Some("Bob".into()),
+            commented_at: Some(SEEN.into()),
+            tags: vec![FeedbackTag::WrongCard],
+            tagged_by: Some(judge_core::TaggedBy::Model),
             rater_kind: RaterKind::Discord,
             rater: "42".into(),
             rater_name: None,
@@ -1186,8 +1271,12 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         let j: serde_json::Value = serde_json::from_slice(&body)?;
         assert_eq!(
-            j.pointer("/items/0/category"),
-            Some(&serde_json::json!("wrong_card"))
+            j.pointer("/items/0/tags"),
+            Some(&serde_json::json!(["wrong_card"]))
+        );
+        assert_eq!(
+            j.pointer("/items/0/tagged_by"),
+            Some(&serde_json::json!("model"))
         );
         let (status, _, body) = send(&app, item, Some(&bearer)).await?;
         assert_eq!(status, StatusCode::OK);
@@ -1252,7 +1341,13 @@ mod tests {
         }
         for (path, expected) in [
             ("/admin/api/queue?status=closed", StatusCode::BAD_REQUEST),
-            ("/admin/api/queue?category=typo", StatusCode::BAD_REQUEST),
+            ("/admin/api/queue?tag=typo", StatusCode::BAD_REQUEST),
+            (
+                "/admin/api/queue?tag=wrong_conclusion",
+                StatusCode::BAD_REQUEST,
+            ),
+            ("/admin/api/queue?unwanted=yes", StatusCode::BAD_REQUEST),
+            ("/admin/api/queue?tag=spam&unwanted=true", StatusCode::OK),
             ("/admin/api/queue?rater=mcp", StatusCode::BAD_REQUEST),
             (
                 "/admin/api/queue?interface=telegram",

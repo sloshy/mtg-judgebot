@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT c.id,\n               (extract(epoch FROM c.created_at) * 1000000)::bigint AS \"at_micros!\",\n               to_char(c.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"asked_at!\",\n               c.interface, c.asker_name, c.question, c.answer, c.confidence, c.source,\n               c.cr_version, c.citations, coalesce(c.context_ids->'cards', '[]') AS \"cards!\",\n               c.unreleased_cards,\n               rt.d_correct AS \"d_correct!\", rt.d_partial AS \"d_partial!\",\n               rt.d_incorrect AS \"d_incorrect!\", rt.w_correct AS \"w_correct!\",\n               rt.w_partial AS \"w_partial!\", rt.w_incorrect AS \"w_incorrect!\",\n               rt.judge, rt.reasons, c.retired_reason, c.depth, c.reply_to,\n               -- The call a reply replies to, while the feed shows it.\n               (SELECT p.question FROM calls p\n                 WHERE p.id = c.reply_to\n                   AND publicly_visible(p.private, coalesce(p.conversation_at, p.created_at), $1)) AS parent_question,\n               (SELECT count(*) FROM calls k\n                 WHERE k.reply_to = c.id AND k.session_id IS NULL\n                   AND publicly_visible(k.private, coalesce(k.conversation_at, k.created_at), $1)) AS \"replies!\"\n        FROM calls c\n        CROSS JOIN LATERAL (\n            SELECT count(*) FILTER (WHERE r.score = 3 AND r.rater_kind = 'discord') AS d_correct,\n                   count(*) FILTER (WHERE r.score = 2 AND r.rater_kind = 'discord') AS d_partial,\n                   count(*) FILTER (WHERE r.score = 1 AND r.rater_kind = 'discord') AS d_incorrect,\n                   count(*) FILTER (WHERE r.score = 3 AND r.rater_kind = 'web') AS w_correct,\n                   count(*) FILTER (WHERE r.score = 2 AND r.rater_kind = 'web') AS w_partial,\n                   count(*) FILTER (WHERE r.score = 1 AND r.rater_kind = 'web') AS w_incorrect,\n                   (array_agg(r.score ORDER BY r.ts DESC)\n                        FILTER (WHERE r.is_judge AND r.rater_kind = 'discord'))[1] AS judge,\n                   -- Reasons only when the operator shows them, and never\n                   -- who gave them: no user id, name, address or agent.\n                   CASE WHEN $3::boolean THEN coalesce(\n                       jsonb_agg(jsonb_build_object(\n                           'kind', r.rater_kind, 'score', r.score, 'category', r.category,\n                           'wrong', r.what_wrong, 'right', r.right_answer) ORDER BY r.ts)\n                           -- A reason the operator dismissed is not shown.\n                           FILTER (WHERE r.category IS NOT NULL\n                                     AND q.status IS DISTINCT FROM 'dismissed'),\n                       '[]'::jsonb) END AS reasons\n            FROM ratings r\n            LEFT JOIN feedback_queue q ON q.call_id = r.call_id AND q.user_id = r.user_id\n            WHERE r.call_id = c.id\n        ) rt\n        WHERE publicly_visible(c.private, coalesce(c.conversation_at, c.created_at), $1)\n          AND c.id = ANY($2)\n        ",
+  "query": "\n        SELECT c.id,\n               (extract(epoch FROM c.created_at) * 1000000)::bigint AS \"at_micros!\",\n               to_char(c.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"asked_at!\",\n               c.interface, c.asker_name, c.question, c.answer, c.confidence, c.source,\n               c.cr_version, c.citations, coalesce(c.context_ids->'cards', '[]') AS \"cards!\",\n               c.unreleased_cards,\n               rt.d_correct AS \"d_correct!\",\n               rt.d_incorrect AS \"d_incorrect!\", rt.w_correct AS \"w_correct!\",\n               rt.w_incorrect AS \"w_incorrect!\",\n               rt.judge, rt.comments, c.retired_reason, c.depth, c.reply_to,\n               -- The call a reply replies to, while the feed shows it.\n               (SELECT p.question FROM calls p\n                 WHERE p.id = c.reply_to\n                   AND publicly_visible(p.private, coalesce(p.conversation_at, p.created_at), $1)) AS parent_question,\n               (SELECT count(*) FROM calls k\n                 WHERE k.reply_to = c.id AND k.session_id IS NULL\n                   AND publicly_visible(k.private, coalesce(k.conversation_at, k.created_at), $1)) AS \"replies!\"\n        FROM calls c\n        CROSS JOIN LATERAL (\n            SELECT count(*) FILTER (WHERE r.score = 3 AND r.rater_kind = 'discord') AS d_correct,\n                   count(*) FILTER (WHERE r.score = 1 AND r.rater_kind = 'discord') AS d_incorrect,\n                   count(*) FILTER (WHERE r.score = 3 AND r.rater_kind = 'web') AS w_correct,\n                   count(*) FILTER (WHERE r.score = 1 AND r.rater_kind = 'web') AS w_incorrect,\n                   (array_agg(r.score ORDER BY r.ts DESC)\n                        FILTER (WHERE r.is_judge AND r.rater_kind = 'discord'))[1] AS judge,\n                   -- Comments only when the operator shows them, and never\n                   -- who gave them: no user id, name, address or agent.\n                   CASE WHEN $3::boolean THEN coalesce(\n                       jsonb_agg(jsonb_build_object(\n                           'kind', r.rater_kind, 'score', r.score, 'comment', r.comment,\n                           'tags', r.tags) ORDER BY r.ts)\n                           -- Not one tagged spam, harassment or junk, nor\n                           -- one the operator dismissed.\n                           FILTER (WHERE r.comment IS NOT NULL\n                                     AND NOT coalesce(r.tags && $4::text[], false)\n                                     AND q.status IS DISTINCT FROM 'dismissed'),\n                       '[]'::jsonb) END AS comments\n            FROM ratings r\n            LEFT JOIN feedback_queue q ON q.call_id = r.call_id AND q.user_id = r.user_id\n            WHERE r.call_id = c.id\n        ) rt\n        WHERE publicly_visible(c.private, coalesce(c.conversation_at, c.created_at), $1)\n          AND c.id = ANY($2)\n        ",
   "describe": {
     "columns": [
       {
@@ -139,48 +139,36 @@
       },
       {
         "ordinal": 14,
-        "name": "d_partial!",
-        "type_info": "Int8",
-        "origin": "Expression"
-      },
-      {
-        "ordinal": 15,
         "name": "d_incorrect!",
         "type_info": "Int8",
         "origin": "Expression"
       },
       {
-        "ordinal": 16,
+        "ordinal": 15,
         "name": "w_correct!",
         "type_info": "Int8",
         "origin": "Expression"
       },
       {
-        "ordinal": 17,
-        "name": "w_partial!",
-        "type_info": "Int8",
-        "origin": "Expression"
-      },
-      {
-        "ordinal": 18,
+        "ordinal": 16,
         "name": "w_incorrect!",
         "type_info": "Int8",
         "origin": "Expression"
       },
       {
-        "ordinal": 19,
+        "ordinal": 17,
         "name": "judge",
         "type_info": "Int2",
         "origin": "Expression"
       },
       {
-        "ordinal": 20,
-        "name": "reasons",
+        "ordinal": 18,
+        "name": "comments",
         "type_info": "Jsonb",
         "origin": "Expression"
       },
       {
-        "ordinal": 21,
+        "ordinal": 19,
         "name": "retired_reason",
         "type_info": "Text",
         "origin": {
@@ -191,7 +179,7 @@
         }
       },
       {
-        "ordinal": 22,
+        "ordinal": 20,
         "name": "depth",
         "type_info": "Int2",
         "origin": {
@@ -202,7 +190,7 @@
         }
       },
       {
-        "ordinal": 23,
+        "ordinal": 21,
         "name": "reply_to",
         "type_info": "Uuid",
         "origin": {
@@ -213,13 +201,13 @@
         }
       },
       {
-        "ordinal": 24,
+        "ordinal": 22,
         "name": "parent_question",
         "type_info": "Text",
         "origin": "Expression"
       },
       {
-        "ordinal": 25,
+        "ordinal": 23,
         "name": "replies!",
         "type_info": "Int8",
         "origin": "Expression"
@@ -229,7 +217,8 @@
       "Left": [
         "Int4",
         "UuidArray",
-        "Bool"
+        "Bool",
+        "TextArray"
       ]
     },
     "nullable": [
@@ -252,8 +241,6 @@
       null,
       null,
       null,
-      null,
-      null,
       true,
       false,
       true,
@@ -261,5 +248,5 @@
       null
     ]
   },
-  "hash": "a5752973995c714a8e6f50c9ffb5f76f425930e0dcd6e2d0e44b8694bacb4d1d"
+  "hash": "f8e4d35fb421bb0cfb5c3ac1fe5a609bf8a7b64947af8104f1f0c088429c1ff6"
 }

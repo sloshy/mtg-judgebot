@@ -12,7 +12,7 @@ use judge_bot::{
     db::stats::{self, Date, FailedRow, OperatorQuery, Span, Usage},
     discord::{catalog, question::pin_card, render},
     feed::{Asked, Cursor, Search},
-    feedback::{QueueDetail, QueueFilter, QueueItem, QueuePage},
+    feedback::{QueueDetail, QueueFilter, QueueItem, QueuePage, Retag},
     reply::NotAdmitted,
     session::{
         AgentThread, Begun, Extracted, Prompt, SessionError, SessionId, Stage, SynthesisPrompt,
@@ -20,9 +20,9 @@ use judge_bot::{
 };
 use judge_core::{
     About, Ambiguous, CallId, Card, CardId, CardNote, CardRef, Citation, Close, Closing,
-    Confidence, Context, Extraction, FeedbackCategory, FixedBy, GlossaryEntry, JudgeError, Origin,
+    Confidence, Context, Extraction, FeedbackTag, FixedBy, GlossaryEntry, JudgeError, Origin,
     Preceding, Question, QueueNote, QueueStatus, RaterKind, Rejection, Resolution, RuleChunk,
-    RuleId, Ruling, Source, Unvalidated, Validated, Verdict, Visibility,
+    RuleId, Ruling, Source, Tags, Unvalidated, Validated, Verdict, Visibility,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -468,7 +468,8 @@ pub struct CallReply {
     pub call: Option<CallDetail>,
 }
 
-/// Which feedback items `queue_list` lists. Every field narrows.
+/// Which feedback items `queue_list` lists. Every field but `unwanted`
+/// narrows.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct QueueInput {
     /// The `next` of the previous page.
@@ -477,9 +478,16 @@ pub struct QueueInput {
     /// Only items in this state (`open`, `resolved`, `dismissed`).
     #[serde(default)]
     pub status: Option<QueueStatus>,
-    /// Only items whose reason has this category.
+    /// Only items whose comment has this tag (`correction`,
+    /// `additional_context`, `bad_citation`, `wrong_card`,
+    /// `misread_question`, `wrong_refusal`, `outdated`, `spam`,
+    /// `harassment`, `junk`, `other`).
     #[serde(default)]
-    pub category: Option<FeedbackCategory>,
+    pub tag: Option<FeedbackTag>,
+    /// Also the items tagged `spam`, `harassment` or `junk`, which a page
+    /// leaves out unless `tag` names one.
+    #[serde(default)]
+    pub unwanted: bool,
     /// Only items on calls asked through this interface.
     #[serde(default)]
     pub interface: Option<Asked>,
@@ -508,6 +516,21 @@ pub struct CloseInput {
     pub fixed_by: Option<String>,
 }
 
+/// The tags to file a feedback item's comment under.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TagInput {
+    /// The item's id.
+    pub item: Uuid,
+    /// One or more tags. They replace the comment's tags, the tagging
+    /// model's included, and the model does not tag over them.
+    pub tags: Vec<FeedbackTag>,
+    /// The item's `commented_at` as you read it. When given, the tags are
+    /// written only if the comment is still that one, so tags chosen for
+    /// one comment are not put on the one a rater replaced it with.
+    #[serde(default)]
+    pub seen: Option<String>,
+}
+
 /// Reply of `queue_show`.
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct ItemReply {
@@ -516,7 +539,7 @@ pub struct ItemReply {
     pub item: Option<QueueDetail>,
 }
 
-/// Reply of `queue_resolve` and `queue_dismiss`.
+/// Reply of `queue_resolve`, `queue_dismiss` and `queue_tag`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct ClosedReply {
     /// The item as it now stands; `None` for an id with no item.
@@ -963,9 +986,9 @@ impl Toolbox {
         })
     }
 
-    /// A page of the feedback queue: every rating given a reason, newest
-    /// first, with the reason and enough of the call to recognise it. An
-    /// admin operation.
+    /// A page of the feedback queue: every rating given a comment, newest
+    /// first, with the comment, its tags and enough of the call to
+    /// recognise it. An admin operation.
     ///
     /// # Errors
     /// A cursor that does not read, or the store.
@@ -1016,6 +1039,37 @@ impl Toolbox {
         input: CloseInput,
     ) -> Result<ClosedReply, OpError> {
         self.close_item(Closing::Dismissed, input).await
+    }
+
+    /// File a feedback item's comment under tags of the operator's
+    /// choosing. An admin operation.
+    ///
+    /// # Errors
+    /// No tag given; an item whose rating has no comment; a comment the
+    /// rater has replaced since `seen`; or the store.
+    pub async fn queue_tag(&self, _admin: &Admin, input: TagInput) -> Result<ClosedReply, OpError> {
+        let tags = tags_input(&input)?;
+        let db = self.db.check().await?;
+        let seen = input
+            .seen
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let item = match db.library().tag_item(input.item, &tags, seen).await? {
+            Retag::Tagged(item) => Some(*item),
+            Retag::Missing => None,
+            Retag::NoComment => {
+                return Err(anyhow::anyhow!(
+                    "the item's rating has no comment to tag: nothing was tagged"
+                ));
+            }
+            Retag::Replaced => {
+                return Err(anyhow::anyhow!(
+                    "the rater has replaced the comment since `seen`: nothing was tagged; read the item again"
+                ));
+            }
+        };
+        Ok(ClosedReply { item })
     }
 
     async fn close_item(
@@ -1186,12 +1240,22 @@ pub fn queue_filter(input: &QueueInput) -> Result<(QueueFilter, Option<Cursor>),
     Ok((
         QueueFilter {
             status: input.status,
-            category: input.category,
+            tag: input.tag,
+            unwanted: input.unwanted,
             asked: input.interface,
             rater: input.rater,
         },
         after,
     ))
+}
+
+/// The tags `input` names, each once.
+///
+/// # Errors
+/// No tag at all: a comment is tagged with at least one.
+pub fn tags_input(input: &TagInput) -> Result<Tags, OpError> {
+    Tags::new(input.tags.iter().copied())
+        .ok_or_else(|| anyhow::anyhow!("tags must name at least one tag"))
 }
 
 /// The closing `input` asks for, its note and "fixed by" checked.

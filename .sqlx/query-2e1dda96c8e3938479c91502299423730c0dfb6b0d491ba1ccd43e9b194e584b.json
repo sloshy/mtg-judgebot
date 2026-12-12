@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                INSERT INTO feedback_queue (call_id, user_id) VALUES ($1, $2)\n                ON CONFLICT (call_id, user_id) DO NOTHING\n                ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2e1dda96c8e3938479c91502299423730c0dfb6b0d491ba1ccd43e9b194e584b"
+}

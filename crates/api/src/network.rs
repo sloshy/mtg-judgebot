@@ -10,7 +10,7 @@ use judge_agent::{Client, Options, Quota, Toolbox, Transport};
 use judge_bot::{
     db::stats::Disclosure,
     discord::endpoint::Interactions,
-    feed::{Feed, Reasons},
+    feed::{Comments, Feed},
     ingest::runs::FreshnessReader,
     serving::Serving,
     shutdown::Shutdown,
@@ -265,13 +265,13 @@ impl Network {
 /// `JUDGE_FEED=false`.
 fn feed_reads(
     feed: Feed,
-    reasons: Reasons,
+    comments: Comments,
     interfaces: &Interfaces,
     pool: &sqlx::PgPool,
 ) -> Option<Arc<dyn PublicCalls>> {
     match feed {
         Feed::On { window } if interfaces.web() => {
-            Some(Arc::new(PgPublicCalls::new(pool.clone(), window, reasons)))
+            Some(Arc::new(PgPublicCalls::new(pool.clone(), window, comments)))
         }
         Feed::On { .. } | Feed::Off => None,
     }
@@ -346,7 +346,7 @@ fn routes(
     // /api/about reads the run record for the data's freshness, cached
     // for a minute: the page asks on every load.
     .with_data_status(Arc::new(FreshnessReader::new(pool.clone())))
-    .with_public_feedback(matches!(judge.public_feedback(), Reasons::Shown));
+    .with_public_feedback(matches!(judge.public_feedback(), Comments::Shown));
     // Rating sits beside `POST /api/judge`: served where questions are.
     // Replying is asking: served there too, within `JUDGE_REPLY_DEPTH`.
     let app = if interfaces.api() {

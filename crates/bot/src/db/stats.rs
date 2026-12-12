@@ -534,8 +534,6 @@ impl Outcomes {
 pub struct RatingCounts {
     /// Rated correct.
     pub correct: i64,
-    /// Rated partially correct.
-    pub partial: i64,
     /// Rated incorrect.
     pub incorrect: i64,
 }
@@ -830,11 +828,9 @@ async fn dashboard(
             (SELECT jsonb_build_object(
                  'discord', jsonb_build_object(
                      'correct', count(*) FILTER (WHERE rt.rater_kind = 'discord' AND rt.score = 3),
-                     'partial', count(*) FILTER (WHERE rt.rater_kind = 'discord' AND rt.score = 2),
                      'incorrect', count(*) FILTER (WHERE rt.rater_kind = 'discord' AND rt.score = 1)),
                  'web', jsonb_build_object(
                      'correct', count(*) FILTER (WHERE rt.rater_kind = 'web' AND rt.score = 3),
-                     'partial', count(*) FILTER (WHERE rt.rater_kind = 'web' AND rt.score = 2),
                      'incorrect', count(*) FILTER (WHERE rt.rater_kind = 'web' AND rt.score = 1)))
              FROM ratings rt JOIN v ON v.id = rt.call_id
             ) AS "ratings!",

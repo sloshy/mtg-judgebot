@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT score, category FROM ratings WHERE call_id = $1 AND user_id = $2",
+  "query": "SELECT score, comment FROM ratings WHERE call_id = $1 AND user_id = $2",
   "describe": {
     "columns": [
       {
@@ -16,12 +16,12 @@
       },
       {
         "ordinal": 1,
-        "name": "category",
+        "name": "comment",
         "type_info": "Text",
         "origin": {
           "Table": {
             "table": "ratings",
-            "name": "category"
+            "name": "comment"
           }
         }
       }
@@ -37,5 +37,5 @@
       true
     ]
   },
-  "hash": "2df592c7c93bb7ed326e3004747b1198a4a3d3ba662b19b15d44ccd6e381353c"
+  "hash": "a8469bc713e10906043a7420d3ee784526bb0234487b57ca583071bc481ebc75"
 }
