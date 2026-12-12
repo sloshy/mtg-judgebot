@@ -912,8 +912,8 @@ Key cross-file facts that aren't obvious from any one file:
     `Answered::{Replies, Mentions, Both}` gives `Hears::NotHere`, which changes
     `/help`'s paragraph, logs the same WARN and, with replies on, puts a line under a
     public `/judge` answer (`Outgoing::noting`). Absent permissions say nothing.
-- **Questions by mention** (D49, `DISCORD_MENTIONS`, `discord::Mentions`: unset follows
-  replies). `message::hear` returns a `Heard` with `reply` (the bot's message replied
+- **Questions by mention** (D49, `DISCORD_MENTIONS`, `discord::Mentions`: off unless
+  `true`, whatever replies are). `message::hear` returns a `Heard` with `reply` (the bot's message replied
   to) and `mentioned` (`<@id>` written in the text and the bot in the message's
   `mentions`; a reply's ping is not that, nor is the id written as code,
   `message::outside_code`).
@@ -1157,7 +1157,7 @@ in `env::VARS` as `secret(...)` and in that test's `SECRETS`. The editor's check
   scheduled refresh).
 - `JUDGE_REPLY_DEPTH` (unset/`1` = replies off, `1..=10`, validated at `Config` load;
   D48) and, read only with it, `DISCORD_MESSAGE_CONTENT` (default false).
-- `DISCORD_MENTIONS` (`true`/`false`; unset = as replies are; D49).
+- `DISCORD_MENTIONS` (`true`/`false`, default false, with replies on or off; D49).
 - `JUDGE_FEED` (default on), `JUDGE_FEED_DAYS` (unset/`0` = no window, `1..=3650`),
   validated at `Config` load (D36).
 - `JUDGE_CALL_RETENTION_DAYS` (unset/`0` = keep, `1..=3650`, validated at `Config`

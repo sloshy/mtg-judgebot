@@ -2518,7 +2518,7 @@ page cannot (a call older than the feed's window cannot be replied to there).
 ## D49. Questions by mention
 
 A message that names the bot is a question, answered under the message.
-`DISCORD_MENTIONS` turns it on or off; unset, it follows replies (D48).
+`DISCORD_MENTIONS=true` turns it on. It is off otherwise, with replies (D48) on or off.
 
 - **A question like `/judge`'s.** Public, stored as a first call (depth 1), read with the
   channel's earlier questions, counted against the asker's allowance, and rated: the
@@ -2535,10 +2535,11 @@ A message that names the bot is a question, answered under the message.
 - **No privileged intent.** Discord sends the text of a message that mentions the bot
   whatever the application's intents. The bot asks for the server's messages when
   replies or mentions are on, and for every message's text only on replies' account.
-- **The setting defaults to replies.** An operator who turned replies on has already
-  chosen that the bot is sent messages, answers in channels and spends on them, with the
-  same five permissions. `true` allows mentions without replies, and `false` replies
-  without mentions.
+- **Its own setting, off by default.** A reply continues a conversation where an answer
+  already is. A mention is a second way to ask a first question, in every channel where
+  the bot holds the five permissions, which in most servers is every channel. An
+  operator who turned replies on has not chosen that, so replies do not turn it on.
+  Replies without mentions and mentions without replies both work.
 - **Nothing restated.** The answer is posted in reply to the asker's message, which
   Discord shows above it. A "did you mean…?" prompt still restates the question, because
   the click reads it back from the message, and the answer the prompt is edited into
@@ -2567,5 +2568,8 @@ extraction call, which answers one as out of scope.
   `@everyone`'s in most servers.
 - *No setting, tied to replies alone.* Mentions without replies and replies without
   mentions are both reasonable, and the setting stores nothing.
+- *On whenever replies are on, unless set to `false`.* Turning replies on would also start answering first
+  questions in every channel the bot can post in, a change to where the bot answers
+  that the operator did not name.
 - *The reply ping as a mention.* With replies off, every reply to one of the bot's
   messages would be a new question.

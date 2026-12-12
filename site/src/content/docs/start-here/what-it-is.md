@@ -64,7 +64,7 @@ typed if any, and the address and browser it came from, which are cleared after
 slash commands and button presses, never channel messages, unless the operator has
 turned replies or questions by mention on. Discord then sends it the messages of the
 channels it can see. It reads one only when it mentions the bot or is a reply to one of
-its answers, and stores only that message.
+its answers, and stores one only when it answers it.
 
 Every answered question not asked private is listed on the web app's public feed, with
 the Discord asker's username, unless the operator turns it off (`JUDGE_FEED=false`).

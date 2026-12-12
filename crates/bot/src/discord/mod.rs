@@ -303,17 +303,16 @@ pub struct Config {
 }
 
 /// Whether a message that names the bot is answered as a question
-/// (`DISCORD_MENTIONS`, D49).
+/// (`DISCORD_MENTIONS`, D49). Its own setting, whatever replies are: an
+/// operator who turned replies on has not asked for a second way to ask a
+/// first question, in every channel the bot can post in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mentions {
-    /// Unset: as replies are. An operator who turned replies on has the bot
-    /// reading messages and answering them already.
+    /// Not answered. Unset is this.
     #[default]
-    AsReplies,
+    Off,
     /// Answered, with replies on or off.
     On,
-    /// Not answered, with replies on or off.
-    Off,
 }
 
 impl Mentions {
@@ -326,21 +325,18 @@ impl Mentions {
     /// A value that is neither true nor false.
     pub fn parse(value: Option<&str>) -> anyhow::Result<Self> {
         match value {
-            None => Ok(Self::AsReplies),
+            None | Some("false" | "0" | "no" | "off") => Ok(Self::Off),
             Some("true" | "1" | "yes" | "on") => Ok(Self::On),
-            Some("false" | "0" | "no" | "off") => Ok(Self::Off),
-            Some(other) => anyhow::bail!(
-                "{} must be true or false (unset: as replies are), got {other:?}",
-                Self::ENV
-            ),
+            Some(other) => {
+                anyhow::bail!("{} must be true or false, got {other:?}", Self::ENV)
+            }
         }
     }
 
-    /// Whether they are answered on an instance whose replies are `replies`.
+    /// Whether they are answered.
     #[must_use]
-    pub const fn answered(self, replies: ReplyDepth) -> bool {
+    pub const fn answered(self) -> bool {
         match self {
-            Self::AsReplies => replies.enabled(),
             Self::On => true,
             Self::Off => false,
         }
@@ -525,7 +521,7 @@ impl Config {
     /// bot always comes with its text.
     #[must_use]
     pub const fn intents(&self, replies: ReplyDepth) -> shard::Intents {
-        if !replies.enabled() && !self.mentions.answered(replies) {
+        if !replies.enabled() && !self.mentions.answered() {
             return shard::Intents::NONE;
         }
         if self.message_content && replies.enabled() {
@@ -646,7 +642,7 @@ impl Data {
             feed,
             public_feedback,
             reply_depth: serving.judge().reply_depth(),
-            mentions: cfg.mentions.answered(serving.judge().reply_depth()),
+            mentions: cfg.mentions.answered(),
             unanswerable: Mutex::default(),
             standing: Kept::default(),
             channels: Kept::default(),
@@ -3604,7 +3600,7 @@ mod tests {
         depth: &str,
         availability: Availability,
     ) -> anyhow::Result<Arc<Data>> {
-        hearing(pool, depth, availability, Mentions::AsReplies)
+        hearing(pool, depth, availability, Mentions::Off)
     }
 
     /// [`replying_while`], with `DISCORD_MENTIONS` as `mentions`.
@@ -3654,8 +3650,7 @@ mod tests {
             feed: Feed::default(),
             public_feedback: false,
             reply_depth: ReplyDepth::parse(Some(depth)).map_err(|e| anyhow::anyhow!(e.0))?,
-            mentions: mentions
-                .answered(ReplyDepth::parse(Some(depth)).map_err(|e| anyhow::anyhow!(e.0))?),
+            mentions: mentions.answered(),
             unanswerable: Mutex::default(),
             standing: Kept::default(),
             channels: Kept::default(),
@@ -3839,7 +3834,7 @@ mod tests {
         pool: sqlx::PgPool,
     ) -> anyhow::Result<()> {
         let (server, rest) = channel_300().await?;
-        let data = replying(&pool, "3")?;
+        let data = hearing(&pool, "3", Availability::open(), Mentions::On)?;
         data.on_message(&rest, mention_message(200, "<@42> does lifelink stack?"))
             .await;
         let sent = posted(&server).await;
@@ -3979,6 +3974,26 @@ mod tests {
             .on_message(&rest, reply_message(201, 100, "really?", Some(root)))
             .await;
         assert_eq!(posted(&server).await.len(), 1);
+        // A reply that also names the bot is still a reply: not rated, and
+        // stored under the call it replies to.
+        replies
+            .on_message(
+                &rest,
+                reply_message(207, 100, "<@42> are you sure?", Some(root)),
+            )
+            .await;
+        let sent = posted(&server).await;
+        assert_eq!(sent.len(), 2);
+        assert!(
+            sent.iter().all(|m| m.get("components") == Some(&json!([]))),
+            "replies carry no rating buttons: {sent:?}"
+        );
+        let stored: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM calls WHERE depth = 2 AND reply_to IS NOT NULL",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(stored, 2);
 
         // Mentions on, replies off.
         let mentions = hearing(&pool, "1", Availability::open(), Mentions::On)?;
@@ -3987,7 +4002,7 @@ mod tests {
         mentions
             .on_message(&rest, reply_message(202, 100, "really?", Some(root)))
             .await;
-        assert_eq!(posted(&server).await.len(), 1);
+        assert_eq!(posted(&server).await.len(), 2);
         // ...unless it names the bot: then it is a new question.
         mentions
             .on_message(
@@ -3999,9 +4014,9 @@ mod tests {
             .on_message(&rest, mention_message(204, "<@42> does lifelink stack?"))
             .await;
         let sent = posted(&server).await;
-        assert_eq!(sent.len(), 3);
+        assert_eq!(sent.len(), 4);
         assert!(
-            sent.iter().skip(1).all(|m| m
+            sent.iter().skip(2).all(|m| m
                 .pointer("/components/0/components")
                 .and_then(Value::as_array)
                 .is_some_and(|b| !b.is_empty())),
@@ -4014,12 +4029,12 @@ mod tests {
         .await?;
         assert_eq!(new, 2);
         // Neither on: nothing is heard, and no connection is asked for.
-        let neither = hearing(&pool, "1", Availability::open(), Mentions::AsReplies)?;
+        let neither = hearing(&pool, "1", Availability::open(), Mentions::Off)?;
         assert!(!neither.hears_messages());
         neither
             .on_message(&rest, mention_message(206, "<@42> does lifelink stack?"))
             .await;
-        assert_eq!(posted(&server).await.len(), 3);
+        assert_eq!(posted(&server).await.len(), 4);
         Ok(())
     }
 
@@ -4406,7 +4421,7 @@ mod tests {
         server_400(&server, ALL_FIVE).await;
         channel_denying(&server, 300, 0, None, EMBED_LINKS).await;
         let rest = test_rest(&server)?;
-        let mut data = heard_by(&pool, "3", Availability::open(), Mentions::AsReplies)?;
+        let mut data = heard_by(&pool, "3", Availability::open(), Mentions::On)?;
         data.cooldowns = Some(Cooldowns::new(UserLimit {
             max: NonZeroU32::MIN,
             window: Duration::from_mins(10),
@@ -4473,7 +4488,7 @@ mod tests {
         server_400(&server, ALL_FIVE).await;
         channel_denying(&server, 300, 0, None, READ_MESSAGE_HISTORY).await;
         let rest = test_rest(&server)?;
-        let data = replying(&pool, "3")?;
+        let data = hearing(&pool, "3", Availability::open(), Mentions::On)?;
         data.on_message(&rest, mention_message(210, "<@42> does lifelink stack?"))
             .await;
         data.on_message(&rest, reply_message(211, 100, "really?", Some(root)))
@@ -4496,7 +4511,7 @@ mod tests {
         server_400(&server, ALL_FIVE).await;
         channel_denying(&server, 300, 0, None, SEND_MESSAGES).await;
         let rest = test_rest(&server)?;
-        let data = replying(&pool, "3")?;
+        let data = hearing(&pool, "3", Availability::open(), Mentions::On)?;
         data.on_message(&rest, mention_message(220, "<@42> does lifelink stack?"))
             .await;
         assert_eq!(posted(&server).await.len(), 0);
@@ -4512,7 +4527,7 @@ mod tests {
         channel_denying(&server, 301, 11, Some(300), 0).await;
         channel_denying(&server, 303, 11, Some(300), 0).await;
         let rest = test_rest(&server)?;
-        let data = replying(&pool, "3")?;
+        let data = hearing(&pool, "3", Availability::open(), Mentions::On)?;
         data.on_message(&rest, mention_in(301, 230, "<@42> does lifelink stack?"))
             .await;
         let sent = posted_in(&server, 301).await;
@@ -4536,7 +4551,7 @@ mod tests {
         channel_denying(&server, 300, 0, None, 0).await;
         channel_denying(&server, 301, 11, Some(300), 0).await;
         let rest = test_rest(&server)?;
-        let data = replying(&pool, "3")?;
+        let data = hearing(&pool, "3", Availability::open(), Mentions::On)?;
         data.on_message(&rest, mention_in(301, 235, "<@42> does lifelink stack?"))
             .await;
         assert_eq!(posted_in(&server, 301).await.len(), 0);
@@ -4585,7 +4600,7 @@ mod tests {
             .mount(&server)
             .await;
         let rest = test_rest(&server)?;
-        let data = replying(&pool, "3")?;
+        let data = hearing(&pool, "3", Availability::open(), Mentions::On)?;
         data.on_message(&rest, mention_message(240, "<@42> does lifelink stack?"))
             .await;
         let sent = posted(&server).await;
@@ -5041,12 +5056,12 @@ mod tests {
         Ok(())
     }
 
-    /// A question asked by mention is answered where replies are, unless
-    /// the operator says otherwise either way, and the bot asks Discord for
+    /// A question asked by mention is answered only where the operator
+    /// turned it on, whatever replies are, and the bot asks Discord for
     /// messages when it answers either. Never for every message's text on
-    /// their account: a message that names the bot comes with its text.
+    /// mentions' account: a message that names the bot comes with its text.
     #[test]
-    fn mentions_follow_replies_unless_set() -> anyhow::Result<()> {
+    fn mentions_are_their_own_setting() -> anyhow::Result<()> {
         let cfg = |mentions: Option<&str>| {
             let mut pairs = vec![
                 ("DISCORD_TOKEN", "abc"),
@@ -5062,7 +5077,8 @@ mod tests {
         let all = shard::Intents::GUILD_MESSAGES.with(shard::Intents::MESSAGE_CONTENT);
         for (set, replies, answered, intents) in [
             (None, off, false, shard::Intents::NONE),
-            (None, on, true, all),
+            // Replies on does not turn mentions on.
+            (None, on, false, all),
             (Some("true"), off, true, shard::Intents::GUILD_MESSAGES),
             (Some("true"), on, true, all),
             (Some("false"), off, false, shard::Intents::NONE),
@@ -5071,12 +5087,12 @@ mod tests {
         ] {
             let c = cfg(set)?;
             assert_eq!(
-                (c.mentions.answered(replies), c.intents(replies)),
+                (c.mentions.answered(), c.intents(replies)),
                 (answered, intents),
                 "{set:?} {replies:?}"
             );
         }
-        assert_eq!(cfg(None)?.mentions, Mentions::AsReplies);
+        assert_eq!(cfg(None)?.mentions, Mentions::Off);
         let bad = cfg(Some("sometimes")).err().map(|e| e.to_string());
         assert!(
             bad.as_deref()

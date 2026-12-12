@@ -142,9 +142,9 @@ the text is restored.
 
 ## Mentions
 
-Where the operator has turned it on (it is on wherever replies are, unless they set
-`DISCORD_MENTIONS`), mention the bot in a message with your question, and the bot answers
-under the message.
+Where the operator has turned it on (`DISCORD_MENTIONS`), mention the bot in a message
+with your question, and the bot answers under the message. Where it is on, `/help` has a
+**Mention** paragraph.
 
 - **It is a `/judge` question.** The same answer, citations and rating buttons, the same
   allowance, and the channel's earlier questions as context. It is stored with your

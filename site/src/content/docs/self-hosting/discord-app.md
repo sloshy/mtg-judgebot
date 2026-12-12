@@ -199,9 +199,9 @@ This step is optional. The bot can answer two kinds of ordinary message:
 - **A reply** to one of its answers, with `JUDGE_REPLY_DEPTH` above 1 in `.env`
   ([Replies](../../using/discord/#replies)).
 - **A message that mentions it**, read as a question like `/judge`'s
-  ([Mentions](../../using/discord/#mentions)). This is on whenever replies are on.
-  `DISCORD_MENTIONS=true` turns it on without replies, and `DISCORD_MENTIONS=false`
-  turns it off with them.
+  ([Mentions](../../using/discord/#mentions)), with `DISCORD_MENTIONS=true`.
+
+Each is its own setting: either can be on without the other.
 
 Neither is an interaction, so the bot needs two things it otherwise does not.
 

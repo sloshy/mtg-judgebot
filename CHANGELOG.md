@@ -39,13 +39,6 @@ instead.
     and names it, if it can still send there, a `/judge` answer there says replies are
     not answered in that channel, `/help` lists what is missing, and the log has a WARN,
     once per channel.
-  - *Discord, questions by mention*: a message that mentions the bot is a question like
-    `/judge`'s, answered under the message, with rating buttons. On when replies are on;
-    `DISCORD_MENTIONS=true` or `false` sets it either way. It needs the same five
-    permissions as a reply, and is answered in every channel of every server where the
-    bot holds them: a server's limits on the commands (*Integrations*) and `GUILD_ID` do
-    not apply to messages.
-    `/help`'s **Data** list moved to its second message.
   - *Web*: a **Reply** button under each answer, in the chat, the feed and a call's page.
     A call's page shows its whole conversation.
   - *HTTP API*: `POST /api/judge` takes `reply_to`. `/api/about` has `reply_depth`, an
@@ -64,6 +57,14 @@ instead.
     `reply_claims`. A 2.0 build started afterwards stores no replies, shows a stored
     reply as a question of its own with rating buttons, and its refresh retires a reply
     that holds no citation of its own, which 2.1 restores at its next refresh.
+
+- **Questions by mention.** With `DISCORD_MENTIONS=true`, a Discord message that
+  mentions the bot is a question like `/judge`'s, answered under the message, with
+  rating buttons. It is off by default and does not depend on replies: either can be on
+  without the other. It needs the same five permissions as a reply, and is answered in
+  every channel of every server where the bot holds them: a server's limits on the
+  commands (*Integrations*) and `GUILD_ID` do not apply to messages. `/help`'s **Data**
+  list moved to its second message.
 
 - **Secrets from files.** Every credential can be given as `NAME_FILE`, a path whose
   contents are the value, as Compose's `secrets:` mounts it at `/run/secrets/<name>`:

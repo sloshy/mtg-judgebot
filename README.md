@@ -49,9 +49,9 @@ More answers, copied verbatim from a published evaluation run, are on the
 An operator can also turn on **replies** (`JUDGE_REPLY_DEPTH`): anyone can reply to an
 answer, on Discord by replying to the bot's message and on the web with a Reply button.
 The reply is judged with the conversation it continues and against the same rules, so an
-answer is not changed because someone insists, and a wrong one is corrected. With replies
-on, a Discord member can also ask by mentioning the bot in a message (`DISCORD_MENTIONS`
-turns that on or off by itself).
+answer is not changed because someone insists, and a wrong one is corrected. An operator
+can also let a Discord member ask by mentioning the bot in a message
+(`DISCORD_MENTIONS`), with replies on or off.
 
 ## What it takes
 

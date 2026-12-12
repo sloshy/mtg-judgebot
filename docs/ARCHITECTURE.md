@@ -645,8 +645,8 @@ first question counted.
     (`app_permissions`): where a message would get no answer, `/help` says so, a public
     `/judge` answer says so when replies are on, and the first answer in such a channel
     is a WARN.
-    A message that names the bot is a question (D49, `DISCORD_MENTIONS`, on with
-    replies unless set): `Data::answer_mention` runs it as `/judge` does, stores a first
+    A message that names the bot is a question (D49, `DISCORD_MENTIONS`, off unless
+    `true`, with replies on or off): `Data::answer_mention` runs it as `/judge` does, stores a first
     call and posts the answer under the message with rating buttons. With `DISCORD_INTERACTIONS=http`
     each process holds a gateway connection for messages alone, with no lease
     (`discord::messages`), ready or waited for (`MESSAGES_WAIT`) before the endpoint
