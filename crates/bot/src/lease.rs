@@ -1770,10 +1770,13 @@ mod tests {
             let pool = pool.clone();
             async move { SchemaHold::exclusive(&pool, "new", || async { true }).await }
         });
-        // Waiting, with both old processes still there.
+        // Waiting, with both old processes still there. In this database:
+        // `pg_locks` lists the whole server's, and another test's waiter
+        // would be counted as this one before it has queued.
         eventually("the upgrade waits on the lock", || async {
             let waiting: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted",
+                "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted \
+                 AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
             )
             .fetch_one(&pool)
             .await?;
