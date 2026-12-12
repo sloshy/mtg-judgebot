@@ -805,7 +805,9 @@ reply as a message, which only the gateway carries, so each container then holds
 gateway connection for messages alone. It takes no lease: during a deploy the old and the
 new container both receive each reply, and the database lets one of them answer it
 (D48). The endpoint opens once that connection is ready, or after ten seconds without
-it.
+it. Replies also need the bot to be a member of the server with five permissions in the
+channels it answers them in: *View Channels*, *Send Messages*, *Send Messages in
+Threads*, *Embed Links* and *Read Message History*.
 
 It needs a public HTTPS address that reaches the container (§3): `https://<JUDGE_DOMAIN>`
 with the bundled site, or your proxy's or the tunnel's hostname, the one that already
