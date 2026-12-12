@@ -1313,12 +1313,18 @@ that loads the configuration.
   (`claude-haiku-5-5` by default on Anthropic's own API, else the extract stage as
   configured) and on the spend cap. Every process with a serving role tags the comments
   it stores and looks for untagged ones every five minutes.
-  - An answer the model gives that cannot be used counts against the comment: three
-    tries ten minutes apart, then one a day, and after ten the comment stays untagged
-    for you. The admin page marks it *Could not be tagged*.
-  - A provider that does not answer (unreachable, an error, a call past two minutes)
-    counts against nothing. The comments wait and the next sweep tries again, so a
-    wrong model id or an outage uses up none of a comment's tries.
+  - Three things count against a comment: an answer that cannot be used, a call cut
+    off at two minutes, and a request the provider refuses as a request (HTTP 400, 413
+    or 422, such as a content filter). It gets three tries ten minutes apart, then one
+    a day, and after ten the comment stays untagged for you. The admin page marks it
+    *Could not be tagged*.
+  - A provider that is unreachable or answers with any other error counts against
+    nothing. The comments wait and the next sweep tries again, so an outage uses up
+    none of a comment's tries.
+  - A configuration mistake the provider answers with a 400 (a parameter it does not
+    take, for one) does use tries, and the log has a WARN for each. Fixed within a
+    week, the daily try tags every comment. A comment already marked *Could not be
+    tagged* stays for you to tag in the queue.
   - With less than $0.50 of the spend cap left, comments wait until there is budget.
 - **Turning tagging off** (`JUDGE_FEEDBACK_TAGGING=false`) releases the comments that
   were waiting for tags when the process starts: they are untagged, and the public

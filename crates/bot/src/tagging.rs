@@ -156,6 +156,9 @@ pub const BUDGET_KEPT_USD: f64 = 0.50;
 /// wait for this process to be healthy, 5 min by default, then the drain
 /// of the one it replaced), which may have had tagging on and written
 /// more of them.
+// 300 s is `scripts/deploy.sh`'s default wait (`DEPLOY_WAIT_SECS`); an
+// operator who raises it past about eight minutes can leave a comment
+// pending until the next start.
 pub const RELEASE_AGAIN_AFTER: Duration = Duration::from_mins(10);
 const _: () = assert!(RELEASE_AGAIN_AFTER.as_secs() > 300 + crate::shutdown::DRAIN_LIMIT.as_secs());
 /// How often a process with tagging off looks again while the instance is
@@ -689,7 +692,10 @@ impl Tagger {
                 return self.failed(&claimed).await;
             }
             // The provider's failure, not the comment's: no attempt is
-            // counted, so an outage or a wrong key uses none up.
+            // counted, so an outage uses none up. (A provider that answers
+            // a configuration mistake with a 400 is the arm above: those
+            // do use attempts, a week's worth before a comment is given
+            // up on.)
             Ok(Err(e)) => {
                 let shown =
                     extract::one_line(&truncate_for_log(&format!("{e:#}"), LOG_ANSWER_CHARS));
