@@ -162,6 +162,10 @@ answers the way you reply to any message, and the bot answers the reply under it
   earlier answers cited is still above it.
 - **No rating buttons.** A reply is not rated. To report a wrong answer, rate the
   original.
+- **Not in every channel.** The bot needs permissions of its own in a channel to answer
+  a reply there. Where it lacks them, its answer ends with "I can't answer replies in
+  this channel. /help says why.", and `/help` used there lists what a server admin has to
+  grant.
 - **A conversation has a length limit**, set by the operator. Past it the bot says so,
   and `/judge` starts a new question.
 - **Notes are limited.** The bot's notes about replies it did not answer (no text, too

@@ -16,6 +16,8 @@
 
 use std::{fmt, time::Duration};
 
+use super::permissions::Needed;
+
 use judge_core::{Confidence, Fault, FeedbackCategory, Forgotten, Locale, Score, locale::Catalogs};
 
 /// One locale's Discord text.
@@ -202,6 +204,16 @@ pub struct Messages {
     /// `/help`'s paragraph on replying, shown where replies are on, given
     /// how many messages a conversation may hold (`JUDGE_REPLY_DEPTH`).
     pub help_replies: fn(u8) -> String,
+    /// `/help`'s paragraph on replying where the bot could not answer one:
+    /// replies are on, but in the channel `/help` was used in the bot lacks
+    /// the permissions named ([`Self::reply_permission`]).
+    pub help_replies_not_here: fn(&[&str]) -> String,
+    /// A permission the bot needs to answer a reply, as Discord's server
+    /// settings name it.
+    pub reply_permission: fn(Needed) -> &'static str,
+    /// The line under a `/judge` answer posted where the bot could not
+    /// answer a reply to it.
+    pub replies_not_here: &'static str,
     /// A reply that arrived with no text, where the bot is sent a message's
     /// text only when the message mentions it: the mention was off, or there
     /// was nothing but an attachment.
@@ -541,6 +553,18 @@ answers in a conversation. A reply is stored and listed like a `/judge` question
 if the original answer was wrong, rate that answer."
         )
     },
+    help_replies_not_here: |lacking| {
+        let list = lacking
+            .iter()
+            .fold(String::new(), |list, p| list + "\n- " + p);
+        format!(
+            "**Replies.** I can't answer a reply in this channel. I'm missing these permissions \
+here:{list}\nA server admin can grant them. Where I have them, reply to one of my answers to ask a \
+follow-up."
+        )
+    },
+    reply_permission: Needed::name,
+    replies_not_here: "I can't answer replies in this channel. /help says why.",
     reply_unread: "I couldn't read any text in your reply. If you wrote some, Discord only shows it to me \
 when the reply mentions me: leave the @ mention on (the **@ON** toggle beside the reply box) and send \
 it again.",
@@ -734,6 +758,9 @@ pub const STUB: Messages = Messages {
     help_receives_replies: "⟦help_receives_replies⟧",
     help_feed: "⟦help_feed⟧",
     help_replies: |n| format!("⟦help_replies {n}⟧"),
+    help_replies_not_here: |lacking| format!("⟦help_replies_not_here {}⟧", lacking.join(" ")),
+    reply_permission: |_| "⟦reply_permission⟧",
+    replies_not_here: "⟦replies_not_here⟧",
     reply_unread: "⟦reply_unread⟧",
     reply_empty: "⟦reply_empty⟧",
     reply_too_long: |n| format!("⟦reply_too_long {n}⟧"),

@@ -635,7 +635,11 @@ first question counted.
     run. `Data::answer_reply` runs it and the answer is posted in reply (`POST
     /channels/{id}/messages`, with an enforced nonce; on its own when replying is
     refused), with no rating buttons. A notice instead of an answer is limited per
-    member (`NOTICE_LIMIT`) and recorded as showing the call replied to. With `DISCORD_INTERACTIONS=http`
+    member (`NOTICE_LIMIT`) and recorded as showing the call replied to.
+    `discord::permissions` reads the bot's permissions off each interaction
+    (`app_permissions`): where a reply would get no answer (the bot cannot see the
+    channel or send in it), a public `/judge` answer and `/help` say so, and the first
+    answer in a channel where the bot lacks a permission a reply there needs is a WARN. With `DISCORD_INTERACTIONS=http`
     each process holds a gateway connection for messages alone, with no lease
     (`discord::messages`), ready or waited for (`MESSAGES_WAIT`) before the endpoint
     opens.

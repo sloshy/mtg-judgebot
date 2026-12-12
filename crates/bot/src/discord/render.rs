@@ -12,14 +12,15 @@ use std::time::Duration;
 
 use judge_core::{
     Ambiguous, Card, CardId, CardRef, Citation, Context, DiscordOperator, EXAMPLE_PREFIX, Earlier,
-    FeedbackCategory, Freshness, JudgeError, Locale, ReplyDepth, ReplyRefused, RuleChunk, RuleId,
-    Ruling, Score, SourceOffer, Validated, Verdict, source,
+    FeedbackCategory, Freshness, JudgeError, Locale, ReplyRefused, RuleChunk, RuleId, Ruling,
+    Score, SourceOffer, Validated, Verdict, source,
 };
 use nonempty::NonEmpty;
 
 use super::catalog::{self, License, Messages};
 use super::cooldown::UserLimit;
 use super::mana::{Rendered, SymbolTable};
+use super::permissions::Replies;
 use crate::feed::Feed;
 
 /// Discord's limit on message `content`, in characters.
@@ -65,7 +66,7 @@ pub fn help(
     operator: &DiscordOperator,
     freshness: Option<&Freshness>,
     feed: Feed,
-    replies: ReplyDepth,
+    replies: &Replies,
 ) -> [String; 2] {
     let m = catalog::messages(locale);
     // What Discord sends the bot depends on whether it answers replies.
@@ -78,11 +79,15 @@ pub fn help(
     if feed.is_on() {
         privacy.push(m.help_feed.to_owned());
     }
-    // Said only where a reply is answered.
-    let replying = if replies.enabled() {
-        format!("{}\n\n", (m.help_replies)(replies.get()))
-    } else {
-        String::new()
+    // Said only where the instance answers replies, and as it is for the
+    // channel `/help` was used in.
+    let replying = match replies {
+        Replies::Off => String::new(),
+        Replies::On { depth, .. } => format!("{}\n\n", (m.help_replies)(depth.get())),
+        Replies::NotHere(lacking) => {
+            let names: Vec<&str> = lacking.iter().map(|p| (m.reply_permission)(*p)).collect();
+            format!("{}\n\n", (m.help_replies_not_here)(&names))
+        }
     };
     [
         format!(
@@ -824,6 +829,13 @@ pub fn reply_refused(locale: Locale, refused: ReplyRefused) -> String {
         ReplyRefused::NotFound => m.reply_not_found.to_owned(),
         ReplyRefused::TooDeep { max } => (m.reply_too_deep)(max.get()),
     }
+}
+
+/// The line under a `/judge` answer posted where the bot could not answer a
+/// reply to it ([`Replies::NotHere`]).
+#[must_use]
+pub fn replies_not_here(locale: Locale) -> &'static str {
+    catalog::messages(locale).replies_not_here
 }
 
 /// The note under a reply's answer: it is not rated, and a wrong answer is
@@ -2059,6 +2071,8 @@ mod tests {
 #[cfg(test)]
 mod info_tests {
     use super::*;
+    use crate::discord::permissions::Needed;
+    use judge_core::ReplyDepth;
 
     #[test]
     fn help_parts_each_fit_a_message_and_name_the_other_commands() -> anyhow::Result<()> {
@@ -2094,7 +2108,10 @@ mod info_tests {
             &operator,
             Some(&freshness),
             Feed::default(),
-            ReplyDepth::parse(Some("10")).map_err(|e| anyhow::anyhow!(e.0))?,
+            &Replies::On {
+                depth: ReplyDepth::parse(Some("10")).map_err(|e| anyhow::anyhow!(e.0))?,
+                lesser: vec![Needed::EmbedLinks],
+            },
         );
         for part in &parts {
             assert!(
@@ -2137,7 +2154,7 @@ mod info_tests {
             &operator,
             None,
             Feed::Off,
-            ReplyDepth::OFF,
+            &Replies::Off,
         )
         .join("\n\n");
         assert!(off.contains("**What is stored.**") && !off.contains("**The feed.**"));
@@ -2155,6 +2172,39 @@ mod info_tests {
             help.contains("Discord also sends the bot the messages of channels it can see.")
                 && !help.contains("It receives only its own commands"),
             "{help}"
+        );
+        // Where the bot could not answer a reply, /help says so and names
+        // what is missing, at its longest still within a message.
+        let every = nonempty::NonEmpty::from_vec(Needed::ALL.to_vec())
+            .ok_or_else(|| anyhow::anyhow!("permissions"))?;
+        let parts = super::help(
+            Locale::En,
+            &offer,
+            &operator,
+            Some(&freshness),
+            Feed::default(),
+            &Replies::NotHere(every),
+        );
+        for part in &parts {
+            assert!(
+                part.chars().count() <= CONTENT_LIMIT,
+                "{}",
+                part.chars().count()
+            );
+        }
+        let not_here = parts.join("\n\n");
+        assert!(
+            not_here.contains(
+                "**Replies.** I can't answer a reply in this channel. I'm missing these \
+                 permissions here:\n- View Channels\n- Send Messages\n- Send Messages in Threads\n\
+                 - Embed Links\n- Read Message History\nA server admin can grant them."
+            ),
+            "{not_here}"
+        );
+        assert!(
+            !not_here.contains("up to 10 questions")
+                && not_here.contains("Discord also sends the bot the messages"),
+            "replies are still on for the instance: {not_here}"
         );
         // Without a support address the username stands alone.
         let alone = judge_core::Operator::new(

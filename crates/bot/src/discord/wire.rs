@@ -15,6 +15,8 @@ use std::{collections::BTreeMap, fmt, num::NonZeroU64};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 use serde_json::Value;
 
+use super::permissions::{Permissions, Place};
+
 /// Discord ids: snowflakes, sent as decimal strings, never zero.
 macro_rules! id {
     ($($(#[$doc:meta])* $name:ident),+ $(,)?) => {$(
@@ -160,6 +162,15 @@ pub struct Base {
     pub user: User,
     /// The member, in a server.
     pub member: Option<Member>,
+    /// The bot's own permissions where it was invoked (`app_permissions`),
+    /// or `None` when Discord sent none that can be read.
+    pub app_permissions: Option<Permissions>,
+    /// Whether that is a thread, for the permission that sending there
+    /// reads.
+    pub place: Place,
+    /// The channel a thread is in, when it was invoked in a thread and
+    /// Discord named it: a thread takes its permissions from there.
+    pub thread_parent: Option<ChannelId>,
 }
 
 /// The fields of [`Base`] as Discord sends them: the user is inside the
@@ -179,6 +190,13 @@ struct RawBase {
     user: Option<User>,
     #[serde(default)]
     member: Option<RawMember>,
+    /// Read as whatever it is: a value this build cannot use is unknown,
+    /// and must not fail the interaction.
+    #[serde(default)]
+    app_permissions: Value,
+    /// The same: only its `type` and `parent_id` are looked at.
+    #[serde(default)]
+    channel: Value,
 }
 
 #[derive(Deserialize)]
@@ -197,6 +215,21 @@ impl TryFrom<RawBase> for Base {
             (None, Some(u)) => (u, None),
             (None, None) => return Err("an interaction with neither a member nor a user".into()),
         };
+        let app_permissions = match &r.app_permissions {
+            Value::String(bits) => Permissions::parse(bits),
+            Value::Number(bits) => bits.as_u64().map(Permissions::from_bits),
+            _ => None,
+        };
+        let place = Place::of(r.channel.get("type").and_then(Value::as_u64));
+        let thread_parent = match place {
+            Place::Thread => r
+                .channel
+                .get("parent_id")
+                .and_then(Value::as_str)
+                .and_then(|id| id.parse().ok())
+                .map(ChannelId::new),
+            Place::Channel | Place::Unknown => None,
+        };
         Ok(Self {
             id: r.id,
             application_id: r.application_id,
@@ -206,6 +239,9 @@ impl TryFrom<RawBase> for Base {
             locale: r.locale.unwrap_or_default(),
             user,
             member,
+            app_permissions,
+            place,
+            thread_parent,
         })
     }
 }
@@ -959,6 +995,78 @@ mod tests {
                 OptionValue::Other
             ]
         );
+    }
+
+    /// What the bot may do where a command was used rides on the command.
+    /// A value that cannot be read is unknown: it never fails the command.
+    #[test]
+    fn an_interaction_carries_the_bots_permissions_and_the_kind_of_channel() {
+        let read = |permissions: Value, channel: Value| {
+            let v = with(base(2), "data", json!({"name": "help"}));
+            let v = with(with(v, "app_permissions", permissions), "channel", channel);
+            match Interaction::from_value(v) {
+                Ok(Interaction::Command(c)) => Some((
+                    c.base
+                        .app_permissions
+                        .map(|p| p.lacking(Place::Unknown).len()),
+                    c.base.place,
+                    c.base.thread_parent.map(ChannelId::get),
+                )),
+                _ => None,
+            }
+        };
+        // Older payloads: neither field.
+        let Ok(Interaction::Command(c)) =
+            Interaction::from_value(with(base(2), "data", json!({"name": "help"})))
+        else {
+            unreachable!("a command");
+        };
+        assert_eq!(
+            (c.base.app_permissions, c.base.place),
+            (None, Place::Unknown)
+        );
+        // As Discord sends them: a channel, then a thread in channel 40.
+        assert_eq!(
+            read(
+                json!("274877991936"),
+                json!({"id": "44", "type": 0, "parent_id": "9"})
+            ),
+            Some((Some(0), Place::Channel, None)),
+            "a channel's parent is its category, which is not read"
+        );
+        assert_eq!(
+            read(
+                json!("0"),
+                json!({"id": "44", "type": 11, "parent_id": "40"})
+            ),
+            Some((Some(4), Place::Thread, Some(40)))
+        );
+        // Anything else is unknown, and the command is still read.
+        for (permissions, channel) in [
+            (json!("lots"), json!(null)),
+            (json!(null), json!("44")),
+            (json!(-1), json!({"id": "44", "type": "text"})),
+            (json!(1.5), json!({"id": "44", "type": -3})),
+            (json!({"bits": 8}), json!([0])),
+            (json!(true), json!({"id": "44"})),
+        ] {
+            assert_eq!(
+                read(permissions.clone(), channel.clone()),
+                Some((None, Place::Unknown, None)),
+                "{permissions} {channel}"
+            );
+        }
+        // A number is taken as the bits, and a thread's parent may be
+        // unreadable or absent.
+        for channel in [
+            json!({"type": 12, "parent_id": "none"}),
+            json!({"type": 10}),
+        ] {
+            assert_eq!(
+                read(json!(8), channel),
+                Some((Some(0), Place::Thread, None))
+            );
+        }
     }
 
     #[test]

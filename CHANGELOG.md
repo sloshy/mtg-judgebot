@@ -34,7 +34,10 @@ instead.
     for a reply), unless `DISCORD_MESSAGE_CONTENT=true` and the application's Message
     Content Intent are both on. With `DISCORD_INTERACTIONS=http` each process also holds a
     gateway connection for messages; commands and buttons stay on the endpoint, and a
-    deploy drops no reply.
+    deploy drops no reply. Where the bot cannot see a channel or send in it, a `/judge`
+    answer there says replies are not answered in that channel and `/help` lists what is
+    missing. The log has a WARN, once per channel, for that and for a channel where a
+    reply is answered without citations or not under the reply.
   - *Web*: a **Reply** button under each answer, in the chat, the feed and a call's page.
     A call's page shows its whole conversation.
   - *HTTP API*: `POST /api/judge` takes `reply_to`. `/api/about` has `reply_depth`, an

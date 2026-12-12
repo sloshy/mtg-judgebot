@@ -896,6 +896,13 @@ Key cross-file facts that aren't obvious from any one file:
     `Rest::create_message` (bot token, channel permissions, enforced nonce; unthreaded
     when replying is refused), no rating buttons. Notices (`Outgoing::text`) are
     limited per member (`NOTICE_LIMIT`) and remembered as showing the call replied to.
+    A reply from a channel the bot cannot see never arrives, so `discord::permissions`
+    reads `app_permissions` and the channel's kind off each interaction (`Base`):
+    `Replies::NotHere` (a permission that `Needed::blocks` is missing) puts a line
+    under a public `/judge` answer (`Outgoing::noting`) and changes `/help`'s
+    paragraph. `Data::warn_replies` is a WARN once per channel (a thread as its
+    parent) for that, and for a reply answered with less (`Replies::On { lesser }`: no
+    Embed Links or Read Message History). Unreadable or absent permissions say nothing.
 - **Agent sessions are the pipeline in pull mode, with the same validation.**
   - `judge_bot::session` (`Session`/`Stage` machine, `Sessions` over `PgSessionStore`,
     table `agent_sessions`) hands an outside agent the extraction prompt, then the

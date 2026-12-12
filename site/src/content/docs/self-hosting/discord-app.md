@@ -211,6 +211,21 @@ interaction, so the bot needs two things it otherwise does not.
    set them on the bot's role afterwards. Where the bot cannot send at all, a reply is
    not judged and the log says so. Where it can send but not reply (no *Read Message
    History*), the answer is posted on its own, not under the reply.
+
+   Slash commands need none of these, so `/judge` still works in a channel where the
+   bot lacks them, for example a private channel its role is not in. Discord does not
+   send the bot a reply from a channel it cannot see. The bot checks the permissions
+   each command arrives with. Where it cannot see the channel or cannot send in it, a
+   reply would get no answer, and:
+   - a public `/judge` answer ends with "I can't answer replies in this channel. /help
+     says why."
+   - `/help` used there lists the missing permissions
+   - the log has a WARN naming the channel and the permissions, once per channel for
+     each start of the bot
+
+   Where only *Embed Links* or *Read Message History* is missing, a reply is answered
+   (without its citations, or not under the reply), so members are told nothing and the
+   log has the WARN.
 2. **Messages.** The bot asks Discord for the server's messages (the *Server Messages*
    intent, which needs no switch in the portal). It reads a message only when it is a
    reply to one of its own answers.

@@ -2449,6 +2449,21 @@ conversation that call ends, on every interface, where the operator allows it.
   WARN. An answer refused as a reply (no Read Message History) is posted on its own. The
   message carries a nonce Discord enforces, so a send that got no answer is sent again
   without making a second message.
+- **An answer says where it cannot be replied to.** A slash command needs no channel
+  permission, so `/judge` works in a channel the bot cannot see, and Discord never sends
+  the bot a reply from there: no notice is possible, and nothing is logged. Every
+  interaction carries the bot's permissions in its channel (`app_permissions`) and the
+  channel's kind. Where replies are on and the bot cannot see the channel or send in it,
+  a public `/judge` answer ends with a line saying so, `/help` names the missing
+  permissions in place of its paragraph on replying, and the first such answer in a
+  channel is a WARN (a thread counts as the channel it is in). Without *Embed Links* or
+  *Read Message History* alone a reply is answered, with less, so only the WARN is
+  given. A thread reads *Send Messages in Threads* and a channel *Send Messages*.
+  Permissions Discord did not send, or sent unreadably, are unknown and nothing is
+  said. It does not see a permission changed after the answer, a private
+  thread the bot is not in, or an application installed with its commands alone.
+  Rejected: asking Discord for the channel's permissions on each `/judge` (a request per
+  question, with the bot token, for what the interaction already says).
 - **Notices are limited, and can be replied to.** A reply that is not answered (no text,
   too long, the conversation full, busy, the allowance used up) gets a note, which on a
   message can only be public. A member is sent three a minute and none past that. The

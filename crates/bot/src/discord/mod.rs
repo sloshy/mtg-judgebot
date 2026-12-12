@@ -59,6 +59,7 @@ pub mod gateway;
 pub mod ids;
 pub mod mana;
 pub mod message;
+pub mod permissions;
 pub mod pick;
 pub mod question;
 pub mod render;
@@ -69,9 +70,10 @@ pub mod symbols;
 pub mod wire;
 
 use std::{
+    collections::HashSet,
     num::{NonZeroU32, NonZeroU64},
     sync::{
-        Arc, OnceLock,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -104,6 +106,7 @@ use feedback::FormProblem;
 use ids::{ButtonAction, ByteSpan, FormId, Pick, Retry};
 use judge_core::feedback::BadText;
 use mana::{SharedSymbols, SymbolTable};
+use permissions::Replies;
 use pick::Digest;
 use render::{PickPrompt, RetryPrompt};
 use reply::{Ack, Message, Reply};
@@ -111,7 +114,7 @@ use rest::{Rest, RestError};
 use wire::{
     Base, Body, Button, ChannelMessage, CommandInteraction, ComponentInteraction, Embed, Footer,
     GuildId, IncomingMessage, Interaction, Member, MessageId, ModalInteraction, Response, Row,
-    Style, User, UserId,
+    Style, UserId,
 };
 
 /// What a reply was answered with ([`Data::answer_reply`]).
@@ -156,6 +159,9 @@ async fn post(
 /// What the log says when a reply's answer cannot be posted.
 const POSTING_NEEDS: &str = "Replies need View Channels, Send Messages, Send Messages in Threads, \
 Embed Links and Read Message History for the bot in the channel";
+
+/// The most channels [`Data::warn_replies`] keeps, and so logs.
+const UNANSWERABLE_CHANNELS: usize = 1000;
 
 /// How often the typing indicator is renewed while a reply is answered:
 /// Discord shows it for ten seconds.
@@ -434,6 +440,11 @@ pub struct Data {
     public_feedback: bool,
     /// How long a conversation of replies may be (`JUDGE_REPLY_DEPTH`).
     reply_depth: ReplyDepth,
+    /// The channels already logged as ones where the bot lacks permissions
+    /// for replies ([`Data::warn_replies`]), so each is a WARN once per
+    /// process. With whether a reply is answered there: the two warnings
+    /// are different news, and a channel and its threads may get one each.
+    unanswerable: Mutex<HashSet<(wire::ChannelId, bool)>>,
     /// The bot's own user id, from the gateway's `READY`: a reply is one to
     /// a message of this user's. Unset until a connection is ready, and
     /// messages are only delivered after that.
@@ -494,6 +505,7 @@ impl Data {
             feed,
             public_feedback,
             reply_depth: serving.judge().reply_depth(),
+            unanswerable: Mutex::default(),
             me: OnceLock::new(),
             reads_all_text: AtomicBool::new(false),
             notices: Cooldowns::new(NOTICE_LIMIT),
@@ -510,15 +522,82 @@ impl Data {
         }
     }
 
-    /// Run the pipeline for `q` and build the reply: answer with rating
-    /// buttons, "did you mean…?" with pick buttons, or an error message.
+    /// What to say about replying where `from` was used: whether the bot
+    /// could answer a reply to a message posted there, by the permissions
+    /// Discord says it holds ([`permissions`]).
+    fn replies_at(&self, from: &Base) -> Replies {
+        Replies::at(
+            self.reply_depth,
+            from.guild_id.is_some(),
+            from.app_permissions,
+            from.place,
+        )
+    }
+
+    /// Log, once per channel, that an answer was posted where a reply to it
+    /// would go unanswered, or be answered with less: the operator's only
+    /// sign of the first, since Discord does not send the bot a reply from
+    /// a channel it cannot see. A thread counts as the channel it is in,
+    /// whose permissions it takes. `true` when this call logged it.
+    fn warn_replies(&self, from: &Base, replies: &Replies) -> bool {
+        let (lacking, answered): (Vec<&str>, bool) = match replies {
+            Replies::NotHere(lacking) => (lacking.iter().map(|p| p.name()).collect(), false),
+            Replies::On { lesser, .. } if !lesser.is_empty() => {
+                (lesser.iter().map(|p| p.name()).collect(), true)
+            }
+            Replies::Off | Replies::On { .. } => return false,
+        };
+        let Some(channel) = from.thread_parent.or(from.channel_id) else {
+            return false;
+        };
+        // A poisoned lock, or more channels than are worth listing: say no more.
+        let listed = self.unanswerable.lock().map_or(None, |mut seen| {
+            (seen.len() < UNANSWERABLE_CHANNELS && seen.insert((channel, answered)))
+                .then(|| seen.len())
+        });
+        let Some(listed) = listed else {
+            return false;
+        };
+        let guild = from.guild_id.map(GuildId::get);
+        let lacking = lacking.join(", ");
+        if answered {
+            tracing::warn!(
+                ?guild,
+                %channel,
+                lacking,
+                "answered /judge in a channel where a reply is answered with less: the bot \
+                 lacks permissions there (no citations without Embed Links; not posted under \
+                 the reply without Read Message History). {POSTING_NEEDS}"
+            );
+        } else {
+            tracing::warn!(
+                ?guild,
+                %channel,
+                lacking,
+                "answered /judge in a channel where a reply would get no answer: the bot \
+                 lacks permissions there. {POSTING_NEEDS}"
+            );
+        }
+        if listed == UNANSWERABLE_CHANNELS {
+            tracing::warn!(
+                channels = listed,
+                "no further channel lacking the permissions for replies is logged until a restart"
+            );
+        }
+        true
+    }
+
+    /// Run the pipeline for `q`, asked through `from`, and build the reply:
+    /// answer with rating buttons, "did you mean…?" with pick buttons, or
+    /// an error message.
     async fn answer(
         &self,
         locale: Locale,
         q: &Question,
-        user: &User,
+        from: &Base,
         audience: Audience,
     ) -> Outgoing {
+        let user = &from.user;
         let asker = user.id;
         let origin = Origin::Discord {
             asker: Asker::new(asker.into(), &user.name),
@@ -573,7 +652,7 @@ impl Data {
         match result {
             Ok(v) => {
                 // No stored call, no rating buttons.
-                Outgoing::answer(
+                let out = Outgoing::answer(
                     locale,
                     &v,
                     context.as_ref(),
@@ -581,7 +660,21 @@ impl Data {
                     asker,
                     &q.text,
                     &self.symbols.get(),
-                )
+                );
+                // A private answer is shown to its asker alone: nobody can
+                // reply to it.
+                if audience.is_private() {
+                    return out;
+                }
+                // Where a reply to this message would get no answer, it
+                // says so, and the operator is told of the channel.
+                let replies = self.replies_at(from);
+                self.warn_replies(from, &replies);
+                if replies.unanswered().is_some() {
+                    out.noting(render::replies_not_here(locale))
+                } else {
+                    out
+                }
             }
             Err(JudgeError::AmbiguousCards(spans)) => {
                 Outgoing::pick(locale, asker, audience, &q.text, &spans).unwrap_or_else(|why| {
@@ -1330,7 +1423,7 @@ impl Data {
             thread_id: c.thread_id(),
             text,
         };
-        let out = self.answer(pick.locale, &q, &c.user, audience).await;
+        let out = self.answer(pick.locale, &q, &c.base, audience).await;
         let shown = out.shown(audience);
         if let Err(e) = http
             .edit_original(c.application_id, &c.token, &out.into_edit())
@@ -1473,7 +1566,7 @@ impl Data {
             thread_id: c.thread_id(),
             text: prompt.question().to_owned(),
         };
-        let out = self.answer(retry.locale, &q, &c.user, audience).await;
+        let out = self.answer(retry.locale, &q, &c.base, audience).await;
         let shown = out.shown(audience);
         if let Err(e) = http
             .edit_original(c.application_id, &c.token, &out.into_edit())
@@ -1556,6 +1649,15 @@ impl Outgoing {
                 .collect(),
             call,
         }
+    }
+
+    /// The same with `line` added under its footer. Only an answer has a
+    /// footer: anything else is returned as it is.
+    fn noting(mut self, line: &str) -> Self {
+        if let Some(footer) = self.embed.as_mut().and_then(|e| e.footer.as_mut()) {
+            footer.text = format!("{}\n{line}", footer.text);
+        }
+        self
     }
 
     /// A reply's answer, for a message posted in reply to the replier's
@@ -1861,7 +1963,10 @@ impl Data {
             }
             Command::Card { name } => self.card(&mut reply, locale, &name).await,
             Command::Rule { id } => self.rule(&mut reply, locale, &id).await,
-            Command::Help => self.help(&mut reply, locale).await,
+            Command::Help => {
+                self.help(&mut reply, locale, &self.replies_at(&c.base))
+                    .await
+            }
             Command::License => self.license(&mut reply, locale).await,
             Command::Forget => self.forget(&mut reply, locale, c.user.id).await,
         };
@@ -1919,7 +2024,7 @@ impl Data {
             thread_id: c.thread_id(),
             text: question,
         };
-        let out = self.answer(locale, &q, &c.user, audience).await;
+        let out = self.answer(locale, &q, &c.base, audience).await;
         let shown = out.shown(audience);
         let sent = reply
             .send_created(out.into_message().ephemeral(audience.is_private()))
@@ -1995,7 +2100,12 @@ impl Data {
 
     /// `/help`: what the bot does, how to ask, what it stores, and where its
     /// source is.
-    async fn help(&self, reply: &mut Reply<'_>, locale: Locale) -> anyhow::Result<()> {
+    async fn help(
+        &self,
+        reply: &mut Reply<'_>,
+        locale: Locale,
+        replies: &Replies,
+    ) -> anyhow::Result<()> {
         // Deferred first: the data's freshness is a database read, and the reply
         // must not miss Discord's 3 s deadline waiting on it.
         reply.defer(true).await?;
@@ -2007,7 +2117,7 @@ impl Data {
             &self.operator,
             freshness.as_ref(),
             self.feed,
-            self.reply_depth,
+            replies,
         ) {
             reply.send(Message::default().content(part)).await?;
         }
@@ -3068,6 +3178,7 @@ mod tests {
             feed: Feed::default(),
             public_feedback: false,
             reply_depth: ReplyDepth::parse(Some(depth)).map_err(|e| anyhow::anyhow!(e.0))?,
+            unanswerable: Mutex::default(),
             me,
             reads_all_text: AtomicBool::new(false),
             notices: Cooldowns::new(NOTICE_LIMIT),
@@ -3318,6 +3429,132 @@ mod tests {
             .fetch_one(pool)
             .await?;
         Ok((calls, claims))
+    }
+
+    /// A `/judge` by user 7 in channel `channel` of a server, where the
+    /// bot holds `permissions`. A thread (kind 11) is in channel 40.
+    fn judged_in(channel: u64, kind: u8, permissions: &str) -> anyhow::Result<Base> {
+        let v = json!({
+            "id": "11", "application_id": "22", "type": 2, "token": "t", "guild_id": "400",
+            "channel_id": channel.to_string(),
+            "channel": { "id": channel.to_string(), "type": kind, "parent_id": "40" },
+            "app_permissions": permissions,
+            "member": { "user": { "id": "7", "username": "urza" }, "roles": [] },
+            "data": { "name": "judge" },
+        });
+        match Interaction::from_value(v)? {
+            Interaction::Command(c) => Ok(c.base),
+            _ => anyhow::bail!("a command"),
+        }
+    }
+
+    /// A slash command works where the bot cannot see the channel, and a
+    /// reply to its answer there would never reach the bot. The answer says
+    /// so, from the permissions the command came with, and the operator is
+    /// told once per channel.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_answer_says_where_a_reply_to_it_would_get_no_answer(
+        pool: sqlx::PgPool,
+    ) -> anyhow::Result<()> {
+        const ALL: &str = "274877991936";
+        let q = |text: &str| Question {
+            thread_id: "300".into(),
+            text: text.into(),
+        };
+        let footer = |out: &Outgoing| {
+            out.embed
+                .as_ref()
+                .and_then(|e| e.footer.as_ref())
+                .map_or_default(|f| f.text.clone())
+        };
+        let note = catalog::EN.replies_not_here;
+        let data = replying(&pool, "3")?;
+        // Whether the channel `from` came from is still to be logged.
+        let unlogged = |from: &Base| data.warn_replies(from, &data.replies_at(from));
+        // How many channels have been logged.
+        let logged = || data.unanswerable.lock().map_or(0, |seen| seen.len());
+
+        // A private answer is shown to its asker alone: nothing to reply
+        // to, nothing said, nothing logged.
+        let unseen = judged_in(300, 0, "0")?;
+        let out = data
+            .answer(Locale::En, &q("stack?"), &unseen, Audience::Private)
+            .await;
+        assert!(!footer(&out).contains(note), "{}", footer(&out));
+        // Nor is what a run came to in place of an answer.
+        let out = data
+            .answer(
+                Locale::En,
+                &q("what is its price?"),
+                &unseen,
+                Audience::Channel,
+            )
+            .await;
+        assert!(
+            out.content.ends_with(catalog::EN.out_of_scope) && out.embed.is_none(),
+            "{}",
+            out.content
+        );
+        assert_eq!(logged(), 0, "neither is an answer anyone can reply to");
+        // No permissions of its own: the bot cannot see the channel. The
+        // first answer there says so and is the one logged.
+        let out = data
+            .answer(Locale::En, &q("stack?"), &unseen, Audience::Channel)
+            .await;
+        let text = footer(&out);
+        assert!(
+            text.starts_with("Confidence: High") && text.ends_with(&format!("\n{note}")),
+            "{text}"
+        );
+        assert!(!out.components.is_empty(), "still rated");
+        assert_eq!(logged(), 1, "logged by that answer");
+        assert!(!unlogged(&unseen), "and once");
+        // Another channel is logged for itself, once.
+        let other = judged_in(301, 0, "0")?;
+        assert!(unlogged(&other));
+        assert!(!unlogged(&other));
+
+        // Where the bot can answer, nothing is said or logged: a channel,
+        // and a thread, where sending in threads is the permission read.
+        for from in [judged_in(302, 0, ALL)?, judged_in(303, 11, "274877989888")?] {
+            let out = data
+                .answer(Locale::En, &q("stack?"), &from, Audience::Channel)
+                .await;
+            assert!(!footer(&out).contains(note), "{}", footer(&out));
+            assert!(!unlogged(&from));
+        }
+        assert_eq!(logged(), 2);
+        // A thread without it is said, and logged as the channel it is in:
+        // a second thread of that channel is not logged again.
+        let thread = judged_in(304, 11, "84992")?;
+        assert_eq!(
+            data.replies_at(&thread).unanswered().map(|l| l.head),
+            Some(permissions::Needed::SendMessagesInThreads)
+        );
+        assert!(unlogged(&thread));
+        assert!(!unlogged(&judged_in(305, 11, "84992")?));
+
+        // A reply is answered without Embed Links or Read Message History,
+        // with less. The answer says nothing; the operator is told.
+        let lesser = judged_in(306, 0, "3072")?;
+        let out = data
+            .answer(Locale::En, &q("stack?"), &lesser, Audience::Channel)
+            .await;
+        assert!(!footer(&out).contains(note), "{}", footer(&out));
+        assert_eq!(logged(), 4, "logged by that answer");
+        assert!(!unlogged(&lesser));
+        // The two are different news: channel 40, already logged for its
+        // threads that get no answer, is logged for its own lesser answers.
+        assert!(unlogged(&judged_in(40, 0, "3072")?));
+
+        // Replies off: the channel is nobody's concern.
+        let off = replying(&pool, "1")?;
+        let out = off
+            .answer(Locale::En, &q("stack?"), &unseen, Audience::Channel)
+            .await;
+        assert!(!footer(&out).contains(note), "{}", footer(&out));
+        assert!(!off.warn_replies(&unseen, &off.replies_at(&unseen)));
+        Ok(())
     }
 
     /// Where a reply cannot be answered nothing is run: a process closed for
