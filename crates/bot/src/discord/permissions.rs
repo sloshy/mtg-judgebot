@@ -4,8 +4,10 @@
 //! Both are ordinary channel messages. The bot is sent one only where it can
 //! see the channel, and posts its answer with its own channel permissions,
 //! which a slash command needs none of. So `/judge` works in a channel the
-//! bot cannot see, and a reply to that answer would get nothing: Discord
-//! never delivers it, and the bot could not say why if it did.
+//! bot cannot see, and a reply to that answer sent as a message would get
+//! nothing: Discord never delivers it, and the bot could not say why if it
+//! did. The Reply button under the answer is an interaction too, and works
+//! there.
 //!
 //! An answer needs all five permissions ([`Needed::ALL`]): without Embed
 //! Links it would lose its citations, and without Read Message History it
@@ -80,6 +82,16 @@ impl Permissions {
             .into_iter()
             .filter(|n| n.applies(place) && !self.grants(*n, place))
             .collect()
+    }
+
+    /// Whether a member with this set may send a message in `place`: Send
+    /// Messages in a channel, Send Messages in Threads in a thread.
+    #[must_use]
+    pub const fn may_send(self, place: Place) -> bool {
+        match place {
+            Place::Thread => self.has(Needed::SendMessagesInThreads.bit()),
+            Place::Channel | Place::Unknown => self.grants(Needed::SendMessages, place),
+        }
     }
 
     /// Whether this set covers `needed` in `place`. Where the kind of
@@ -247,44 +259,39 @@ impl Place {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Conversation(ReplyDepth);
 
-/// Which of a channel's messages an instance answers. One that answers
-/// neither has none of these.
+/// Which of a channel's messages an instance answers, where it answers
+/// messages at all (`DISCORD_MENTIONS`): a question asked by mention
+/// always, and a reply sent as a message where replies are on. One that
+/// answers no message has none of these, and takes replies through the
+/// Reply button alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Answered {
-    /// Replies to its answers (`JUDGE_REPLY_DEPTH` above 1).
-    Replies(Conversation),
-    /// Questions asked by mention (`DISCORD_MENTIONS`).
+    /// Questions asked by mention.
     Mentions,
-    /// Both.
+    /// Those, and replies to its answers (`JUDGE_REPLY_DEPTH` above 1).
     Both(Conversation),
 }
 
 impl Answered {
     /// For an instance whose conversations hold `depth` calls and that
-    /// answers questions by mention or not. `None` when it answers neither.
+    /// answers messages or not. `None` when it answers none.
     #[must_use]
-    pub const fn of(depth: ReplyDepth, mentions: bool) -> Option<Self> {
-        match (depth.enabled(), mentions) {
+    pub const fn of(depth: ReplyDepth, messages: bool) -> Option<Self> {
+        match (messages, depth.enabled()) {
             (true, true) => Some(Self::Both(Conversation(depth))),
-            (true, false) => Some(Self::Replies(Conversation(depth))),
-            (false, true) => Some(Self::Mentions),
-            (false, false) => None,
+            (true, false) => Some(Self::Mentions),
+            (false, _) => None,
         }
     }
 
-    /// How long a conversation may be, where replies are answered.
+    /// How long a conversation may be, where a reply sent as a message is
+    /// answered.
     #[must_use]
     pub const fn replies(self) -> Option<ReplyDepth> {
         match self {
-            Self::Replies(Conversation(depth)) | Self::Both(Conversation(depth)) => Some(depth),
+            Self::Both(Conversation(depth)) => Some(depth),
             Self::Mentions => None,
         }
-    }
-
-    /// Whether questions by mention are answered.
-    #[must_use]
-    pub const fn mentions(self) -> bool {
-        matches!(self, Self::Mentions | Self::Both(_))
     }
 }
 
@@ -446,32 +453,25 @@ mod tests {
     }
 
     #[test]
-    fn what_an_instance_answers_is_one_of_three() {
+    fn an_instance_answers_messages_or_none() {
+        // Messages off: none, replies on or off (those go through the
+        // Reply button).
         assert_eq!(Answered::of(depth("1"), false), None);
+        assert_eq!(Answered::of(depth("3"), false), None);
         assert_eq!(Answered::of(depth("1"), true), Some(Answered::Mentions));
-        let replies = Answered::of(depth("3"), false);
-        assert!(matches!(replies, Some(Answered::Replies(_))));
-        assert_eq!(
-            replies.map(|a| (a.replies(), a.mentions())),
-            Some((Some(depth("3")), false))
-        );
         let both = Answered::of(depth("3"), true);
         assert!(matches!(both, Some(Answered::Both(_))));
-        assert_eq!(
-            both.map(|a| (a.replies(), a.mentions())),
-            Some((Some(depth("3")), true))
-        );
+        assert_eq!(both.map(Answered::replies), Some(Some(depth("3"))));
         assert_eq!(Answered::Mentions.replies(), None);
-        assert!(Answered::Mentions.mentions());
     }
 
     #[test]
     fn a_place_is_called_unanswerable_only_on_what_discord_said() {
         let none = Some(Permissions::from_bits(0));
-        let replies = Answered::of(depth("3"), false);
-        // Neither replies nor mentions: nothing to say, whatever the channel.
+        let replies = Answered::of(depth("3"), true);
+        // No messages answered: nothing to say, whatever the channel.
         assert_eq!(
-            Hears::at(Answered::of(depth("1"), false), true, none, Place::Channel),
+            Hears::at(Answered::of(depth("3"), false), true, none, Place::Channel),
             Hears::Off
         );
         assert!(!Hears::Off.enabled());

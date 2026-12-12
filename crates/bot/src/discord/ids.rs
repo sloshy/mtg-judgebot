@@ -29,12 +29,18 @@
 //!   answer to "you already rated this; replace it?" (D38).
 //! * `rate-cat:<call uuid>:<1|2>`: the category menu a gateway-delivered
 //!   rating shows before its form ([`super::feedback`]).
+//! * `reply:<call uuid>`: the Reply button under an answer, where replies
+//!   are on (D48). It opens the reply form.
 //!
-//! A rating's form (a modal) has an id of its own, [`FormId`]:
-//! `rate-form:<call uuid>:<1|2>[:<category>]`, the category present when it
-//! was chosen before the form opened. Each step carries the call and the
-//! score, so any process answers any step, after any restart. The rater's
-//! language is not carried: every interaction names its user's own.
+//! A form (a modal) has an id of its own, read by [`Form::parse`]:
+//!
+//! * [`FormId`], a rating's: `rate-form:<call uuid>:<1|2>[:<category>]`, the
+//!   category present when it was chosen before the form opened.
+//! * `reply-form:<call uuid>`: the reply to that call.
+//!
+//! Each step carries the call (and a rating its score), so any process
+//! answers any step, after any restart. The user's language is not carried:
+//! every interaction names its user's own.
 
 use std::{fmt, num::NonZeroU64, ops::Range, str::FromStr};
 
@@ -51,6 +57,8 @@ const REPLACE: &str = "rate-replace";
 const KEEP: &str = "rate-keep";
 const CATEGORY: &str = "rate-cat";
 const FORM: &str = "rate-form";
+const REPLY: &str = "reply";
+const REPLY_FORM: &str = "reply-form";
 const CARD: &str = "card";
 const RETRY: &str = "retry";
 const LEGACY_PICK: &str = "pick";
@@ -96,6 +104,49 @@ pub enum ButtonAction {
         /// The fault being given a reason.
         fault: Fault,
     },
+    /// Reply to the answer the button is under: open the reply form.
+    Reply {
+        /// The call replied to.
+        call: CallId,
+    },
+}
+
+/// A submitted form's (modal's) `custom_id`, as one of the forms the bot
+/// opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Form {
+    /// A rating's reason ([`FormId`]).
+    Rating(FormId),
+    /// A reply to a call (`reply-form:<call uuid>`).
+    Reply {
+        /// The call replied to.
+        call: CallId,
+    },
+}
+
+impl Form {
+    /// The `custom_id` of the form that replies to `call`.
+    #[must_use]
+    pub fn reply_id(call: CallId) -> String {
+        format!("{REPLY_FORM}:{call}")
+    }
+
+    /// Parse a form's `custom_id` back.
+    ///
+    /// # Errors
+    /// Anything but a rating form's id or `reply-form:<call uuid>`.
+    pub fn parse(custom_id: &str) -> Result<Self, ParseError> {
+        let len = custom_id.chars().count();
+        if len > CUSTOM_ID_LIMIT {
+            return Err(ParseError::TooLong(len));
+        }
+        match custom_id.split_once(':') {
+            Some((REPLY_FORM, call)) => Ok(Self::Reply {
+                call: CallId::new(uuid(call)?),
+            }),
+            _ => FormId::parse(custom_id).map(Self::Rating),
+        }
+    }
 }
 
 /// A rating form's (modal's) `custom_id`: the call, the fault, and the
@@ -350,6 +401,7 @@ impl fmt::Display for ButtonAction {
             ButtonAction::Category { call, fault } => {
                 write!(f, "{CATEGORY}:{call}:{}", fault_digit(*fault))
             }
+            ButtonAction::Reply { call } => write!(f, "{REPLY}:{call}"),
         }
     }
 }
@@ -478,6 +530,9 @@ impl FromStr for ButtonAction {
                 let (call, fault) = call_and(rest, parse_fault)?;
                 Ok(ButtonAction::Category { call, fault })
             }
+            REPLY => Ok(ButtonAction::Reply {
+                call: CallId::new(uuid(rest)?),
+            }),
             CARD => parse_pick(rest).map(ButtonAction::Pick),
             RETRY => parse_retry(rest).map(ButtonAction::Retry),
             LEGACY_PICK => {
@@ -538,6 +593,35 @@ mod tests {
         let longest = pick(u64::MAX, Audience::Private, Some(max - 1..max))
             .map(|p| ButtonAction::Pick(p).to_custom_id());
         assert_eq!(longest.as_ref().map(String::len), Some(89), "{longest:?}");
+    }
+
+    /// The Reply button and its form name the call, in ids of their own
+    /// kind: a rating form's id is not a reply's, nor the reverse.
+    #[test]
+    fn a_reply_button_and_its_form_name_the_call() {
+        let call = CallId::new(Uuid::nil());
+        let button = ButtonAction::Reply { call };
+        assert_eq!(
+            button.to_custom_id(),
+            "reply:00000000-0000-0000-0000-000000000000"
+        );
+        assert_eq!(ButtonAction::parse(&button.to_custom_id()), Ok(button));
+        let form = Form::reply_id(call);
+        assert_eq!(form, "reply-form:00000000-0000-0000-0000-000000000000");
+        assert_eq!(Form::parse(&form), Ok(Form::Reply { call }));
+        let rating = FormId {
+            call,
+            fault: Fault::Partial,
+            category: None,
+        };
+        assert_eq!(
+            Form::parse(&rating.to_custom_id()),
+            Ok(Form::Rating(rating))
+        );
+        assert!(FormId::parse(&form).is_err());
+        assert!(ButtonAction::parse(&form).is_err());
+        assert!(Form::parse("reply-form:not-a-uuid").is_err());
+        assert!(Form::parse("reply:00000000-0000-0000-0000-000000000000").is_err());
     }
 
     #[test]

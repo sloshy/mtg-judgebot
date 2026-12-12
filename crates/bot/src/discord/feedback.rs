@@ -26,14 +26,14 @@ pub const WRONG_FIELD: &str = "wrong";
 pub const RIGHT_FIELD: &str = "right";
 
 /// Interaction response type: open a modal.
-const MODAL: u8 = 9;
+pub(super) const MODAL: u8 = 9;
 /// Component types (docs.discord.com, component reference).
 const ACTION_ROW: u8 = 1;
 const STRING_SELECT: u8 = 3;
-const TEXT_INPUT: u8 = 4;
-const LABEL: u8 = 18;
+pub(super) const TEXT_INPUT: u8 = 4;
+pub(super) const LABEL: u8 = 18;
 /// Text input style: several lines.
-const PARAGRAPH: u8 = 2;
+pub(super) const PARAGRAPH: u8 = 2;
 
 /// How a form lays out its fields.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

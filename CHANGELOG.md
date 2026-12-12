@@ -27,18 +27,23 @@ instead.
   continues. The setting is how many questions and answers one conversation may hold, the
   first question counted (1 to 10). The default, 1, leaves replies off, and an instance
   that does not set it behaves as before.
-  - *Discord*: reply to one of the bot's answers as to any message. The answer is posted
-    under the reply. The bot then needs View Channels, Send Messages, Send Messages in
-    Threads, Embed Links and Read Message History in the channel, which it did not
-    before. A reply's text reaches the bot only when the reply mentions it (the default
-    for a reply), unless `DISCORD_MESSAGE_CONTENT=true` and the application's Message
-    Content Intent are both on. With `DISCORD_INTERACTIONS=http` each process also holds a
-    gateway connection for messages; commands and buttons stay on the endpoint, and a
-    deploy drops no reply. A reply is answered only where the bot holds all five
-    permissions. Where one is missing, nothing is judged: the bot says so in the channel
-    and names it, if it can still send there, a `/judge` answer there says replies are
-    not answered in that channel, `/help` lists what is missing, and the log has a WARN,
-    once per channel.
+  - *Discord, the Reply button*: a public answer has a **Reply** button after its
+    rating buttons. It opens a form, and the bot posts its answer in the channel with
+    the reply restated above it. It is an interaction, like a command: it needs no
+    permission for the bot in the channel and no gateway connection for messages. A
+    member can use it where they may send messages, whatever a server's limits on the
+    commands are.
+  - *Discord, a reply sent as a message*: where the bot answers messages
+    (`DISCORD_MENTIONS`, below), reply to one of its answers as to any message. The
+    answer is posted under the reply. The bot needs View Channels, Send Messages, Send
+    Messages in Threads, Embed Links and Read Message History in the channel. A reply's
+    text reaches the bot only when the reply mentions it (the default for a reply),
+    unless `DISCORD_MESSAGE_CONTENT=true` and the application's Message Content Intent
+    are both on. A deploy drops no reply. A reply is answered only where the bot holds
+    all five permissions. Where one is missing, nothing is judged: the bot says so in
+    the channel and names it, if it can still send there, a `/judge` answer there says
+    to use the Reply button, `/help` lists what is missing, and the log has a WARN, once
+    per channel.
   - *Web*: a **Reply** button under each answer, in the chat, the feed and a call's page.
     A call's page shows its whole conversation.
   - *HTTP API*: `POST /api/judge` takes `reply_to`. `/api/about` has `reply_depth`, an
@@ -59,18 +64,21 @@ instead.
     that holds no citation of its own, which 2.1 restores at its next refresh.
 
 - **Questions by mention.** A Discord message that mentions the bot is a question like
-  `/judge`'s, answered under the message, with rating buttons. It does not depend on
-  replies: either can be on without the other. It needs the same five permissions as a
-  reply, and is answered in every channel of every server where the bot holds them: a
-  server's limits on the commands (*Integrations*) and `GUILD_ID` do not apply to
-  messages. `/help`'s **Data** list moved to its second message.
-  - **On by default.** An instance that upgrades starts answering mentions. It asks
-    Discord for the server's messages (no privileged intent), and with
-    `DISCORD_INTERACTIONS=http` each process holds a gateway connection for them.
-    `DISCORD_MENTIONS=false` keeps the bot to commands, as before.
-  - In most servers `@everyone` has the five permissions, so the bot answers a mention
-    in every channel it can see. Deny its role *View Channels* in a channel to keep it
-    out.
+  `/judge`'s, answered under the message, with rating buttons. `/help`'s **Data** list
+  moved to its second message.
+  - **`DISCORD_MENTIONS`** says whether the bot answers messages: a question by mention,
+    and with replies on a reply sent as a message. It is on by default. `false` keeps
+    the bot to commands and buttons, as before: it is sent no messages and needs no
+    channel permission, and a reply goes through the Reply button.
+  - **An instance that upgrades starts answering mentions.** It asks Discord for the
+    server's messages (no privileged intent), and with `DISCORD_INTERACTIONS=http` each
+    process holds a gateway connection for them.
+  - The bot needs five permissions in a channel to answer a message there (View
+    Channels, Send Messages, Send Messages in Threads, Embed Links, Read Message
+    History), and answers one in every channel of every server where it holds them: a
+    server's limits on the commands (*Integrations*) and `GUILD_ID` do not apply to
+    messages. In most servers `@everyone` has the five, so that is every channel the
+    bot can see. Deny its role *View Channels* in a channel to keep it out.
 
 - **Secrets from files.** Every credential can be given as `NAME_FILE`, a path whose
   contents are the value, as Compose's `secrets:` mounts it at `/run/secrets/<name>`:

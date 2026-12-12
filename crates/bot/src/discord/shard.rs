@@ -1,5 +1,5 @@
 //! The Discord gateway connection: one shard, the [`Intents`] its caller
-//! names (none, unless replies or questions by mention are on), no cache and
+//! names (none, unless the bot answers messages), no cache and
 //! no compression, acting on three dispatches only (`READY`,
 //! `INTERACTION_CREATE` and, with [`Intents::GUILD_MESSAGES`],
 //! `MESSAGE_CREATE`). [`run`] keeps it up until it is told to stop.

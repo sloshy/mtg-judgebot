@@ -182,8 +182,8 @@ REST calls over the workspace's reqwest: interaction routes send no bot token, a
 waited out (`MAX_RETRY_WAIT` 10 s, `patient()` 90 s for the emoji upload) and nothing
 else is retried, errors are `without_url` and redirects are off, and the bot routes
 learn the application id (`ensure_application_id`). `discord::shard::run` is the
-gateway connection: the `Intents` its caller names (`GUILD_MESSAGES` with
-replies or questions by mention on, below; none with both off), `READY`, `INTERACTION_CREATE` and then `MESSAGE_CREATE` only, heartbeat with
+gateway connection: the `Intents` its caller names (`GUILD_MESSAGES` where the bot
+answers messages, below; none with `DISCORD_MENTIONS=false`), `READY`, `INTERACTION_CREATE` and then `MESSAGE_CREATE` only, heartbeat with
 jitter (a missed ACK closes 4000 and resumes), resume on `resume_gateway_url`, op 9 /
 4007 / 4009 re-identify, 4004 and 4010–4014 fatal, the session-start limit waited out,
 rustls 0.23 with an explicit `aws-lc-rs` provider and webpki roots (two providers are in the
@@ -243,7 +243,7 @@ deletes the caller's ratings with their reasons and feedback-queue items (`feedb
   category in `ids::FormId`. Every initial response goes through `respond` or
   `Reply` (`ack.sent()`).
 - **Interactions over HTTP** (`DISCORD_INTERACTIONS=http`, `discord::Delivery`, D30):
-  no gateway for interactions, no lease (with replies or mentions on, and mentions are on by default, a message-only
+  no gateway for interactions, no lease (where the bot answers messages, `DISCORD_MENTIONS`, on by default, a message-only
   connection: Replies, below). `serve` reads the application (`GET /applications/@me`,
   retried) for its id and `verify_key`, registers, starts `symbols::watch` and opens
   `endpoint::Interactions`, served at `endpoint::PATH` by `judge_api::discord` (on the
@@ -882,10 +882,28 @@ Key cross-file facts that aren't obvious from any one file:
     time: every public read judges a reply's age by it.
   - Web: `App::with_replies(depth, shown)` takes the visibility check with the depth
     (`Rateable::visible`: every call of the conversation is on the public pages).
-  - Discord: `message::hear` reads a `MESSAGE_CREATE` as a reply to the bot's own
+  - Discord, the Reply button: a public answer's rating row ends with it
+    (`ids::ButtonAction::Reply`, `reply:<call>`; `rating_row`), and a reply's answer
+    carries it alone while `ReplyDepth::open_at` its depth. Both handlers refuse a
+    member who may not send messages in the channel (`may_post`: `member.permissions`
+    off the interaction, absent = refused; the answer posts their text).
+    `Data::on_reply_button`
+    reads whether the call can be replied to within `EARLIER_BUDGET`, then opens
+    `discord::reply_form` (`reply-form:<call>`, `ids::Form::parse` beside the rating
+    form). `Data::on_reply_form`: text checks, `reply::admit` raced with the slot
+    wait (both before the acknowledgement, so every refusal is ephemeral; one refused
+    only for now gives the reply back, `render::reply_kept`), the
+    allowance, a public defer, `Data::run_reply(.., Layout::Restated)`, a follow-up
+    with the reply restated (`render::reply_restated`, `<@replier> replied: …`),
+    `Data::remember` (a follow-up that fails is replaced by `reply_unsent`). No message,
+    no gateway, no channel permission of the bot's: it is the one way
+    to reply with `DISCORD_MENTIONS=false`. A private answer has no Reply button (a
+    private Discord call is not `Chain::open_to` anyone).
+  - Discord, a reply sent as a message (only where `Data::mentions`):
+    `message::hear` reads a `MESSAGE_CREATE` as a reply to the bot's own
     message (`Data::me`, from `READY`). The call it shows is `discord_messages`
     (`Data::remember`, written after each public answer is sent) or the message's
-    rating buttons. `reply_claims` makes each reply answered once, which is what lets
+    rating or Reply buttons. `reply_claims` makes each reply answered once, which is what lets
     `http` mode run a message-only gateway connection per process with no lease
     (`discord::messages`, ready or `MESSAGES_WAIT` before the endpoint opens).
     `DISCORD_MESSAGE_CONTENT=true` adds the privileged intent only when the
@@ -909,26 +927,30 @@ Key cross-file facts that aren't obvious from any one file:
     ends it unrun, a WARN once per channel; skipped for a message with no text or too
     much, which gets a note) and `post`'s fallback, which names the member too. Each interaction also carries
     `app_permissions` and the channel's kind (`Base`): `Hears::at` over
-    `Answered::{Replies, Mentions, Both}` gives `Hears::NotHere`, which changes
+    `Answered::{Mentions, Both}` gives `Hears::NotHere`, which changes
     `/help`'s paragraph, logs the same WARN and, with replies on, puts a line under a
-    public `/judge` answer (`Outgoing::noting`). Absent permissions say nothing.
-- **Questions by mention** (D49, `DISCORD_MENTIONS`, `discord::Mentions`: on unless
-  `false`, whatever replies are). `message::hear` returns a `Heard` with `reply` (the bot's message replied
+    public `/judge` answer saying to use the Reply button (`Outgoing::noting`). Absent
+    permissions say nothing.
+- **Questions by mention** (D49). `DISCORD_MENTIONS` (`discord::Mentions`, on unless
+  `false`, whatever replies are) says whether the bot answers messages at all: a
+  question by mention, and with replies on a reply sent as a message. Off, no intent is
+  asked for, no message connection opens and `Data::on_message` returns at once. `message::hear` returns a `Heard` with `reply` (the bot's message replied
   to) and `mentioned` (`<@id>` written in the text and the bot in the message's
   `mentions`; a reply's ping is not that, nor is the id written as code,
   `message::outside_code`).
   `Data::on_message` answers a reply to a stored call first, where replies are on;
-  else, where `Data::mentions`, a message that names the bot as a `/judge` question:
+  else a message that names the bot as a `/judge` question:
   `answer_mention` → `Data::ask(.., Layout::UnderQuestion)`, the flow `/judge` runs
   through `Data::answer` (`Layout::Restated`, plus the permission note). Depth 1,
   public, rated (`Outgoing::under`), the claim, permission check, nonce and notice
   limit of a reply. A server's command restrictions and `GUILD_ID` do not bound it: it
   is answered wherever the bot's role holds the five permissions (D49). A pick prompt
   always restates (the click reads it back). `Config::intents`
-  asks for `GUILD_MESSAGES` when either is on (`Data::hears_messages`), and
+  asks for `GUILD_MESSAGES` where messages are answered (`Data::hears_messages`), and
   `MESSAGE_CONTENT` only with replies. `/help` is body, mention and reply paragraphs,
   disclaimer; then data, storage, licence (the licence a third message where the
-  second would pass 2000 characters).
+  second would pass 2000 characters, and the mention and reply paragraphs one of their
+  own where the first would).
 - **Agent sessions are the pipeline in pull mode, with the same validation.**
   - `judge_bot::session` (`Session`/`Stage` machine, `Sessions` over `PgSessionStore`,
     table `agent_sessions`) hands an outside agent the extraction prompt, then the
@@ -1156,8 +1178,11 @@ in `env::VARS` as `secret(...)` and in that test's `SECRETS`. The editor's check
 - `JUDGE_BUDGET_PERIOD`, `JUDGE_ALERT_WEBHOOK` (D19; the webhook also hears the
   scheduled refresh).
 - `JUDGE_REPLY_DEPTH` (unset/`1` = replies off, `1..=10`, validated at `Config` load;
-  D48) and, read only with it, `DISCORD_MESSAGE_CONTENT` (default false).
-- `DISCORD_MENTIONS` (`true`/`false`, default true, with replies on or off; D49).
+  D48) and, read only with it and `DISCORD_MENTIONS` on, `DISCORD_MESSAGE_CONTENT`
+  (default false).
+- `DISCORD_MENTIONS` (`true`/`false`, default true: whether the bot answers messages,
+  mention questions and Discord replies alike; `false` leaves replies to the Reply
+  button; D49).
 - `JUDGE_FEED` (default on), `JUDGE_FEED_DAYS` (unset/`0` = no window, `1..=3650`),
   validated at `Config` load (D36).
 - `JUDGE_CALL_RETENTION_DAYS` (unset/`0` = keep, `1..=3650`, validated at `Config`

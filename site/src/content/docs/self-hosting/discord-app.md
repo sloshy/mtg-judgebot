@@ -15,11 +15,12 @@ this bot.
 The bot answers slash commands and, by default, a message that mentions it.
 
 - **Commands** need no gateway intent and no channel permission. The bot receives its
-  own commands and button presses, and replies through the interaction.
-- **Messages** ([Messages](#8-messages): a question by mention, or a reply where you
-  turn replies on) are different. Discord sends the bot the messages of the channels it
-  can see, and it needs five permissions to post in them. With both off, the bot is
-  commands only.
+  own commands and button presses, and replies through the interaction. The **Reply**
+  button under an answer, where you turn replies on, works the same way.
+- **Messages** ([Messages](#8-messages): a question by mention, or a Discord reply to an
+  answer) are different. Discord sends the bot the messages of the channels it can see,
+  and it needs five permissions to post in them. `DISCORD_MENTIONS=false` turns them
+  off, and the bot is then commands and buttons only.
 
 ## Before you start
 
@@ -74,8 +75,8 @@ Under **OAuth2 → URL Generator**:
    ([Messages](#8-messages)): *View Channels*, *Send Messages*, *Send Messages in
    Threads*, *Embed Links* and *Read Message History*. The URL ends in
    `permissions=274877991936`. Commands need none of them: answers, buttons and the "did
-   you mean?" row all go through the interaction. For a bot that answers commands only
-   (`DISCORD_MENTIONS=false`, replies off), tick nothing, and the URL ends in
+   you mean?" row and the **Reply** button all go through the interaction. For a bot
+   that answers no messages (`DISCORD_MENTIONS=false`), tick nothing, and the URL ends in
    `permissions=0`.
 3. Open the generated URL in your browser, pick the server, and **Authorize**. This is
    Discord's [bot authorization flow](https://docs.discord.com/developers/topics/oauth2#bot-authorization-flow).
@@ -88,7 +89,7 @@ install link) does the same job. If you use it instead, choose:
 
 - *Guild Install* as the only context. The bot has no user-install behaviour.
 - The same two scopes.
-- The same five permissions, or none for commands only.
+- The same five permissions, or none for a bot that answers no messages.
 
 ## 4. Command registration
 
@@ -191,9 +192,8 @@ has the steps).
    it saves it.
 
 The bot then opens no gateway connection for commands. It still holds one for
-[messages](#8-messages) alone and shows as online, unless questions by mention and
-replies are both off. With both off it opens none, and shows in the member list without
-a status dot.
+[messages](#8-messages) alone and shows as online, unless `DISCORD_MENTIONS=false`. Then
+it opens none, and shows in the member list without a status dot.
 
 Discord's requests come from its servers, not a browser, so they cannot pass a
 challenge. Behind Cloudflare, keep `/discord/interactions` out of any Managed Challenge
@@ -202,18 +202,21 @@ skip a path), or the test and every interaction fail.
 
 ## 8. Messages
 
-The bot can answer two kinds of ordinary message:
+The bot answers two kinds of ordinary message, unless `DISCORD_MENTIONS=false` is set in
+`.env`:
 
 - **A message that mentions it**, read as a question like `/judge`'s
-  ([Mentions](../../using/discord/#mentions)). On by default. `DISCORD_MENTIONS=false`
-  in `.env` turns it off.
-- **A reply** to one of its answers ([Replies](../../using/discord/#replies)). Off by
-  default. `JUDGE_REPLY_DEPTH` above 1 in `.env` turns it on.
+  ([Mentions](../../using/discord/#mentions)).
+- **A Discord reply** to one of its answers, where replies are on (`JUDGE_REPLY_DEPTH`
+  above 1 in `.env`; [Replies](../../using/discord/#replies)).
 
-Each is its own setting: either can be on without the other. With both off, nothing in
-this section applies.
+With `DISCORD_MENTIONS=false` the bot is sent no messages, and nothing in this section
+applies. Replies, where they are on, then go through the **Reply** button under an
+answer. The button is an interaction, like a command: it works with messages on or off,
+and needs nothing below.
 
-Neither is an interaction, so the bot needs two things that commands do not.
+Neither kind of message is an interaction, so for them the bot needs two things that
+commands do not.
 
 1. **Permissions.** The bot posts its answer as a message in the channel. Give its role
    these five, in the channels it should answer messages in:
@@ -241,8 +244,8 @@ Neither is an interaction, so the bot needs two things that commands do not.
    send the bot a message from a channel it cannot see, so there the bot cannot say
    anything when one is posted. It checks the permissions each command arrives with
    instead. Where one is missing:
-   - with replies on, a public `/judge` answer ends with "I can't answer replies in this
-     channel. /help says why."
+   - with replies on, a public `/judge` answer ends with "To reply here, use the Reply
+     button: I can't answer a message in this channel. /help says why."
    - `/help` used there lists the missing permissions
    - the log has the same WARN
 2. **Messages.** The bot asks Discord for the server's messages (the *Server Messages*
@@ -252,7 +255,8 @@ Neither is an interaction, so the bot needs two things that commands do not.
 Discord sends the bot a message's text only when the message mentions it. A reply
 mentions the author it replies to unless the member switches that off (the **@ON** toggle
 beside the reply box). A reply sent with the mention off arrives without its text, and the
-bot answers it with a note to leave the mention on. To have those read too:
+bot answers it with a note to leave the mention on or to use the Reply button. To have
+those read too:
 
 1. In the Developer Portal, under **Bot**, turn **Message Content Intent** on.
 2. Set `DISCORD_MESSAGE_CONTENT=true` in `.env` and deploy.
@@ -267,15 +271,16 @@ old and the new container both receive a reply, and one of them answers it.
 
 ## One channel
 
-Where the bot answers is set in Discord, not in the bot. There are two settings, one for
-commands and one for messages.
+Where the bot answers is set in Discord, not in the bot. Commands, messages and the Reply
+button each follow a different setting.
 
 - **Commands.** In *Server Settings → Integrations*, open your application and restrict
   `/judge` (or every command) to the channels, roles or members you choose
   ([application command permissions](https://docs.discord.com/developers/interactions/application-commands#permissions)).
 - **Messages.** The bot answers a message ([Messages](#8-messages): a question by
-  mention, or a reply where replies are on) in every channel where it holds the five
-  permissions, in every server it is a member of. Neither the command restrictions above nor `GUILD_ID` apply
+  mention, or a Discord reply where replies are on) in every channel where it holds the
+  five permissions, in every server it is a member of. `DISCORD_MENTIONS=false` turns
+  messages off everywhere. Neither the command restrictions above nor `GUILD_ID` apply
   to messages.
   - In most servers `@everyone` already has the five, so the bot holds them in every
     channel without being given any.
@@ -286,6 +291,11 @@ commands and one for messages.
     bot then posts its note about the missing permission in that channel.
   - To keep the bot out of other servers, leave **Public Bot** off
     ([Bot user and token](#2-bot-user-and-token)), so nobody else can install it.
+
+- **The Reply button** is under an answer, so it is wherever an answer is. A member can
+  use it where they may send messages (*Send Messages*, or in a thread *Send Messages in
+  Threads*), and is told so where they may not. The command restrictions above do not
+  apply to it, and the bot needs no permission of its own for it.
 
 A rules-questions channel keeps follow-ups together, because history is per channel.
 

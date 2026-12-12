@@ -802,11 +802,11 @@ instead, through the public address (§3) like any other request, and they keep 
 answered while a deploy switches containers (D30). The bot then opens no gateway
 connection for interactions. Discord delivers a mention or a reply as a message, which
 only the gateway carries, so each container holds a gateway connection for messages
-alone, unless questions by mention (`DISCORD_MENTIONS`, on by default) and replies
-(`JUDGE_REPLY_DEPTH` above 1) are both off. It takes no lease: during a deploy the old and the
+alone, unless `DISCORD_MENTIONS=false` (the bot then answers no message, and a reply
+goes through the Reply button, an interaction). It takes no lease: during a deploy the old and the
 new container both receive each reply, and the database lets one of them answer it
 (D48). The endpoint opens once that connection is ready, or after ten seconds without
-it. Both also need the bot to be a member of the server with five permissions in the
+it. Messages also need the bot to be a member of the server with five permissions in the
 channels it answers them in: *View Channels*, *Send Messages*, *Send Messages in
 Threads*, *Embed Links* and *Read Message History*. It answers a message only where it
 holds all five, and says in the channel what is missing where it can still send.

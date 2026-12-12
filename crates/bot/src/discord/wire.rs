@@ -143,6 +143,10 @@ pub struct User {
 pub struct Member {
     /// The roles they hold.
     pub roles: Vec<RoleId>,
+    /// Their own permissions where the interaction was used, overwrites
+    /// included (`member.permissions`), or `None` when Discord sent none
+    /// that can be read.
+    pub permissions: Option<Permissions>,
 }
 
 /// What every interaction carries.
@@ -206,22 +210,32 @@ struct RawMember {
     user: User,
     #[serde(default)]
     roles: Vec<RoleId>,
+    /// Read as whatever it is, like `app_permissions`.
+    #[serde(default)]
+    permissions: Value,
 }
 
 impl TryFrom<RawBase> for Base {
     type Error = String;
 
     fn try_from(r: RawBase) -> Result<Self, String> {
-        let (user, member) = match (r.member, r.user) {
-            (Some(m), _) => (m.user, Some(Member { roles: m.roles })),
-            (None, Some(u)) => (u, None),
-            (None, None) => return Err("an interaction with neither a member nor a user".into()),
-        };
-        let app_permissions = match &r.app_permissions {
+        let permissions = |sent: &Value| match sent {
             Value::String(bits) => Permissions::parse(bits),
             Value::Number(bits) => bits.as_u64().map(Permissions::from_bits),
             _ => None,
         };
+        let (user, member) = match (r.member, r.user) {
+            (Some(m), _) => {
+                let member = Member {
+                    roles: m.roles,
+                    permissions: permissions(&m.permissions),
+                };
+                (m.user, Some(member))
+            }
+            (None, Some(u)) => (u, None),
+            (None, None) => return Err("an interaction with neither a member nor a user".into()),
+        };
+        let app_permissions = permissions(&r.app_permissions);
         let place = Place::of(r.channel.get("type").and_then(Value::as_u64));
         let thread_parent = match place {
             Place::Thread => r

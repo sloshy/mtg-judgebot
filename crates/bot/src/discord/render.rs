@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use judge_core::{
     Ambiguous, Card, CardId, CardRef, Citation, Context, DiscordOperator, EXAMPLE_PREFIX, Earlier,
-    FeedbackCategory, Freshness, JudgeError, Locale, ReplyRefused, RuleChunk, RuleId, Ruling,
-    Score, SourceOffer, Validated, Verdict, source,
+    FeedbackCategory, Freshness, JudgeError, Locale, ReplyDepth, ReplyRefused, RuleChunk, RuleId,
+    Ruling, Score, SourceOffer, Validated, Verdict, source,
 };
 use nonempty::NonEmpty;
 
@@ -69,6 +69,7 @@ pub fn help(
     freshness: Option<&Freshness>,
     feed: Feed,
     hears: &Hears,
+    replies: ReplyDepth,
 ) -> Vec<String> {
     let m = catalog::messages(locale);
     // What Discord sends the bot depends on whether it answers messages.
@@ -81,34 +82,46 @@ pub fn help(
     if feed.is_on() {
         privacy.push(m.help_feed.to_owned());
     }
-    // Said only where the instance answers such messages, and as it is for
-    // the channel `/help` was used in: how to ask by mention and how to
-    // reply, or that neither is answered there.
-    let messaging = match hears {
+    // Messages are spoken of only where the instance answers them, and as
+    // it is for the channel `/help` was used in: how to ask by mention, or
+    // that no message is answered there.
+    let mentioning = match hears {
         Hears::Off => String::new(),
-        Hears::On(answered) => {
-            let mentioning = answered
-                .mentions()
-                .then(|| format!("{}\n\n", m.help_mentions));
-            let replying = answered
-                .replies()
-                .map(|depth| format!("{}\n\n", (m.help_replies)(depth.get())));
-            [mentioning, replying].into_iter().flatten().collect()
-        }
+        Hears::On(_) => format!("{}\n\n", m.help_mentions),
         Hears::NotHere(answered, lacking) => {
             let names: Vec<&str> = lacking.iter().map(|p| (m.reply_permission)(*p)).collect();
             format!("{}\n\n", (m.help_messages_not_here)(*answered, &names))
         }
     };
+    // Replying is by the Reply button wherever replies are on, and by a
+    // message too where one is answered here.
+    let by_message = matches!(hears, Hears::On(answered) if answered.replies().is_some());
+    let replying = if replies.enabled() {
+        format!("{}\n\n", (m.help_replies)(replies.get(), by_message))
+    } else {
+        String::new()
+    };
+    let messaging = format!("{mentioning}{replying}");
     let using = format!("{}\n\n{messaging}{}", m.help_body, m.help_disclaimer);
+    // At its longest (every permission missing, replies on) what is said of
+    // messages and replies is a message of its own, with the disclaimer.
+    let mut parts = if using.chars().count() <= CONTENT_LIMIT {
+        vec![using]
+    } else {
+        vec![
+            m.help_body.to_owned(),
+            format!("{messaging}{}", m.help_disclaimer),
+        ]
+    };
     let stored = format!("{}\n\n{}", data(locale, freshness), privacy.join("\n\n"));
     let license = license(locale, offer, operator);
     let both = format!("{stored}\n\n{license}");
     if both.chars().count() <= CONTENT_LIMIT {
-        vec![using, both]
+        parts.push(both);
     } else {
-        vec![using, stored, license]
+        parts.extend([stored, license]);
     }
+    parts
 }
 
 /// What the data is, as `/help` lists it: the CR release and the last
@@ -255,15 +268,43 @@ pub fn reply(
     }
 }
 
+/// Render a reply's validated verdict where no message shows the reply: one
+/// sent through the Reply button's form. As [`reply`], with the reply
+/// restated above the answer (`<@replier> replied: …`).
+#[must_use]
+pub fn reply_restated(
+    locale: Locale,
+    v: &Verdict<Validated>,
+    ctx: Option<&Context>,
+    replier: u64,
+    text: &str,
+    symbols: &SymbolTable,
+) -> Answer {
+    let a = reply(locale, v, ctx, symbols);
+    let body = match unreleased_note(locale, v.cards()) {
+        Some(note) => format!("{note}{SEPARATOR}{}", v.answer()),
+        None => v.answer().to_owned(),
+    };
+    Answer {
+        content: with_reply_header(locale, replier, text, &body, symbols),
+        ..a
+    }
+}
+
 /// `<@asker> asked: <question>`, the question collapsed to one line and cut to
 /// [`QUESTION_LIMIT`] chars. The `<@…>` mention renders in Discord; whether it
 /// *pings* is decided by the message's allowed-mentions, not here.
 #[must_use]
 pub fn header(locale: Locale, asker: u64, question: &str) -> String {
+    led(catalog::messages(locale).asked, asker, question)
+}
+
+/// `<@who><lead><text>`, the text collapsed to one line and cut to
+/// [`QUESTION_LIMIT`] chars.
+fn led(lead: &str, who: u64, text: &str) -> String {
     format!(
-        "{PROMPT_MENTION}{asker}{PROMPT_CLOSE}{}{}",
-        catalog::messages(locale).asked,
-        fit(&collapse_whitespace(question), QUESTION_LIMIT)
+        "{PROMPT_MENTION}{who}{PROMPT_CLOSE}{lead}{}",
+        fit(&collapse_whitespace(text), QUESTION_LIMIT)
     )
 }
 
@@ -283,7 +324,26 @@ pub fn with_header(
     body: &str,
     symbols: &SymbolTable,
 ) -> String {
-    let head = Rendered::substitute(&header(locale, asker, question), symbols).fit(HEADER_LIMIT);
+    under(&header(locale, asker, question), body, symbols)
+}
+
+/// [`with_header`] for a reply sent through the Reply button's form:
+/// `<@replier> replied: <text>`, a blank line, then `body`.
+#[must_use]
+pub fn with_reply_header(
+    locale: Locale,
+    replier: u64,
+    text: &str,
+    body: &str,
+    symbols: &SymbolTable,
+) -> String {
+    let lead = catalog::messages(locale).replied;
+    under(&led(lead, replier, text), body, symbols)
+}
+
+/// `head`, a blank line, then `body`, under [`with_header`]'s budget rule.
+fn under(head: &str, body: &str, symbols: &SymbolTable) -> String {
+    let head = Rendered::substitute(head, symbols).fit(HEADER_LIMIT);
     let room = CONTENT_LIMIT
         .saturating_sub(head.chars().count())
         .saturating_sub(SEPARATOR.chars().count());
@@ -856,20 +916,32 @@ pub fn reply_refused(locale: Locale, refused: ReplyRefused) -> String {
     }
 }
 
+/// `notice`, then the reply a member sent through the form, quoted, so that
+/// one refused for now (busy, the allowance used up, a failure) need not be
+/// written again. Within [`CONTENT_LIMIT`]: the reply is cut, not the notice.
+#[must_use]
+pub fn reply_kept(locale: Locale, notice: &str, reply: &str) -> String {
+    let head = format!("{notice}\n\n{}\n>>> ", catalog::messages(locale).reply_kept);
+    let room = CONTENT_LIMIT.saturating_sub(head.chars().count());
+    format!("{head}{}", fit(reply, room))
+}
+
 /// The line under a `/judge` answer posted where the bot could not answer a
-/// reply to it ([`Hears::NotHere`], on an instance that answers replies).
+/// reply sent as a message ([`Hears::NotHere`], on an instance that answers
+/// those): the Reply button is the way to reply there.
 #[must_use]
 pub fn replies_not_here(locale: Locale) -> &'static str {
     catalog::messages(locale).replies_not_here
 }
 
 /// What a reply or a question by mention is told in a channel where the bot
-/// lacks `lacking`.
+/// lacks `lacking`. With `replies` on it names the Reply button, which
+/// needs none of them.
 #[must_use]
-pub fn messages_not_here(locale: Locale, lacking: &[Needed]) -> String {
+pub fn messages_not_here(locale: Locale, lacking: &[Needed], replies: bool) -> String {
     let m = catalog::messages(locale);
     let names: Vec<&str> = lacking.iter().map(|p| (m.reply_permission)(*p)).collect();
-    (m.messages_not_here)(&names)
+    (m.messages_not_here)(&names, replies)
 }
 
 /// The note under a reply's answer: it is not rated, and a wrong answer is
@@ -2137,9 +2209,8 @@ mod info_tests {
             last_refresh_failed: true,
         };
         let ten = ReplyDepth::parse(Some("10")).map_err(|e| anyhow::anyhow!(e.0))?;
-        let answered = |mentions: bool| {
-            Answered::of(ten, mentions).ok_or_else(|| anyhow::anyhow!("replies are on"))
-        };
+        let both =
+            Answered::of(ten, true).ok_or_else(|| anyhow::anyhow!("messages are answered"))?;
         let mentions_alone = Answered::of(ReplyDepth::OFF, true)
             .ok_or_else(|| anyhow::anyhow!("mentions are on"))?;
         let parts = help(
@@ -2148,7 +2219,8 @@ mod info_tests {
             &operator,
             Some(&freshness),
             Feed::default(),
-            &Hears::On(answered(true)?),
+            &Hears::On(both),
+            ten,
         );
         assert_eq!(parts.len(), 2);
         for part in &parts {
@@ -2174,7 +2246,8 @@ mod info_tests {
             "**What is stored.**",
             "**The feed.**",
             "**Mention.** In a server, mention me in a message with your question",
-            "**Replies.** Reply to one of my answers",
+            "**Replies.** Press **Reply** under one of my answers",
+            "You can also reply to my message: leave the @ mention on so I can read it.",
             "up to 10 questions with their answers in a conversation",
             "A reply is stored and listed like a `/judge` question.",
             " days ago\n- Latest refresh: failed",
@@ -2187,8 +2260,16 @@ mod info_tests {
                 .is_some_and(|p| p.ends_with(&license(Locale::En, &offer, &operator))),
             "the second part ends with what /license says"
         );
-        let off =
-            super::help(Locale::En, &offer, &operator, None, Feed::Off, &Hears::Off).join("\n\n");
+        let off = super::help(
+            Locale::En,
+            &offer,
+            &operator,
+            None,
+            Feed::Off,
+            &Hears::Off,
+            ReplyDepth::OFF,
+        )
+        .join("\n\n");
         assert!(off.contains("**What is stored.**") && !off.contains("**The feed.**"));
         assert!(
             !off.contains("**Replies.**") && !off.contains("**Mention.**"),
@@ -2202,6 +2283,7 @@ mod info_tests {
             None,
             Feed::Off,
             &Hears::On(mentions_alone),
+            ReplyDepth::OFF,
         )
         .join("\n\n");
         assert!(
@@ -2209,6 +2291,26 @@ mod info_tests {
                 && !mentions.contains("**Replies.**")
                 && mentions.contains("Discord also sends the bot the messages"),
             "{mentions}"
+        );
+        // Replies with no message answered (`DISCORD_MENTIONS=false`): the
+        // Reply button is the way, and the bot is sent no messages.
+        let button = super::help(
+            Locale::En,
+            &offer,
+            &operator,
+            None,
+            Feed::Off,
+            &Hears::Off,
+            ten,
+        )
+        .join("\n\n");
+        assert!(
+            button.contains("**Replies.** Press **Reply** under one of my answers")
+                && button.contains("up to 10 questions")
+                && !button.contains("reply to my message")
+                && !button.contains("**Mention.**")
+                && button.contains("It receives only its own commands, buttons and forms."),
+            "{button}"
         );
         // What Discord sends the bot is said as it is, either way.
         assert!(
@@ -2221,9 +2323,9 @@ mod info_tests {
                 && !help.contains("It receives only its own commands"),
             "{help}"
         );
-        // Where the bot could answer neither a reply nor a mention, /help
-        // says so in place of how to, and names what is missing, at its
-        // longest still within a message.
+        // Where the bot could answer no message, /help says so in place of
+        // how to ask by mention, and names what is missing, at its longest
+        // still within a message. Replying is by the button alone there.
         let every = nonempty::NonEmpty::from_vec(Needed::ALL.to_vec())
             .ok_or_else(|| anyhow::anyhow!("permissions"))?;
         let not_here = |answered: Answered| {
@@ -2234,6 +2336,7 @@ mod info_tests {
                 Some(&freshness),
                 Feed::default(),
                 &Hears::NotHere(answered, every.clone()),
+                answered.replies().unwrap_or(ReplyDepth::OFF),
             );
             for part in &parts {
                 assert!(
@@ -2246,40 +2349,49 @@ mod info_tests {
         };
         let list = "I'm missing these permissions here:\n- View Channels\n- Send Messages\n\
                     - Send Messages in Threads\n- Embed Links\n- Read Message History\n\
-                    A server admin can grant them. `/judge` does not need them.";
-        for (answered, says) in [
-            (
-                answered(false)?,
-                "**Replies.** I can't answer a reply to one of my answers in this channel. ",
-            ),
+                    A server admin can grant them. ";
+        for (answered, says, without) in [
             (
                 mentions_alone,
                 "**Mention.** I can't answer a question that mentions me in this channel. ",
+                "`/judge` does not need them.",
             ),
             (
-                answered(true)?,
-                "**Messages.** I can't answer a question that mentions me or a reply to one of my \
-                 answers in this channel. ",
+                both,
+                "**Messages.** I can't answer a question that mentions me or a reply sent as a \
+                 message in this channel. ",
+                "`/judge` and the **Reply** button do not need them.",
             ),
         ] {
             let text = not_here(answered);
-            assert!(text.contains(&format!("{says}{list}")), "{text}");
+            assert!(text.contains(&format!("{says}{list}{without}")), "{text}");
             assert!(
-                !text.contains("up to 10 questions")
-                    && !text.contains("In a server, mention me")
+                !text.contains("In a server, mention me")
+                    && !text.contains("reply to my message")
                     && text.contains("Discord also sends the bot the messages"),
-                "neither is said to work here, and both are still on for the instance: {text}"
+                "no message is said to work here, and they are still on for the instance: {text}"
+            );
+            // The button still works there.
+            assert_eq!(
+                text.contains("**Replies.** Press **Reply** under one of my answers"),
+                answered.replies().is_some(),
+                "{text}"
             );
         }
         // What a message is told there, in the channel.
         assert_eq!(
             messages_not_here(
                 Locale::En,
-                &[Needed::EmbedLinks, Needed::ReadMessageHistory]
+                &[Needed::EmbedLinks, Needed::ReadMessageHistory],
+                false
             ),
             "I can't answer a message in this channel. I'm missing these permissions here: Embed \
              Links, Read Message History. A server admin can grant them. `/judge` does not need \
              them."
+        );
+        assert!(
+            messages_not_here(Locale::En, &[Needed::EmbedLinks], true)
+                .ends_with("`/judge` and the **Reply** button under an answer do not need them.")
         );
         // A repository URL has no length limit: where the second message
         // would not fit, what /license says is a third.
@@ -2299,7 +2411,8 @@ mod info_tests {
             &operator,
             Some(&freshness),
             Feed::default(),
-            &Hears::On(answered(true)?),
+            &Hears::On(both),
+            ten,
         );
         assert_eq!(parts.len(), 3, "{parts:?}");
         for part in &parts {

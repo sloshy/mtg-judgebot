@@ -1156,9 +1156,9 @@ Developer Portal.
   gateway connection for interactions and takes no gateway lease. It reads the application's id and public key
   over the REST API (`GET /applications/@me`), registers the commands, starts the
   symbol watcher and opens the endpoint. Every response already went over REST; only
-  the delivery of the interaction changes. Messages still need the gateway: with
-  questions by mention (D49, on by default) or replies (D48) on, each process holds a
-  connection for them alone. With both off the bot opens none, and is listed in the
+  the delivery of the interaction changes. Messages still need the gateway: where
+  the bot answers them (`DISCORD_MENTIONS`, D49, on by default), each process holds a
+  connection for them alone. With that off the bot opens none, and is listed in the
   member list with no status dot.
 - **One dispatch for both routes.** The commands are the adapter's own
   (`discord::command`, `Data::dispatch`) rather than poise's, whose dispatch needs a
@@ -2102,7 +2102,7 @@ signature check. serenity 0.12 is gone.
   reqwest's errors are stripped of their URL and redirects are off, so no token reaches
   an error or a log.
 - **The gateway connection** (`shard::run`) identifies with the intents its caller
-  names (server messages for D48 and D49, none with both off), heartbeats
+  names (server messages for D48 and D49, none with `DISCORD_MENTIONS=false`), heartbeats
   with jitter and treats a missed ACK as a dead connection, resumes on
   `resume_gateway_url`, re-identifies after an invalid session, stops on the fatal close
   codes and waits out the session-start limit. Its TLS is rustls 0.23 with an explicit
@@ -2428,25 +2428,48 @@ conversation that call ends, on every interface, where the operator allows it.
   question was asked. The public pages show a call by its age (`JUDGE_FEED_DAYS`), and a
   reply leaves them with the question it hangs under. A reply is deleted with the call it
   replies to, the retention's prune included.
-- **On Discord a reply is a reply.** Replying to one of the bot's answers asks the
+- **On Discord an answer has a Reply button.** It follows the rating buttons on a public
+  answer, and a reply's answer carries it alone while the conversation may go on. It
+  opens a form with one text. The reply is an interaction, like a command: it is
+  answered in the channel as a follow-up, with the reply restated above the answer, and
+  needs no gateway connection for messages and no permission for the bot in the
+  channel. What costs nothing to refuse (no text, too long, the conversation full or
+  gone, busy, the allowance used up) is said to the replier alone, before the
+  acknowledgement that makes the answer public: the conversation is read while a slot
+  is waited for, both inside Discord's three seconds. A reply refused only for now
+  (busy, the allowance) is given back in the note. The form's id carries the call,
+  so any process answers it.
+- **The replier needs Send Messages.** The answer posts the replier's text in the
+  channel, and a button is not bound by a server's limits on the commands. So the
+  button and its form are refused to a member who may not send messages there, read
+  from the permissions Discord sends with the interaction (`member.permissions`, the
+  channel's overwrites included; in a thread, *Send Messages in Threads*). Permissions
+  that were not sent are not held.
+- **An answer that cannot be posted is said so.** After the acknowledgement the channel
+  shows that the bot is working. If the answer's follow-up is refused, a short note
+  takes its place, since the run was paid for.
+- **On Discord a reply is also a reply.** Where the bot answers messages
+  (`DISCORD_MENTIONS`, D49), replying to one of its answers asks the
   question, and the answer is posted in reply to that message. Discord delivers a message
-  only over the gateway, so with replies on the connection identifies with
+  only over the gateway, so the connection then identifies with
   `GUILD_MESSAGES`, and with `DISCORD_INTERACTIONS=http` each process opens a gateway
   connection for message events alone. That connection takes no lease: during a deploy the
   old and the new process both receive each message, and the first to insert its row in
   `reply_claims` answers. Commands, buttons and forms stay on the endpoint.
 - **Which call a message shows is recorded** (`discord_messages`) when the bot posts an
-  answer. An answer posted before the table existed is found by its rating buttons, which
-  name its call and arrive with the message replied to.
+  answer. An answer posted before the table existed is found by its rating buttons, or a
+  reply's answer by its Reply button, which name its call and arrive with the message
+  replied to.
 - **Message text needs a mention or the privileged intent.** Without Message Content,
   Discord sends a message's text only when it mentions the bot, which a reply does unless
   the replier switches the mention off. A reply that arrives empty is told to leave the
-  mention on. `DISCORD_MESSAGE_CONTENT=true` asks for the intent, for an operator who has
+  mention on, or to use the Reply button. `DISCORD_MESSAGE_CONTENT=true` asks for the intent, for an operator who has
   enabled it in the Developer Portal. The bot reads the application's flags before it
   identifies and leaves the intent out, with an ERROR, when they do not carry it: Discord
   closes a connection that asks for an intent it has not granted, for good, and in
   `gateway` mode that would end the role after its deploy had passed.
-- **Nothing is run that cannot be posted whole.** The answer is a channel message, which
+- **Nothing is run that cannot be posted whole.** The answer to a message is a channel
+  message, which
   needs permissions an interaction's response does not: five of them (*View Channels*,
   *Send Messages* or in a thread *Send Messages in Threads*, *Embed Links*, *Read Message
   History*). A message carries none, so before the run the bot works its own out as
@@ -2464,14 +2487,16 @@ conversation that call ends, on every interface, where the operator allows it.
   because it was paid for. The message carries a nonce
   Discord enforces, so a send that got no answer is sent again without making a second
   message.
-- **An answer says where it cannot be replied to.** A slash command needs no channel
+- **An answer says where a message cannot reply to it.** A slash command needs no channel
   permission, so `/judge` works in a channel the bot cannot see, and Discord never sends
-  the bot a reply from there: no notice is possible, and nothing is logged. Every
+  the bot a reply from there: no notice is possible, and nothing is logged. The Reply
+  button works there, since it is an interaction too. Every
   interaction carries the bot's permissions in its channel (`app_permissions`) and the
   channel's kind. Where the bot lacks any of the five there, `/help` names the missing
-  permissions in place of its paragraphs on replying and asking by mention, the first
+  permissions in place of its paragraph on asking by mention, the first
   public answer in the channel is a WARN (a thread counts as the channel it is in), and
-  with replies on a public `/judge` answer ends with a line saying so. A thread reads *Send
+  with replies on a public `/judge` answer ends with a line saying to use the Reply
+  button. A thread reads *Send
   Messages in Threads* and a channel *Send Messages*. Permissions Discord did not send,
   or sent unreadably, are unknown and nothing is said. It does not see a permission
   changed after the answer, a private thread the bot is not in, or an application
@@ -2480,9 +2505,9 @@ conversation that call ends, on every interface, where the operator allows it.
   interaction already says); and answering with less where only *Embed Links* or *Read
   Message History* is missing (an answer without its citations, or one posted where
   nothing shows the question it answers).
-- **Notices are limited, and can be replied to.** A reply that is not answered (no text,
-  too long, the conversation full, busy, the allowance used up) gets a note, which on a
-  message can only be public. A member is sent three a minute and none past that. The
+- **Notices are limited, and can be replied to.** A reply sent as a message that is not
+  answered (no text, too long, the conversation full, busy, the allowance used up) gets
+  a note, which on a message can only be public. A member is sent three a minute and none past that. The
   note is recorded as showing the call the refused reply aimed at, so replying to it asks
   the reply.
 - **A process closed for an upgrade leaves replies alone.** It reads and claims nothing,
@@ -2494,7 +2519,8 @@ conversation that call ends, on every interface, where the operator allows it.
 What it does not do: an ambiguous card in a Discord reply is listed without buttons (a
 pick is an interaction on the bot's message, and would ask the question again as a
 question); a reply to a `/judge-private` answer is not possible, since Discord offers no
-reply to a message only its asker sees; and the web shows no conversation that a call's
+reply to a message only its asker sees, and it has no Reply button because a private
+call on Discord is in a channel others share; and the web shows no conversation that a call's
 page cannot (a call older than the feed's window cannot be replied to there).
 
 **Rejected:**
@@ -2508,8 +2534,9 @@ page cannot (a call older than the feed's window cannot be replied to there).
 - *Rating replies.* A reply's question is a remark about an answer, and its rating would
   feed the examples as if it were an answer to a rules question.
 - *A message context-menu command for Discord in `http` mode.* It needs no gateway, but
-  it is not replying. The connection for messages costs one more socket per process and
-  no change to how interactions are delivered.
+  it is not replying, and nobody finds it. The Reply button is on the answer.
+- *The Reply button alone.* Replying to a message is what a member does without being
+  told, so it stays where the bot answers messages.
 - *The gateway lease for the message connection.* One holder at a time leaves a gap of
   seconds at each deploy in which a reply is dropped with no error. Two receivers and a
   claim per message have no gap.
@@ -2521,7 +2548,8 @@ page cannot (a call older than the feed's window cannot be replied to there).
 ## D49. Questions by mention
 
 A message that names the bot is a question, answered under the message.
-It is on unless `DISCORD_MENTIONS=false`, with replies (D48) on or off.
+`DISCORD_MENTIONS` says whether the bot answers messages at all. It is on unless set to
+`false`, with replies (D48) on or off.
 
 - **A question like `/judge`'s.** Public, stored as a first call (depth 1), read with the
   channel's earlier questions, counted against the asker's allowance, and rated: the
@@ -2536,13 +2564,17 @@ It is on unless `DISCORD_MENTIONS=false`, with replies (D48) on or off.
   the bot's role, which has the bot's name, is not one of the bot: Discord sends no text
   for it.
 - **No privileged intent.** Discord sends the text of a message that mentions the bot
-  whatever the application's intents. The bot asks for the server's messages when
-  replies or mentions are on, and for every message's text only on replies' account.
-- **Its own setting, on by default.** A server that added the bot has asked for its
-  answers, and mentioning it is the way to ask that needs no command. An operator who
-  does not want it sets `false`, and a server's admins keep it out of a channel with the
-  bot's permissions there. It does not depend on replies: mentions without replies and
-  replies without mentions both work.
+  whatever the application's intents. The bot asks for the server's messages where
+  it answers them, and for every message's text only on replies' account.
+- **On by default.** A server that added the bot has asked for its answers, and
+  mentioning it is the way to ask that needs no command. A server's admins keep it out
+  of a channel with the bot's permissions there.
+- **One setting for every message.** A Discord reply to an answer mentions the bot too,
+  arrives over the same connection and needs the same five permissions, so
+  `DISCORD_MENTIONS=false` turns off questions by mention and replies sent as messages
+  alike: the bot asks Discord for no messages, opens no connection for them and needs
+  no channel permission. Replies themselves do not depend on it. With it off they go
+  through the Reply button (D48), an interaction.
 - **Nothing restated.** The answer is posted in reply to the asker's message, which
   Discord shows above it. A "did you mean…?" prompt still restates the question, because
   the click reads it back from the message, and the answer the prompt is edited into
@@ -2550,7 +2582,7 @@ It is on unless `DISCORD_MENTIONS=false`, with replies (D48) on or off.
 - **The reply path's delivery.** One claim per message (`reply_claims`), nothing run
   unless the bot holds all five permissions in the channel (D48), an enforced nonce, and
   notices limited per member. With `DISCORD_INTERACTIONS=http` the message-only
-  connection opens when either is on.
+  connection opens where the bot answers messages.
 - **Where the bot's role can post, not where commands are allowed.** A server's limits
   on the commands (*Integrations*: channels, roles, members) and a registration in one
   server (`GUILD_ID`) are Discord's rules for interactions, and a message is not one.
@@ -2573,5 +2605,8 @@ extraction call, which answers one as out of scope.
   mentions are both reasonable, and the setting stores nothing.
 - *On only where replies are on.* The two are separate ways to ask, and an operator may
   want either without the other.
+- *A setting for questions by mention alone.* With it off and replies on, the bot would
+  still be sent every message and need the five permissions, for replies the Reply
+  button takes without either.
 - *The reply ping as a mention.* With replies off, every reply to one of the bot's
   messages would be a new question.

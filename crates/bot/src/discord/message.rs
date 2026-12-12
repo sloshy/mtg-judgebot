@@ -4,8 +4,9 @@
 //! which call a message shows, whether a reply may be made and the answer
 //! are [`super::Data`]'s.
 //!
-//! The bot identifies with `GUILD_MESSAGES` only when replies or questions
-//! by mention are on, so otherwise no message ever reaches here. Without the
+//! The bot identifies with `GUILD_MESSAGES` only where it answers messages
+//! (`DISCORD_MENTIONS`), so otherwise no message ever reaches here, and a
+//! reply goes through the Reply button ([`super::reply_form`]). Without the
 //! privileged message-content intent Discord sends a message's text only
 //! when the message mentions the bot. A reply mentions the author it replies
 //! to unless the replier switches that off, so most replies arrive with
@@ -52,7 +53,8 @@ pub struct Heard {
 pub struct RepliedTo {
     /// That message.
     pub to: MessageId,
-    /// The call its rating buttons name, when it has them: an answer posted
+    /// The call its buttons name, when it has them (an answer's rating
+    /// buttons, or the Reply button of a reply's answer): an answer posted
     /// before the bot recorded which call each message shows is found this
     /// way.
     pub rated: Option<CallId>,
@@ -108,7 +110,11 @@ pub fn hear(message: IncomingMessage, me: UserId) -> Option<Heard> {
                 .custom_ids()
                 .into_iter()
                 .find_map(|id| match ButtonAction::parse(id) {
-                    Ok(ButtonAction::Rate { call, .. }) => Some(call),
+                    // An answer's rating buttons, or the Reply button a
+                    // reply's answer carries alone.
+                    Ok(ButtonAction::Rate { call, .. } | ButtonAction::Reply { call }) => {
+                        Some(call)
+                    }
                     _ => None,
                 }),
         });
@@ -264,6 +270,19 @@ mod tests {
             ]}]),
         );
         assert_eq!(heard(v)?.and_then(|h| h.reply).map(|r| r.rated), Some(None));
+        // A reply's answer has the Reply button alone, and it names the call.
+        let mut v = reply("and then?");
+        set(
+            &mut v,
+            "/referenced_message/components",
+            json!([{ "type": 1, "components": [
+                { "type": 2, "custom_id": format!("reply:{CALL}") },
+            ]}]),
+        );
+        assert_eq!(
+            heard(v)?.and_then(|h| h.reply).and_then(|r| r.rated),
+            Some(CallId::new(CALL.parse()?))
+        );
         Ok(())
     }
 

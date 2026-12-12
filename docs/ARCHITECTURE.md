@@ -352,8 +352,8 @@ Three interfaces share this pipeline through the same composition root
     the fields used; a modal's components kept as sent), `discord::rest` the REST
     calls (a 429 waited out within a bound, nothing else retried, no token in an
     error), `discord::shard` the gateway connection (`READY` and
-    `INTERACTION_CREATE`, and with questions by mention or replies on the server's
-    messages; zero intents with both off; rustls 0.23 with an explicit `aws-lc-rs` provider), and
+    `INTERACTION_CREATE`, and where the bot answers messages the server's
+    messages; zero intents with `DISCORD_MENTIONS=false`; rustls 0.23 with an explicit `aws-lc-rs` provider), and
     `endpoint::Verifier` the Ed25519 check over `ed25519-dalek`.
   - Every interface hands the store an `Origin` (`judge_core::origin`, D31): the
     interface, the Discord asker (id and username) and whether the call is private.
@@ -624,11 +624,23 @@ first question counted.
   refuses, `feed::rateable` says no), and is deleted with the call it replies to. The
   retirement pass retires it when a call it rests on is retired.
 - **Interfaces.**
-  - *Discord*: replying to one of the bot's answers. The gateway connection identifies
-    with `GUILD_MESSAGES` when replies or questions by mention are on (and
-    `MESSAGE_CONTENT` with replies and `DISCORD_MESSAGE_CONTENT=true`). `message::hear`
+  - *Discord, the Reply button*: a public answer carries a Reply button after its
+    ratings (`ids::ButtonAction::Reply`, `reply:<call>`), and a reply's answer carries
+    it alone while `ReplyDepth::open_at` its depth. A click opens the reply form
+    (`discord::reply_form`, id `reply-form:<call>`, read by `ids::Form::parse`), for a
+    member who may send messages in the channel (`may_post`, from the interaction's
+    `member.permissions`), after a bounded read of whether the call can be replied to. `Data::on_reply_form` admits
+    the reply while it waits for a slot, both before the acknowledgement, so a refusal
+    is said to the replier alone; then it defers for the channel, runs
+    `Data::run_reply` and sends the answer as a follow-up with the reply restated
+    above it (`render::reply_restated`). No message is read and no channel permission
+    is needed.
+  - *Discord, a reply sent as a message*: replying to one of the bot's answers, where
+    the bot answers messages (`DISCORD_MENTIONS`, on unless `false`). The gateway
+    connection then identifies with `GUILD_MESSAGES` (and `MESSAGE_CONTENT` with
+    replies and `DISCORD_MESSAGE_CONTENT=true`). `message::hear`
     reads a `MESSAGE_CREATE` as a reply to a message of the bot's. The call that message
-    shows is in `discord_messages`, or named by the message's rating buttons.
+    shows is in `discord_messages`, or named by the message's rating or Reply buttons.
     `reply_claims` makes each message answered once. `gateway_intents` leaves the
     privileged intent out when the application's flags do not carry it. A process closed
     for an upgrade ignores messages.
@@ -637,16 +649,15 @@ first question counted.
     bot's, the channel's overwrites, read over REST and kept for a minute). Lacking any,
     `Data::refuse_here` says so in the channel where the bot may send, and logs the
     channel once. Where they cannot be read the typing indicator is shown first, and a
-    refusal of it ends there. `Data::answer_reply` runs a reply and the answer is posted
-    in reply (`POST /channels/{id}/messages`, with an enforced nonce), with no rating
-    buttons. A notice instead of an answer is limited per member (`NOTICE_LIMIT`) and
+    refusal of it ends there. `Data::answer_reply` runs a reply (`Data::run_reply`) and the
+    answer is posted in reply (`POST /channels/{id}/messages`, with an enforced nonce),
+    with no rating buttons. A notice instead of an answer is limited per member (`NOTICE_LIMIT`) and
     recorded as showing the call replied to.
     `discord::permissions` also reads the bot's permissions off each interaction
     (`app_permissions`): where a message would get no answer, `/help` says so, a public
-    `/judge` answer says so when replies are on, and the first answer in such a channel
-    is a WARN.
-    A message that names the bot is a question (D49, `DISCORD_MENTIONS`, on unless
-    `false`, with replies on or off): `Data::answer_mention` runs it as `/judge` does, stores a first
+    `/judge` answer says to use the Reply button when replies are on, and the first
+    answer in such a channel is a WARN.
+    A message that names the bot is a question (D49, with replies on or off): `Data::answer_mention` runs it as `/judge` does, stores a first
     call and posts the answer under the message with rating buttons. With `DISCORD_INTERACTIONS=http`
     each process holds a gateway connection for messages alone, with no lease
     (`discord::messages`), ready or waited for (`MESSAGES_WAIT`) before the endpoint

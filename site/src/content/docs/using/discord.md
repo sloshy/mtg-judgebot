@@ -97,7 +97,8 @@ Both post in the channel.
 
 ## Rating buttons
 
-Every answer has three buttons: **Incorrect**, **Partially correct**, **Correct**. A
+Every answer has three rating buttons: **Incorrect**, **Partially correct**, **Correct**
+(and a [Reply](#replies) button after them where replies are on). A
 rating's score changes only which past answers are shown to the model as examples when
 a similar question comes in. Scores are smoothed (a Bayesian mean with a
 prior of "partially correct" and a weight of three votes), so one early vote cannot
@@ -143,8 +144,9 @@ the text is restored.
 ## Mentions
 
 Mention the bot in a message with your question, and the bot answers under the message.
-An operator can turn this off (`DISCORD_MENTIONS=false`). Where it is on, `/help` has a
-**Mention** paragraph.
+An operator can turn this off (`DISCORD_MENTIONS=false`): the bot then answers no
+message, and a reply goes through the [Reply button](#replies). Where it is on, `/help`
+has a **Mention** paragraph.
 
 - **It is a `/judge` question.** The same answer, citations and rating buttons, the same
   allowance, and the channel's earlier questions as context. It is stored with your
@@ -167,14 +169,20 @@ An operator can turn this off (`DISCORD_MENTIONS=false`). Where it is on, `/help
 
 ## Replies
 
-Where the operator has turned replies on (`JUDGE_REPLY_DEPTH`), reply to one of the bot's
-answers the way you reply to any message, and the bot answers the reply under it.
+Where the operator has turned replies on (`JUDGE_REPLY_DEPTH`), an answer has a
+**Reply** button after its rating buttons. There are two ways to reply:
+
+- **The Reply button.** Press it, write your reply in the form and send it. The bot
+  posts its answer in the channel with your reply restated above it. This works
+  wherever an answer is, for anyone who may send messages in that channel.
+- **A Discord reply.** Reply to the bot's answer the way you reply to any message, and
+  the bot answers under your reply. This works only where the bot answers messages
+  ([Mentions](#mentions)): `/help` says "You can also reply to my message" where it
+  does.
+
+Either way:
 
 - **Anyone can reply**, to their own question or to someone else's.
-- **Leave the mention on.** Discord shows the bot a reply's text only when the reply
-  mentions it, which it does unless you switch **@ON** off. A reply sent without it gets
-  a note saying so, unless the operator has enabled Message Content. Replying to that
-  note, with the mention on, asks the reply.
 - **Write the reply in words.** An image or a sticker alone has nothing to answer.
 - **The reply is read with its conversation**: the question, the answer and every reply
   between them, with the rules and card text they cited. Other questions in the channel
@@ -186,31 +194,44 @@ answers the way you reply to any message, and the bot answers the reply under it
 - **Citations are not repeated.** A reply's citations are the ones it adds. What the
   earlier answers cited is still above it.
 - **No rating buttons.** A reply is not rated. To report a wrong answer, rate the
-  original.
-- **Not in every channel.** The bot needs permissions of its own in a channel to answer
-  a reply there. Where it lacks one, its answer ends with "I can't answer replies in
-  this channel. /help says why.", and `/help` used there lists what a server admin has to
-  grant. A reply sent there anyway is told the same, if the bot can send in the channel.
-- **A conversation has a length limit**, set by the operator. Past it the bot says so,
-  and `/judge` starts a new question.
-- **Notes are limited.** The bot's notes about replies it did not answer (no text, too
-  long, the conversation full, busy, your allowance used up) are ordinary messages in the
-  channel. You get three a minute, and nothing past that.
+  original. A reply's answer has the Reply button alone, while the conversation may
+  go on.
+- **A conversation has a length limit**, set by the operator. Its last answer has no
+  Reply button, and `/judge` starts a new question.
 - **It is stored like a question.** A reply is kept with your username and may be listed
   on the public feed, like a `/judge` question.
 - **It counts as a question** against your `/judge` allowance, and waits for a free slot
   like one.
 
+A reply through the button that is not answered (no text, too long, the conversation
+full, busy, your allowance used up) gets a note only you see. Where the bot was busy or
+your allowance was used up, the note gives your reply back so you can send it again.
+
+For a Discord reply:
+
+- **Leave the mention on.** Discord shows the bot a reply's text only when the reply
+  mentions it, which it does unless you switch **@ON** off. A reply sent without it gets
+  a note saying so, unless the operator has enabled Message Content. Replying to that
+  note with the mention on, or pressing **Reply** under the answer, asks the reply.
+- **Not in every channel.** The bot needs permissions of its own in a channel to answer
+  a message there. Where it lacks one, its answer ends with "To reply here, use the
+  Reply button: I can't answer a message in this channel. /help says why.", and `/help`
+  used there lists what a server admin has to grant. A Discord reply sent there anyway
+  is told the same, if the bot can send in the channel.
+- **Notes are limited.** The bot's notes about Discord replies it did not answer are
+  ordinary messages in the channel. You get three a minute, and nothing past that.
+
 A card name the bot cannot place is listed with its candidates, without buttons: reply
 again with the card written as `[[Full Card Name]]`.
 
-`/judge-private` answers cannot be replied to. Only you see them, and Discord offers no
-reply to such a message.
+`/judge-private` answers cannot be replied to and have no Reply button. Only you see
+them.
 
 ## `/help`
 
-Two replies, both ephemeral, so only you see them (three where the source notice is too
-long to share one):
+Two replies, both ephemeral, so only you see them. A long one is split: the source
+notice where it is too long to share a message, and what is said of messages and replies
+in a channel where the bot lacks every permission.
 
 - what the bot does and how to ask, with asking by mention and replying where the
   operator has them on

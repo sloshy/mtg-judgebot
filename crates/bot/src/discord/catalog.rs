@@ -116,6 +116,26 @@ pub struct Messages {
     /// "You already rated this…": the earlier rating's label, its
     /// category's label when it had one, and the new rating's label.
     pub replace_prompt: fn(&str, Option<&str>, &str) -> String,
+    /// The Reply button's label, under an answer where replies are on.
+    pub reply_label: &'static str,
+    /// The reply form's title.
+    pub reply_form_title: &'static str,
+    /// The reply form's one field.
+    pub reply_form_label: &'static str,
+    /// Under that field: what a reply is, and who sees it.
+    pub reply_form_hint: &'static str,
+    /// Between `<@replier>` and a reply restated above its answer, where
+    /// the reply came through the form and no message shows it.
+    pub replied: &'static str,
+    /// The Reply button pressed by a member who may not send messages in
+    /// the channel: the answer would post their text there.
+    pub reply_no_send: &'static str,
+    /// Under a note that a reply sent through the form was not run (busy,
+    /// the allowance used up, a failure): above the reply, given back so it
+    /// need not be written again.
+    pub reply_kept: &'static str,
+    /// A reply's answer could not be posted after it was worked out.
+    pub reply_unsent: &'static str,
     /// The Replace button's label.
     pub replace_label: &'static str,
     /// The Keep button's label.
@@ -202,22 +222,25 @@ pub struct Messages {
     /// `/help`'s paragraph on the public feed, shown unless `JUDGE_FEED=false`.
     pub help_feed: &'static str,
     /// `/help`'s paragraph on replying, shown where replies are on, given
-    /// how many messages a conversation may hold (`JUDGE_REPLY_DEPTH`).
-    pub help_replies: fn(u8) -> String,
-    /// `/help`'s paragraph in place of those on replying and on asking by
-    /// mention, where the bot could answer neither: the instance answers
-    /// what is given, but in the channel `/help` was used in the bot lacks
-    /// the permissions named ([`Self::reply_permission`]).
+    /// how many messages a conversation may hold (`JUDGE_REPLY_DEPTH`) and
+    /// whether a reply sent as a message is answered where `/help` was
+    /// used, beside the Reply button.
+    pub help_replies: fn(u8, bool) -> String,
+    /// `/help`'s paragraph in place of the one on asking by mention, where
+    /// the bot could answer no message: the instance answers what is given,
+    /// but in the channel `/help` was used in the bot lacks the permissions
+    /// named ([`Self::reply_permission`]).
     pub help_messages_not_here: fn(Answered, &[&str]) -> String,
     /// A permission the bot needs to answer a message, as Discord's server
     /// settings name it.
     pub reply_permission: fn(Needed) -> &'static str,
     /// The line under a `/judge` answer posted where the bot could not
-    /// answer a reply to it.
+    /// answer a reply sent as a message: the Reply button still works.
     pub replies_not_here: &'static str,
     /// What a reply or a question by mention is told in a channel where the
-    /// bot lacks the permissions named, when it may still send there.
-    pub messages_not_here: fn(&[&str]) -> String,
+    /// bot lacks the permissions named, when it may still send there; and
+    /// whether replies are on, so that the Reply button is another way.
+    pub messages_not_here: fn(&[&str], bool) -> String,
     /// A reply that arrived with no text, where the bot is sent a message's
     /// text only when the message mentions it: the mention was off, or there
     /// was nothing but an attachment.
@@ -385,6 +408,10 @@ question to keep going."
     reply_no_citations: "No new citations: the earlier answers' citations still apply.",
 
     asked: " asked: ",
+    replied: " replied: ",
+    reply_no_send: "You can't reply here: you don't have permission to send messages in this channel.",
+    reply_kept: "Your reply, to send again:",
+    reply_unsent: "I worked out an answer to that reply but couldn't post it. Please reply again.",
     pick_head: "I'm not sure which card you mean by **",
     pick_ask: "**. Did you mean…?",
     pick_more: "(Showing the first five. If yours isn't here, write its full name as [[Full Card Name]].)",
@@ -435,6 +462,10 @@ answer, and it is shown on the answer's public web page without your name."
         let category = category.map_or_default(|c| format!(" ({c})"));
         format!("You already rated this answer **{earlier}**{category}. Replace it with **{new}**?")
     },
+    reply_label: "Reply",
+    reply_form_title: "Reply to this answer",
+    reply_form_label: "Your reply",
+    reply_form_hint: "A follow-up question, or what the answer got wrong. Answered in the channel.",
     replace_label: "Replace",
     keep_label: "Keep",
     on_record: |label, category| {
@@ -556,43 +587,58 @@ only when it mentions the bot or replies to one of its answers, and stores nothi
     help_feed: "**The feed.** A `/judge` question may be listed with its answer on this instance's public \
 web feed, with your username or as anonymous once you use `/forget`. `/judge-private` questions are never \
 listed, and the channel and server are never shown.",
-    help_replies: |n| {
+    help_replies: |n, by_message| {
+        let by_message = if by_message {
+            " You can also reply to my message: leave the @ mention on so I can read it."
+        } else {
+            ""
+        };
         format!(
-            "**Replies.** Reply to one of my answers to ask a follow-up or to challenge it, and leave the \
-@ mention on so I can read it. Anyone can reply to anyone's question, up to {n} questions with their \
-answers in a conversation. A reply is stored and listed like a `/judge` question. It can't be rated: \
-if the original answer was wrong, rate that answer."
+            "**Replies.** Press **Reply** under one of my answers to ask a follow-up or to challenge \
+it.{by_message} Anyone can reply to anyone's question, up to {n} questions with their answers in a \
+conversation. A reply is stored and listed like a `/judge` question. It can't be rated: if the original \
+answer was wrong, rate that answer."
         )
     },
     help_messages_not_here: |answered, lacking| {
         let list = lacking
             .iter()
             .fold(String::new(), |list, p| list + "\n- " + p);
-        let (heading, what) = match answered {
-            Answered::Replies(_) => ("Replies", "a reply to one of my answers"),
-            Answered::Mentions => ("Mention", "a question that mentions me"),
+        let (heading, what, without) = match answered {
+            Answered::Mentions => (
+                "Mention",
+                "a question that mentions me",
+                "`/judge` does not need them.",
+            ),
             Answered::Both(_) => (
                 "Messages",
-                "a question that mentions me or a reply to one of my answers",
+                "a question that mentions me or a reply sent as a message",
+                "`/judge` and the **Reply** button do not need them.",
             ),
         };
         format!(
             "**{heading}.** I can't answer {what} in this channel. I'm missing these permissions \
-here:{list}\nA server admin can grant them. `/judge` does not need them."
+here:{list}\nA server admin can grant them. {without}"
         )
     },
     reply_permission: Needed::name,
-    replies_not_here: "I can't answer replies in this channel. /help says why.",
-    messages_not_here: |lacking| {
+    replies_not_here: "To reply here, use the Reply button: I can't answer a message in this channel. \
+/help says why.",
+    messages_not_here: |lacking, replies| {
+        let without = if replies {
+            "`/judge` and the **Reply** button under an answer do not need them."
+        } else {
+            "`/judge` does not need them."
+        };
         format!(
             "I can't answer a message in this channel. I'm missing these permissions here: {}. A server \
-admin can grant them. `/judge` does not need them.",
+admin can grant them. {without}",
             lacking.join(", ")
         )
     },
     reply_unread: "I couldn't read any text in your reply. If you wrote some, Discord only shows it to me \
 when the reply mentions me: leave the @ mention on (the **@ON** toggle beside the reply box) and send \
-it again.",
+it again, or use the **Reply** button if the answer has one.",
     reply_empty: "Your reply has no text for me to answer. Reply with your question in words.",
     reply_too_long: |n| format!("That reply is too long for me. Keep it under {n} characters."),
     mention_empty: "Ask me a rules question in the same message as the mention, or use `/judge`.",
@@ -680,6 +726,10 @@ pub const STUB: Messages = Messages {
     reply_no_citations: "⟦reply_no_citations⟧",
 
     asked: " ⟦asked⟧ ",
+    replied: " ⟦replied⟧ ",
+    reply_no_send: "⟦reply_no_send⟧",
+    reply_kept: "⟦reply_kept⟧",
+    reply_unsent: "⟦reply_unsent⟧",
     pick_head: "⟦pick_head⟧ **",
     pick_ask: "** ⟦pick_ask⟧",
     pick_more: "⟦pick_more⟧",
@@ -724,6 +774,10 @@ pub const STUB: Messages = Messages {
             category.unwrap_or_default()
         )
     },
+    reply_label: "⟦reply_label⟧",
+    reply_form_title: "⟦reply_form_title⟧",
+    reply_form_label: "⟦reply_form_label⟧",
+    reply_form_hint: "⟦reply_form_hint⟧",
     replace_label: "⟦replace_label⟧",
     keep_label: "⟦keep_label⟧",
     on_record: |label, category| format!("⟦on_record {label} {}⟧", category.unwrap_or_default()),
@@ -788,18 +842,19 @@ pub const STUB: Messages = Messages {
     help_receives: "⟦help_receives⟧",
     help_receives_replies: "⟦help_receives_replies⟧",
     help_feed: "⟦help_feed⟧",
-    help_replies: |n| format!("⟦help_replies {n}⟧"),
+    help_replies: |n, by_message| format!("⟦help_replies {n} {by_message}⟧"),
     help_messages_not_here: |answered, lacking| {
         format!(
-            "⟦help_messages_not_here {} {} {}⟧",
+            "⟦help_messages_not_here {} {}⟧",
             answered.replies().is_some(),
-            answered.mentions(),
             lacking.join(" ")
         )
     },
     reply_permission: |_| "⟦reply_permission⟧",
     replies_not_here: "⟦replies_not_here⟧",
-    messages_not_here: |lacking| format!("⟦messages_not_here {}⟧", lacking.join(" ")),
+    messages_not_here: |lacking, replies| {
+        format!("⟦messages_not_here {} {replies}⟧", lacking.join(" "))
+    },
     reply_unread: "⟦reply_unread⟧",
     reply_empty: "⟦reply_empty⟧",
     reply_too_long: |n| format!("⟦reply_too_long {n}⟧"),
@@ -1059,9 +1114,13 @@ mod tests {
             for c in FeedbackCategory::ALL {
                 assert!(fits((m.category_label)(c), 100), "{l}: {c}");
             }
-            for label in [m.replace_label, m.keep_label] {
+            for label in [m.replace_label, m.keep_label, m.reply_label] {
                 assert!(fits(label, 80), "{l}: {label:?}");
             }
+            // The reply form: a title and a label of 45, a description of 100.
+            assert!(fits(m.reply_form_title, 45), "{l}: reply title");
+            assert!(fits(m.reply_form_label, 45), "{l}: reply label");
+            assert!(fits(m.reply_form_hint, 100), "{l}: reply hint");
         }
     }
 

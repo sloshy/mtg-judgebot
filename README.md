@@ -47,11 +47,12 @@ More answers, copied verbatim from a published evaluation run, are on the
    works through in a feedback queue.
 
 An operator can also turn on **replies** (`JUDGE_REPLY_DEPTH`): anyone can reply to an
-answer, on Discord by replying to the bot's message and on the web with a Reply button.
-The reply is judged with the conversation it continues and against the same rules, so an
-answer is not changed because someone insists, and a wrong one is corrected. A Discord
-member can also ask by mentioning the bot in a message, with replies on or off
-(`DISCORD_MENTIONS=false` turns that off).
+answer, with the Reply button under it on Discord and on the web, or on Discord by
+replying to the bot's message. The reply is judged with the conversation it continues
+and against the same rules, so an answer is not changed because someone insists, and a
+wrong one is corrected. A Discord member can also ask by mentioning the bot in a
+message. `DISCORD_MENTIONS=false` stops the bot answering messages, and replies then go
+through the button alone.
 
 ## What it takes
 
