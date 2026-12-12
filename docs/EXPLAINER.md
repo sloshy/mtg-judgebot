@@ -686,7 +686,7 @@ matters for the large synthesis turn. This is a default that `judge.toml` can ch
 
 **axum** for HTTP, **rmcp** for MCP, **SolidJS + Vite** for the web app: conventional,
 well-maintained choices for their niches. Discord has no library: the bot uses a small
-part of its API (zero gateway intents, two events, nine REST calls), so it writes those
+part of its API (one gateway intent, three events, a dozen REST calls), so it writes those
 itself (D43).
 
 **Docker Compose on one host.** A CI-built image run as one `judgebot` service whose

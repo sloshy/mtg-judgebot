@@ -303,16 +303,17 @@ pub struct Config {
 }
 
 /// Whether a message that names the bot is answered as a question
-/// (`DISCORD_MENTIONS`, D49). Its own setting, whatever replies are: an
-/// operator who turned replies on has not asked for a second way to ask a
-/// first question, in every channel the bot can post in.
+/// (`DISCORD_MENTIONS`, D49). Its own setting, whatever replies are, and
+/// on unless the operator turns it off: a server that added the bot has
+/// asked for its answers, and its admins decide where with the bot's
+/// permissions in each channel.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mentions {
-    /// Not answered. Unset is this.
+    /// Answered, with replies on or off. Unset is this.
     #[default]
-    Off,
-    /// Answered, with replies on or off.
     On,
+    /// Not answered.
+    Off,
 }
 
 impl Mentions {
@@ -325,8 +326,8 @@ impl Mentions {
     /// A value that is neither true nor false.
     pub fn parse(value: Option<&str>) -> anyhow::Result<Self> {
         match value {
-            None | Some("false" | "0" | "no" | "off") => Ok(Self::Off),
-            Some("true" | "1" | "yes" | "on") => Ok(Self::On),
+            None | Some("true" | "1" | "yes" | "on") => Ok(Self::On),
+            Some("false" | "0" | "no" | "off") => Ok(Self::Off),
             Some(other) => {
                 anyhow::bail!("{} must be true or false, got {other:?}", Self::ENV)
             }
@@ -352,7 +353,8 @@ pub enum Delivery {
     Gateway,
     /// Posted to the application's Interactions Endpoint URL, which reaches
     /// [`endpoint::PATH`] on this process's HTTP listener. No gateway
-    /// connection is opened.
+    /// connection is opened for them: one for messages alone, where replies
+    /// or questions by mention are on ([`messages`]).
     Http,
 }
 
@@ -2298,7 +2300,8 @@ async fn ephemeral_followup(
 }
 
 /// Whether `member` holds a role named `role_name` in `guild`. Looked up over
-/// HTTP each time (the gateway runs with no intents, so the cache is empty);
+/// HTTP each time (the gateway is sent no member or role events, and
+/// nothing is cached);
 /// a lookup failure counts as "not a judge" and is logged.
 async fn has_role(http: &Rest, guild: GuildId, member: &Member, role_name: &str) -> bool {
     match http.guild_roles(guild).await {
@@ -2599,7 +2602,8 @@ async fn say(reply: &mut Reply<'_>, text: &str, ephemeral: bool) -> anyhow::Resu
 ///   lease ([`gateway::hold`]: it stands by while another process holds it).
 /// - [`Delivery::Http`]: fetch the application's public key over the REST
 ///   API, register the commands, then open `interactions`, which the HTTP
-///   adapter serves at [`endpoint::PATH`]. No gateway, no lease.
+///   adapter serves at [`endpoint::PATH`]. No gateway for interactions and
+///   no lease; a connection for messages where the bot answers them.
 ///
 /// Either way it checks the application's Interactions Endpoint URL against
 /// the mode, and reports a mismatch (ERROR, and the alert webhook) without
@@ -4966,6 +4970,7 @@ mod tests {
         let cfg = Config::from_vars(vars(&[
             ("DISCORD_TOKEN", "abc"),
             (Config::MESSAGE_CONTENT_ENV, "true"),
+            (Mentions::ENV, "false"),
         ]))?;
         let both = shard::Intents::GUILD_MESSAGES.with(shard::Intents::MESSAGE_CONTENT);
         for (flags, status, expected) in [
@@ -4997,6 +5002,16 @@ mod tests {
             gateway_intents(&cfg, &off, test_rest(&server)?.as_ref()).await,
             shard::Intents::NONE
         );
+        // Questions by mention alone need the server's messages and no
+        // privileged intent, so there is nothing to check either.
+        let mentions = Config::from_vars(vars(&[
+            ("DISCORD_TOKEN", "abc"),
+            (Config::MESSAGE_CONTENT_ENV, "true"),
+        ]))?;
+        assert_eq!(
+            gateway_intents(&mentions, &off, test_rest(&server)?.as_ref()).await,
+            shard::Intents::GUILD_MESSAGES
+        );
         assert!(
             server
                 .received_requests()
@@ -5021,12 +5036,13 @@ mod tests {
         assert_eq!(Outgoing::text("a notice").shown(Audience::Channel), None);
     }
 
-    /// With replies off the role asks Discord for no messages at all, and
-    /// the privileged intent is asked for only when the operator says so.
+    /// With replies and questions by mention off the role asks Discord for
+    /// no messages at all, and the privileged intent is asked for only
+    /// when the operator says so.
     #[test]
-    fn messages_are_asked_for_only_where_replies_are_on() -> anyhow::Result<()> {
+    fn messages_are_asked_for_only_where_they_are_answered() -> anyhow::Result<()> {
         let cfg = |content: Option<&str>| {
-            let mut pairs = vec![("DISCORD_TOKEN", "abc")];
+            let mut pairs = vec![("DISCORD_TOKEN", "abc"), (Mentions::ENV, "false")];
             if let Some(v) = content {
                 pairs.push((Config::MESSAGE_CONTENT_ENV, v));
             }
@@ -5056,12 +5072,12 @@ mod tests {
         Ok(())
     }
 
-    /// A question asked by mention is answered only where the operator
-    /// turned it on, whatever replies are, and the bot asks Discord for
-    /// messages when it answers either. Never for every message's text on
-    /// mentions' account: a message that names the bot comes with its text.
+    /// A question asked by mention is answered unless the operator turned
+    /// it off, whatever replies are, and the bot asks Discord for messages
+    /// when it answers either. Never for every message's text on mentions'
+    /// account: a message that names the bot comes with its text.
     #[test]
-    fn mentions_are_their_own_setting() -> anyhow::Result<()> {
+    fn mentions_are_on_unless_turned_off() -> anyhow::Result<()> {
         let cfg = |mentions: Option<&str>| {
             let mut pairs = vec![
                 ("DISCORD_TOKEN", "abc"),
@@ -5076,9 +5092,9 @@ mod tests {
         let off = ReplyDepth::OFF;
         let all = shard::Intents::GUILD_MESSAGES.with(shard::Intents::MESSAGE_CONTENT);
         for (set, replies, answered, intents) in [
-            (None, off, false, shard::Intents::NONE),
-            // Replies on does not turn mentions on.
-            (None, on, false, all),
+            // Nothing set: mentions, and the messages they arrive as.
+            (None, off, true, shard::Intents::GUILD_MESSAGES),
+            (None, on, true, all),
             (Some("true"), off, true, shard::Intents::GUILD_MESSAGES),
             (Some("true"), on, true, all),
             (Some("false"), off, false, shard::Intents::NONE),
@@ -5092,7 +5108,9 @@ mod tests {
                 "{set:?} {replies:?}"
             );
         }
-        assert_eq!(cfg(None)?.mentions, Mentions::Off);
+        assert_eq!(cfg(None)?.mentions, Mentions::On);
+        // A blank value is unset by the time it is read.
+        assert_eq!(Mentions::parse(None)?, Mentions::On);
         let bad = cfg(Some("sometimes")).err().map(|e| e.to_string());
         assert!(
             bad.as_deref()

@@ -49,9 +49,9 @@ More answers, copied verbatim from a published evaluation run, are on the
 An operator can also turn on **replies** (`JUDGE_REPLY_DEPTH`): anyone can reply to an
 answer, on Discord by replying to the bot's message and on the web with a Reply button.
 The reply is judged with the conversation it continues and against the same rules, so an
-answer is not changed because someone insists, and a wrong one is corrected. An operator
-can also let a Discord member ask by mentioning the bot in a message
-(`DISCORD_MENTIONS`), with replies on or off.
+answer is not changed because someone insists, and a wrong one is corrected. A Discord
+member can also ask by mentioning the bot in a message, with replies on or off
+(`DISCORD_MENTIONS=false` turns that off).
 
 ## What it takes
 
@@ -120,12 +120,13 @@ the [Discord Developer Portal](https://discord.com/developers/applications) (Dis
 walks through the portal). Then:
 
 1. Under **Bot**, reset the token and put it in `.env` as `DISCORD_TOKEN`. Leave every
-   *Privileged Gateway Intent* off: the bot only receives its own slash commands and
-   button clicks, never messages. Put your own Discord username in `.env` as
+   *Privileged Gateway Intent* off: the bot needs none. Put your own Discord username in `.env` as
    `JUDGE_OPERATOR_DISCORD`. The bot won't start without it, and `/help` and `/license`
    show it so people know who runs the bot.
 2. Under **OAuth2 → URL Generator**, tick the scopes `bot` and `applications.commands`
-   and leave the permissions empty. Open the generated URL to add the bot to your server
+   and the permissions *View Channels*, *Send Messages*, *Send Messages in Threads*,
+   *Embed Links* and *Read Message History*. The bot needs those five to answer a
+   message that mentions it; the commands need none. Open the generated URL to add the bot to your server
    (you need *Manage Server* there).
 3. For commands that appear immediately, put your server's id in `.env` as `GUILD_ID`
    (*User Settings → Advanced → Developer Mode*, then right-click the server → *Copy

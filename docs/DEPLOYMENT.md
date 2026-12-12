@@ -800,10 +800,10 @@ new container, and commands go unanswered while it logs in. With
 `DISCORD_INTERACTIONS=http` Discord POSTs each interaction to `/discord/interactions`
 instead, through the public address (§3) like any other request, and they keep being
 answered while a deploy switches containers (D30). The bot then opens no gateway
-connection, unless replies (`JUDGE_REPLY_DEPTH` above 1) or questions by mention
-(`DISCORD_MENTIONS`) are on. Discord delivers a
-reply or a mention as a message, which only the gateway carries, so each container then holds a
-gateway connection for messages alone. It takes no lease: during a deploy the old and the
+connection for interactions. Discord delivers a mention or a reply as a message, which
+only the gateway carries, so each container holds a gateway connection for messages
+alone, unless questions by mention (`DISCORD_MENTIONS`, on by default) and replies
+(`JUDGE_REPLY_DEPTH` above 1) are both off. It takes no lease: during a deploy the old and the
 new container both receive each reply, and the database lets one of them answer it
 (D48). The endpoint opens once that connection is ready, or after ten seconds without
 it. Both also need the bot to be a member of the server with five permissions in the
@@ -1655,7 +1655,7 @@ beside the running one:
 
 1. The new container applies the release's migrations, if any, and starts its roles.
    Its HTTP roles serve at once. Its Discord role stands by, because the old container
-   holds the gateway. With `DISCORD_INTERACTIONS=http` there is no gateway: the
+   holds the gateway. With `DISCORD_INTERACTIONS=http` there is no gateway for interactions: the
    Discord role reads the application's public key and answers interactions as they
    arrive, beside the old container.
 2. When Docker reports it healthy (its first passing healthcheck), the script stops the old container. `docker stop` sends SIGTERM and the old

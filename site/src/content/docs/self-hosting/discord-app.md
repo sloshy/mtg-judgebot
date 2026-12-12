@@ -12,11 +12,14 @@ walkthrough,
 covers the same portal screens in general terms. The steps below say what to choose for
 this bot.
 
-By default the bot uses slash commands only. It needs no gateway intents and no channel
-permissions. It receives only its own commands and button presses, and replies through
-the interaction, so it is never granted the ability to read messages. Turning
-[replies or mentions](#8-messages) on changes that: Discord then sends it the messages of the channels
-it can see, and it needs permission to post in them.
+The bot answers slash commands and, by default, a message that mentions it.
+
+- **Commands** need no gateway intent and no channel permission. The bot receives its
+  own commands and button presses, and replies through the interaction.
+- **Messages** ([Messages](#8-messages): a question by mention, or a reply where you
+  turn replies on) are different. Discord sends the bot the messages of the channels it
+  can see, and it needs five permissions to post in them. With both off, the bot is
+  commands only.
 
 ## Before you start
 
@@ -52,7 +55,7 @@ Under **Bot**:
 
    By hand, the same two lines go in `.env`.
 2. Leave all three **Privileged Gateway Intents** (*Presence*, *Server Members*, *Message
-   Content*) **off**. The bot connects with no intents
+   Content*) **off**. The bot connects with no privileged intent
    ([Gateway Intents](https://docs.discord.com/developers/events/gateway#privileged-intents)
    explains what they are). Turning one on changes nothing in the bot. Past 100 servers it
    would trigger Discord's verification process for nothing. The one exception is
@@ -67,13 +70,17 @@ Under **OAuth2 → URL Generator**:
 1. Tick the scopes **`bot`** and **`applications.commands`**. `bot` puts a bot user in the
    server. `applications.commands` lets it register slash commands there
    ([OAuth2 scopes](https://docs.discord.com/developers/topics/oauth2#shared-resources-oauth2-scopes)).
-2. Under *Bot Permissions*, tick **nothing**. Answers, buttons and the "did you mean?" row
-   all go through the interaction, which needs no channel permission. The URL ends in
-   `permissions=0`. [Replies and mentions](#8-messages) are the exception: they need five permissions.
+2. Under *Bot Permissions*, tick the five that answering a message needs
+   ([Messages](#8-messages)): *View Channels*, *Send Messages*, *Send Messages in
+   Threads*, *Embed Links* and *Read Message History*. The URL ends in
+   `permissions=274877991936`. Commands need none of them: answers, buttons and the "did
+   you mean?" row all go through the interaction. For a bot that answers commands only
+   (`DISCORD_MENTIONS=false`, replies off), tick nothing, and the URL ends in
+   `permissions=0`.
 3. Open the generated URL in your browser, pick the server, and **Authorize**. This is
    Discord's [bot authorization flow](https://docs.discord.com/developers/topics/oauth2#bot-authorization-flow).
    The URL has the shape
-   `https://discord.com/oauth2/authorize?client_id=<application id>&scope=bot%20applications.commands&permissions=0`.
+   `https://discord.com/oauth2/authorize?client_id=<application id>&scope=bot%20applications.commands&permissions=274877991936`.
    You can reuse it for every server you administer.
 
 The portal's newer **Installation** page (installation contexts and a Discord-provided
@@ -81,7 +88,7 @@ install link) does the same job. If you use it instead, choose:
 
 - *Guild Install* as the only context. The bot has no user-install behaviour.
 - The same two scopes.
-- No permissions.
+- The same five permissions, or none for commands only.
 
 ## 4. Command registration
 
@@ -183,9 +190,10 @@ has the steps).
    site, `https://<JUDGE_DOMAIN>/discord/interactions`. Discord tests the address before
    it saves it.
 
-The bot then opens no gateway connection, and shows in the member list without a
-status dot. With [replies or mentions](#8-messages) on it opens one for messages alone, and shows as
-online.
+The bot then opens no gateway connection for commands. It still holds one for
+[messages](#8-messages) alone and shows as online, unless questions by mention and
+replies are both off. With both off it opens none, and shows in the member list without
+a status dot.
 
 Discord's requests come from its servers, not a browser, so they cannot pass a
 challenge. Behind Cloudflare, keep `/discord/interactions` out of any Managed Challenge
@@ -194,16 +202,18 @@ skip a path), or the test and every interaction fail.
 
 ## 8. Messages
 
-This step is optional. The bot can answer two kinds of ordinary message:
+The bot can answer two kinds of ordinary message:
 
-- **A reply** to one of its answers, with `JUDGE_REPLY_DEPTH` above 1 in `.env`
-  ([Replies](../../using/discord/#replies)).
 - **A message that mentions it**, read as a question like `/judge`'s
-  ([Mentions](../../using/discord/#mentions)), with `DISCORD_MENTIONS=true`.
+  ([Mentions](../../using/discord/#mentions)). On by default. `DISCORD_MENTIONS=false`
+  in `.env` turns it off.
+- **A reply** to one of its answers ([Replies](../../using/discord/#replies)). Off by
+  default. `JUDGE_REPLY_DEPTH` above 1 in `.env` turns it on.
 
-Each is its own setting: either can be on without the other.
+Each is its own setting: either can be on without the other. With both off, nothing in
+this section applies.
 
-Neither is an interaction, so the bot needs two things it otherwise does not.
+Neither is an interaction, so the bot needs two things that commands do not.
 
 1. **Permissions.** The bot posts its answer as a message in the channel. Give its role
    these five, in the channels it should answer messages in:
@@ -263,9 +273,9 @@ commands and one for messages.
 - **Commands.** In *Server Settings → Integrations*, open your application and restrict
   `/judge` (or every command) to the channels, roles or members you choose
   ([application command permissions](https://docs.discord.com/developers/interactions/application-commands#permissions)).
-- **Messages.** With replies or questions by mention on ([Messages](#8-messages)), the
-  bot answers a message in every channel where it holds the five permissions, in every
-  server it is a member of. Neither the command restrictions above nor `GUILD_ID` apply
+- **Messages.** The bot answers a message ([Messages](#8-messages): a question by
+  mention, or a reply where replies are on) in every channel where it holds the five
+  permissions, in every server it is a member of. Neither the command restrictions above nor `GUILD_ID` apply
   to messages.
   - In most servers `@everyone` already has the five, so the bot holds them in every
     channel without being given any.

@@ -182,8 +182,8 @@ REST calls over the workspace's reqwest: interaction routes send no bot token, a
 waited out (`MAX_RETRY_WAIT` 10 s, `patient()` 90 s for the emoji upload) and nothing
 else is retried, errors are `without_url` and redirects are off, and the bot routes
 learn the application id (`ensure_application_id`). `discord::shard::run` is the
-gateway connection: the `Intents` its caller names (none, or `GUILD_MESSAGES` with
-replies or questions by mention on, below), `READY`, `INTERACTION_CREATE` and then `MESSAGE_CREATE` only, heartbeat with
+gateway connection: the `Intents` its caller names (`GUILD_MESSAGES` with
+replies or questions by mention on, below; none with both off), `READY`, `INTERACTION_CREATE` and then `MESSAGE_CREATE` only, heartbeat with
 jitter (a missed ACK closes 4000 and resumes), resume on `resume_gateway_url`, op 9 /
 4007 / 4009 re-identify, 4004 and 4010–4014 fatal, the session-start limit waited out,
 rustls 0.23 with an explicit `aws-lc-rs` provider and webpki roots (two providers are in the
@@ -243,7 +243,7 @@ deletes the caller's ratings with their reasons and feedback-queue items (`feedb
   category in `ids::FormId`. Every initial response goes through `respond` or
   `Reply` (`ack.sent()`).
 - **Interactions over HTTP** (`DISCORD_INTERACTIONS=http`, `discord::Delivery`, D30):
-  no gateway for interactions, no lease (with replies or mentions on, a message-only
+  no gateway for interactions, no lease (with replies or mentions on, and mentions are on by default, a message-only
   connection: Replies, below). `serve` reads the application (`GET /applications/@me`,
   retried) for its id and `verify_key`, registers, starts `symbols::watch` and opens
   `endpoint::Interactions`, served at `endpoint::PATH` by `judge_api::discord` (on the
@@ -912,8 +912,8 @@ Key cross-file facts that aren't obvious from any one file:
     `Answered::{Replies, Mentions, Both}` gives `Hears::NotHere`, which changes
     `/help`'s paragraph, logs the same WARN and, with replies on, puts a line under a
     public `/judge` answer (`Outgoing::noting`). Absent permissions say nothing.
-- **Questions by mention** (D49, `DISCORD_MENTIONS`, `discord::Mentions`: off unless
-  `true`, whatever replies are). `message::hear` returns a `Heard` with `reply` (the bot's message replied
+- **Questions by mention** (D49, `DISCORD_MENTIONS`, `discord::Mentions`: on unless
+  `false`, whatever replies are). `message::hear` returns a `Heard` with `reply` (the bot's message replied
   to) and `mentioned` (`<@id>` written in the text and the bot in the message's
   `mentions`; a reply's ping is not that, nor is the id written as code,
   `message::outside_code`).
@@ -1157,7 +1157,7 @@ in `env::VARS` as `secret(...)` and in that test's `SECRETS`. The editor's check
   scheduled refresh).
 - `JUDGE_REPLY_DEPTH` (unset/`1` = replies off, `1..=10`, validated at `Config` load;
   D48) and, read only with it, `DISCORD_MESSAGE_CONTENT` (default false).
-- `DISCORD_MENTIONS` (`true`/`false`, default false, with replies on or off; D49).
+- `DISCORD_MENTIONS` (`true`/`false`, default true, with replies on or off; D49).
 - `JUDGE_FEED` (default on), `JUDGE_FEED_DAYS` (unset/`0` = no window, `1..=3650`),
   validated at `Config` load (D36).
 - `JUDGE_CALL_RETENTION_DAYS` (unset/`0` = keep, `1..=3650`, validated at `Config`

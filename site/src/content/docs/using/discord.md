@@ -142,8 +142,8 @@ the text is restored.
 
 ## Mentions
 
-Where the operator has turned it on (`DISCORD_MENTIONS`), mention the bot in a message
-with your question, and the bot answers under the message. Where it is on, `/help` has a
+Mention the bot in a message with your question, and the bot answers under the message.
+An operator can turn this off (`DISCORD_MENTIONS=false`). Where it is on, `/help` has a
 **Mention** paragraph.
 
 - **It is a `/judge` question.** The same answer, citations and rating buttons, the same

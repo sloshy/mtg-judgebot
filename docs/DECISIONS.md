@@ -1152,11 +1152,13 @@ gateway connection. `gateway` stays the default. Discord delivers an application
 interactions one way or the other, never both, so the setting has to agree with the
 Developer Portal.
 
-- **No gateway, no lease.** In `http` mode the Discord role opens no gateway
-  connection and takes no gateway lease. It reads the application's id and public key
+- **No gateway for interactions, no lease.** In `http` mode the Discord role opens no
+  gateway connection for interactions and takes no gateway lease. It reads the application's id and public key
   over the REST API (`GET /applications/@me`), registers the commands, starts the
   symbol watcher and opens the endpoint. Every response already went over REST; only
-  the delivery of the interaction changes. An HTTP-only bot is listed online in the
+  the delivery of the interaction changes. Messages still need the gateway: with
+  questions by mention (D49, on by default) or replies (D48) on, each process holds a
+  connection for them alone. With both off the bot opens none, and is listed in the
   member list with no status dot.
 - **One dispatch for both routes.** The commands are the adapter's own
   (`discord::command`, `Data::dispatch`) rather than poise's, whose dispatch needs a
@@ -2080,7 +2082,7 @@ not cover it, and the answer never becomes an example for later questions.
 
 The Discord adapter speaks Discord's API itself: `discord::wire` (the JSON of
 interactions, responses, messages and the command registration, as our types),
-`discord::rest` (the nine REST calls, over the workspace's reqwest) and
+`discord::rest` (the REST calls, a dozen routes, over the workspace's reqwest) and
 `discord::shard` (one gateway connection), with `ed25519-dalek` for the endpoint's
 signature check. serenity 0.12 is gone.
 
@@ -2099,7 +2101,8 @@ signature check. serenity 0.12 is gone.
   have been processed is never sent twice. The interaction routes send no bot token.
   reqwest's errors are stripped of their URL and redirects are off, so no token reaches
   an error or a log.
-- **The gateway connection** (`shard::run`) identifies with zero intents, heartbeats
+- **The gateway connection** (`shard::run`) identifies with the intents its caller
+  names (server messages for D48 and D49, none with both off), heartbeats
   with jitter and treats a missed ACK as a dead connection, resumes on
   `resume_gateway_url`, re-identifies after an invalid session, stops on the fatal close
   codes and waits out the session-start limit. Its TLS is rustls 0.23 with an explicit
@@ -2518,7 +2521,7 @@ page cannot (a call older than the feed's window cannot be replied to there).
 ## D49. Questions by mention
 
 A message that names the bot is a question, answered under the message.
-`DISCORD_MENTIONS=true` turns it on. It is off otherwise, with replies (D48) on or off.
+It is on unless `DISCORD_MENTIONS=false`, with replies (D48) on or off.
 
 - **A question like `/judge`'s.** Public, stored as a first call (depth 1), read with the
   channel's earlier questions, counted against the asker's allowance, and rated: the
@@ -2535,11 +2538,11 @@ A message that names the bot is a question, answered under the message.
 - **No privileged intent.** Discord sends the text of a message that mentions the bot
   whatever the application's intents. The bot asks for the server's messages when
   replies or mentions are on, and for every message's text only on replies' account.
-- **Its own setting, off by default.** A reply continues a conversation where an answer
-  already is. A mention is a second way to ask a first question, in every channel where
-  the bot holds the five permissions, which in most servers is every channel. An
-  operator who turned replies on has not chosen that, so replies do not turn it on.
-  Replies without mentions and mentions without replies both work.
+- **Its own setting, on by default.** A server that added the bot has asked for its
+  answers, and mentioning it is the way to ask that needs no command. An operator who
+  does not want it sets `false`, and a server's admins keep it out of a channel with the
+  bot's permissions there. It does not depend on replies: mentions without replies and
+  replies without mentions both work.
 - **Nothing restated.** The answer is posted in reply to the asker's message, which
   Discord shows above it. A "did you mean…?" prompt still restates the question, because
   the click reads it back from the message, and the answer the prompt is edited into
@@ -2563,13 +2566,12 @@ extraction call, which answers one as out of scope.
 
 **Rejected:**
 
-- *On for every instance.* The bot would ask every server for its messages by default,
-  and answer and spend in channels where nobody chose that: the permissions it needs are
-  `@everyone`'s in most servers.
+- *Off unless turned on.* Few operators would find the setting, and what a mention can
+  cost is already bounded: the allowance per member, the concurrency limit and the
+  spend cap count it like a `/judge` question.
 - *No setting, tied to replies alone.* Mentions without replies and replies without
   mentions are both reasonable, and the setting stores nothing.
-- *On whenever replies are on, unless set to `false`.* Turning replies on would also start answering first
-  questions in every channel the bot can post in, a change to where the bot answers
-  that the operator did not name.
+- *On only where replies are on.* The two are separate ways to ask, and an operator may
+  want either without the other.
 - *The reply ping as a mention.* With replies off, every reply to one of the bot's
   messages would be a new question.

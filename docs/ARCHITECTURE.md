@@ -231,7 +231,7 @@ process does is a set of roles chosen at launch: `--discord`, `--api`, `--web`, 
   listener is bound before the Discord gateway is contacted, then both run side by side,
   and the first to stop ends the process with a non-zero status.
 - `DISCORD_INTERACTIONS` (`discord::Delivery`, D30) says how Discord delivers
-  interactions. `http`: the Discord role takes no lease and opens no gateway; it reads
+  interactions. `http`: the Discord role takes no lease and opens no gateway for interactions; it reads
   the application's id and public key over REST (retrying until they come), registers
   the commands, starts the symbol watcher and opens `discord::endpoint::Interactions`,
   which the listener serves at `/discord/interactions` (the network roles' listener, or
@@ -351,9 +351,9 @@ Three interfaces share this pipeline through the same composition root
   - No Discord library (D43): `discord::wire` is Discord's JSON as our types (only
     the fields used; a modal's components kept as sent), `discord::rest` the REST
     calls (a 429 waited out within a bound, nothing else retried, no token in an
-    error), `discord::shard` the gateway connection (zero intents, `READY` and
-    `INTERACTION_CREATE` only, unless replies or questions by mention are on, when it
-    also asks for server messages; rustls 0.23 with an explicit `aws-lc-rs` provider), and
+    error), `discord::shard` the gateway connection (`READY` and
+    `INTERACTION_CREATE`, and with questions by mention or replies on the server's
+    messages; zero intents with both off; rustls 0.23 with an explicit `aws-lc-rs` provider), and
     `endpoint::Verifier` the Ed25519 check over `ed25519-dalek`.
   - Every interface hands the store an `Origin` (`judge_core::origin`, D31): the
     interface, the Discord asker (id and username) and whether the call is private.
@@ -645,8 +645,8 @@ first question counted.
     (`app_permissions`): where a message would get no answer, `/help` says so, a public
     `/judge` answer says so when replies are on, and the first answer in such a channel
     is a WARN.
-    A message that names the bot is a question (D49, `DISCORD_MENTIONS`, off unless
-    `true`, with replies on or off): `Data::answer_mention` runs it as `/judge` does, stores a first
+    A message that names the bot is a question (D49, `DISCORD_MENTIONS`, on unless
+    `false`, with replies on or off): `Data::answer_mention` runs it as `/judge` does, stores a first
     call and posts the answer under the message with rating buttons. With `DISCORD_INTERACTIONS=http`
     each process holds a gateway connection for messages alone, with no lease
     (`discord::messages`), ready or waited for (`MESSAGES_WAIT`) before the endpoint

@@ -116,10 +116,10 @@ Operators should know these properties. The reasoning behind each is in
   and failed calls. A private call loses its question, answer, citations and card ids too,
   and a failed one its text. A public call keeps its text, which the channel saw.
 
-  By default the bot requests no gateway intents, so it never receives message content
-  beyond the slash-command input. With replies on (`JUDGE_REPLY_DEPTH` above 1) or
-  questions by mention (`DISCORD_MENTIONS=true`) it asks
-  for the server's messages: Discord then sends it every message of the channels it can
+  For questions by mention (on unless `DISCORD_MENTIONS=false`) and replies
+  (`JUDGE_REPLY_DEPTH` above 1) the bot asks for the server's messages, which is not a
+  privileged intent. With both off it requests no gateway intents and receives only
+  its own commands. Otherwise Discord sends it every message of the channels it can
   see, with the text of those that mention it (of all of them with
   `DISCORD_MESSAGE_CONTENT=true`). It reads a message only when it names the bot or is a
   reply to one of its own answers, and stores one only when it answers it, as a question. Process logs at `info` record each rating with the user id and its

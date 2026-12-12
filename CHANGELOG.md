@@ -58,13 +58,19 @@ instead.
     reply as a question of its own with rating buttons, and its refresh retires a reply
     that holds no citation of its own, which 2.1 restores at its next refresh.
 
-- **Questions by mention.** With `DISCORD_MENTIONS=true`, a Discord message that
-  mentions the bot is a question like `/judge`'s, answered under the message, with
-  rating buttons. It is off by default and does not depend on replies: either can be on
-  without the other. It needs the same five permissions as a reply, and is answered in
-  every channel of every server where the bot holds them: a server's limits on the
-  commands (*Integrations*) and `GUILD_ID` do not apply to messages. `/help`'s **Data**
-  list moved to its second message.
+- **Questions by mention.** A Discord message that mentions the bot is a question like
+  `/judge`'s, answered under the message, with rating buttons. It does not depend on
+  replies: either can be on without the other. It needs the same five permissions as a
+  reply, and is answered in every channel of every server where the bot holds them: a
+  server's limits on the commands (*Integrations*) and `GUILD_ID` do not apply to
+  messages. `/help`'s **Data** list moved to its second message.
+  - **On by default.** An instance that upgrades starts answering mentions. It asks
+    Discord for the server's messages (no privileged intent), and with
+    `DISCORD_INTERACTIONS=http` each process holds a gateway connection for them.
+    `DISCORD_MENTIONS=false` keeps the bot to commands, as before.
+  - In most servers `@everyone` has the five permissions, so the bot answers a mention
+    in every channel it can see. Deny its role *View Channels* in a channel to keep it
+    out.
 
 - **Secrets from files.** Every credential can be given as `NAME_FILE`, a path whose
   contents are the value, as Compose's `secrets:` mounts it at `/run/secrets/<name>`:
@@ -113,6 +119,11 @@ instead.
 
 ### Changed
 
+- **A mention of the bot is a question.** An instance that upgrades and sets nothing
+  answers a message that mentions it (Added, Questions by mention), in every server it
+  is in. Each one runs the pipeline and counts against the member's allowance, the
+  concurrency limit and the spend cap, like a `/judge` question. `DISCORD_MENTIONS=false`
+  turns it off.
 - **Short topic names on the dashboard.** "Most-asked topics" shows each category's short
   name ("Special card layouts", "Card types / characteristics"), with an info button
   beside it that shows what the category covers. The full description was up to four
