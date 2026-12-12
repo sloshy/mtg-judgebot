@@ -175,6 +175,11 @@ pub const VARS: &[Var] = &[
         Group::Discord,
         Widget::Toggle,
     ),
+    setting(
+        judge_bot::discord::Mentions::ENV,
+        Group::Discord,
+        Widget::Toggle,
+    ),
     setting(AUTO_MIGRATE_ENV, Group::Pipeline, Widget::Toggle),
     setting("JUDGE_CONCURRENCY", Group::Pipeline, int(1)),
     setting("JUDGE_USER_LIMIT", Group::Discord, int(0)),

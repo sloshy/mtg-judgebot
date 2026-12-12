@@ -62,8 +62,9 @@ the web app stores the browser tab's session id instead of a user id, the name t
 typed if any, and the address and browser it came from, which are cleared after
 `FEEDBACK_IP_DAYS` (default 90). It stores nothing else. The bot receives only its own
 slash commands and button presses, never channel messages, unless the operator has
-turned replies on. Discord then sends it the messages of the channels it can see. It
-reads one only when it is a reply to one of its answers, and stores only that reply.
+turned replies or questions by mention on. Discord then sends it the messages of the
+channels it can see. It reads one only when it mentions the bot or is a reply to one of
+its answers, and stores only that message.
 
 Every answered question not asked private is listed on the web app's public feed, with
 the Discord asker's username, unless the operator turns it off (`JUDGE_FEED=false`).

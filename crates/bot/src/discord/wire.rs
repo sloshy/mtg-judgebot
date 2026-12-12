@@ -85,6 +85,8 @@ id! {
     MessageId,
     /// A role.
     RoleId,
+    /// A role or a member, as a channel's permission overwrite names either.
+    OverwriteId,
     /// A user.
     UserId,
 }
@@ -402,6 +404,8 @@ pub fn bare_token(raw: &str) -> &str {
     t.strip_prefix("Bot ").map_or(t, str::trim_start)
 }
 
+/// The type of an ordinary message.
+pub const DEFAULT: u8 = 0;
 /// Discord's message type for a reply to another message.
 pub const REPLY: u8 = 19;
 
@@ -475,6 +479,11 @@ pub struct IncomingMessage {
     /// message-content intent, a message that does not mention the bot.
     #[serde(default)]
     pub content: String,
+    /// The users it mentions, as Discord read its text: a mention written
+    /// inside a code block is not one, and a reply lists the author it
+    /// replies to unless the replier switched that off.
+    #[serde(default)]
+    pub mentions: Vec<Mentioned>,
     /// Its type ([`REPLY`] for a reply).
     #[serde(rename = "type", default)]
     pub kind: u8,
@@ -492,6 +501,13 @@ impl IncomingMessage {
     pub fn from_value(v: Value) -> Result<Self, serde_json::Error> {
         serde_json::from_value(v)
     }
+}
+
+/// A user a message mentions.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+pub struct Mentioned {
+    /// The user.
+    pub id: UserId,
 }
 
 /// Points a new message at the one it replies to.
@@ -540,10 +556,20 @@ impl ChannelMessage {
     }
 
     /// The same message posted on its own, for a channel where the bot may
-    /// send but not reply (replying needs Read Message History).
+    /// send but not reply (replying needs Read Message History). It opens
+    /// by naming `member`, whose message it answers, since nothing else now
+    /// says so: no ping, like the rest. Not where that would take the text
+    /// past `limit` characters.
     #[must_use]
-    pub fn unthreaded(mut self) -> Self {
+    pub fn on_its_own(mut self, member: UserId, limit: usize) -> Self {
         self.message_reference = None;
+        let named = format!(
+            "<@{member}> {}",
+            self.body.content.as_deref().unwrap_or_default()
+        );
+        if named.chars().count() <= limit {
+            self.body.content = Some(named);
+        }
         self
     }
 }

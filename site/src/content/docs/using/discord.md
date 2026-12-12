@@ -140,6 +140,31 @@ current rules, rulings, Oracle text or format legality (a new CR release, an err
 banned-list change). It comes back if
 the text is restored.
 
+## Mentions
+
+Where the operator has turned it on (it is on wherever replies are, unless they set
+`DISCORD_MENTIONS`), mention the bot in a message with your question, and the bot answers
+under the message.
+
+- **It is a `/judge` question.** The same answer, citations and rating buttons, the same
+  allowance, and the channel's earlier questions as context. It is stored with your
+  username and may be listed on the public feed, like one.
+- **Mention the bot, not its role.** Discord offers both under the same name. A mention
+  of the role does not reach the bot.
+- **Always public.** Everyone in the channel sees the question and the answer. Use
+  `/judge-private` to ask privately.
+- **Write the question in the same message** as the mention. A mention alone gets a note
+  saying so.
+- **Card names** work as in `/judge`: `[[Full Card Name]]` when a nickname or a short
+  name is not understood, and "did you mean…?" buttons when a name could be several
+  cards.
+- **Only your message is read.** A mention in a reply to someone else's message asks
+  what your message says, not what theirs does.
+- **Not in every channel.** The bot needs permissions of its own in a channel to answer
+  a message there. Where it lacks one, it says so in the channel and names what a server
+  admin has to grant. You get that note three times a minute at most. In a channel the
+  bot cannot see or send in, a mention gets no answer at all.
+
 ## Replies
 
 Where the operator has turned replies on (`JUDGE_REPLY_DEPTH`), reply to one of the bot's
@@ -163,9 +188,9 @@ answers the way you reply to any message, and the bot answers the reply under it
 - **No rating buttons.** A reply is not rated. To report a wrong answer, rate the
   original.
 - **Not in every channel.** The bot needs permissions of its own in a channel to answer
-  a reply there. Where it lacks them, its answer ends with "I can't answer replies in
+  a reply there. Where it lacks one, its answer ends with "I can't answer replies in
   this channel. /help says why.", and `/help` used there lists what a server admin has to
-  grant.
+  grant. A reply sent there anyway is told the same, if the bot can send in the channel.
 - **A conversation has a length limit**, set by the operator. Past it the bot says so,
   and `/judge` starts a new question.
 - **Notes are limited.** The bot's notes about replies it did not answer (no text, too
@@ -184,13 +209,16 @@ reply to such a message.
 
 ## `/help`
 
-Two replies, both ephemeral, so only you see them:
+Two replies, both ephemeral, so only you see them (three where the source notice is too
+long to share one):
 
-- what the bot does and how to ask, ending with a **Data.** list: the Comprehensive Rules
-  release loaded, when the data was last refreshed, and whether the latest refresh failed
-- what it stores, that a question not asked private may be listed on the web app's public
-  feed (unless the operator set `JUDGE_FEED=false`), then the same notice as `/license`:
-  where the source is and who runs this instance.
+- what the bot does and how to ask, with asking by mention and replying where the
+  operator has them on
+- a **Data.** list (the Comprehensive Rules release loaded, when the data was last
+  refreshed, and whether the latest refresh failed), what it stores, that a question not
+  asked private may be listed on the web app's public feed (unless the operator set
+  `JUDGE_FEED=false`), then the same notice as `/license`: where the source is and who
+  runs this instance.
 
 ## `/license`
 

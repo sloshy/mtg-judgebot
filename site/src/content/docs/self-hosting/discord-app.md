@@ -15,7 +15,7 @@ this bot.
 By default the bot uses slash commands only. It needs no gateway intents and no channel
 permissions. It receives only its own commands and button presses, and replies through
 the interaction, so it is never granted the ability to read messages. Turning
-[replies](#8-replies) on changes that: Discord then sends it the messages of the channels
+[replies or mentions](#8-messages) on changes that: Discord then sends it the messages of the channels
 it can see, and it needs permission to post in them.
 
 ## Before you start
@@ -56,7 +56,7 @@ Under **Bot**:
    ([Gateway Intents](https://docs.discord.com/developers/events/gateway#privileged-intents)
    explains what they are). Turning one on changes nothing in the bot. Past 100 servers it
    would trigger Discord's verification process for nothing. The one exception is
-   *Message Content*, and only if you turn [replies](#8-replies) on and want it.
+   *Message Content*, and only if you turn [replies](#8-messages) on and want it.
 3. **Public Bot** can be off. It controls whether other people can use your install link,
    which a bot for your own servers does not need.
 
@@ -69,7 +69,7 @@ Under **OAuth2 → URL Generator**:
    ([OAuth2 scopes](https://docs.discord.com/developers/topics/oauth2#shared-resources-oauth2-scopes)).
 2. Under *Bot Permissions*, tick **nothing**. Answers, buttons and the "did you mean?" row
    all go through the interaction, which needs no channel permission. The URL ends in
-   `permissions=0`. [Replies](#8-replies) are the exception: they need five permissions.
+   `permissions=0`. [Replies and mentions](#8-messages) are the exception: they need five permissions.
 3. Open the generated URL in your browser, pick the server, and **Authorize**. This is
    Discord's [bot authorization flow](https://docs.discord.com/developers/topics/oauth2#bot-authorization-flow).
    The URL has the shape
@@ -184,7 +184,7 @@ has the steps).
    it saves it.
 
 The bot then opens no gateway connection, and shows in the member list without a
-status dot. With [replies](#8-replies) on it opens one for messages alone, and shows as
+status dot. With [replies or mentions](#8-messages) on it opens one for messages alone, and shows as
 online.
 
 Discord's requests come from its servers, not a browser, so they cannot pass a
@@ -192,43 +192,52 @@ challenge. Behind Cloudflare, keep `/discord/interactions` out of any Managed Ch
 rule or Access policy, and turn Bot Fight Mode off (it covers the whole zone and cannot
 skip a path), or the test and every interaction fail.
 
-## 8. Replies
+## 8. Messages
 
-This step is optional. With `JUDGE_REPLY_DEPTH` above 1 in `.env`, a member can reply to
-one of the bot's answers and get an answer to the reply
-([Replies](../../using/discord/#replies)). A reply is an ordinary Discord message, not an
-interaction, so the bot needs two things it otherwise does not.
+This step is optional. The bot can answer two kinds of ordinary message:
+
+- **A reply** to one of its answers, with `JUDGE_REPLY_DEPTH` above 1 in `.env`
+  ([Replies](../../using/discord/#replies)).
+- **A message that mentions it**, read as a question like `/judge`'s
+  ([Mentions](../../using/discord/#mentions)). This is on whenever replies are on.
+  `DISCORD_MENTIONS=true` turns it on without replies, and `DISCORD_MENTIONS=false`
+  turns it off with them.
+
+Neither is an interaction, so the bot needs two things it otherwise does not.
 
 1. **Permissions.** The bot posts its answer as a message in the channel. Give its role
-   these, in the channels it should answer replies in:
+   these five, in the channels it should answer messages in:
    - *View Channels*
    - *Send Messages*
    - *Send Messages in Threads*
    - *Embed Links* (the citations are an embed)
-   - *Read Message History* (Discord requires it to post a reply)
+   - *Read Message History* (Discord requires it to post under a message)
 
    The install link's *Bot Permissions* can carry them (`permissions=274877991936`), or
-   set them on the bot's role afterwards. Where the bot cannot send at all, a reply is
-   not judged and the log says so. Where it can send but not reply (no *Read Message
-   History*), the answer is posted on its own, not under the reply.
+   set them on the bot's role afterwards.
 
-   Slash commands need none of these, so `/judge` still works in a channel where the
-   bot lacks them, for example a private channel its role is not in. Discord does not
-   send the bot a reply from a channel it cannot see. The bot checks the permissions
-   each command arrives with. Where it cannot see the channel or cannot send in it, a
-   reply would get no answer, and:
-   - a public `/judge` answer ends with "I can't answer replies in this channel. /help
-     says why."
-   - `/help` used there lists the missing permissions
+   The bot answers a message only in a channel where it holds all five. Before it
+   answers, it reads the server's roles, its own and the channel's permission overrides
+   from Discord, and keeps the result for a minute. Where one is missing, nothing is
+   judged, and:
+   - the bot says so in the channel and names what is missing, if it can still send
+     there (under the message, or naming the member when *Read Message History* is the
+     one missing)
    - the log has a WARN naming the channel and the permissions, once per channel for
      each start of the bot
 
-   Where only *Embed Links* or *Read Message History* is missing, a reply is answered
-   (without its citations, or not under the reply), so members are told nothing and the
-   log has the WARN.
+   Slash commands need none of the five, so `/judge` still works in a channel where the
+   bot lacks them, for example a private channel its role is not in. Discord does not
+   send the bot a message from a channel it cannot see, so there the bot cannot say
+   anything when one is posted. It checks the permissions each command arrives with
+   instead. Where one is missing:
+   - with replies on, a public `/judge` answer ends with "I can't answer replies in this
+     channel. /help says why."
+   - `/help` used there lists the missing permissions
+   - the log has the same WARN
 2. **Messages.** The bot asks Discord for the server's messages (the *Server Messages*
-   intent, which needs no switch in the portal). It reads a message only when it is a
-   reply to one of its own answers.
+   intent, which needs no switch in the portal). It reads a message only when it
+   mentions the bot or is a reply to one of its own answers.
 
 Discord sends the bot a message's text only when the message mentions it. A reply
 mentions the author it replies to unless the member switches that off (the **@ON** toggle
@@ -248,10 +257,26 @@ old and the new container both receive a reply, and one of them answers it.
 
 ## One channel
 
-The bot answers wherever its commands can be used. That is a Discord setting, not the
-bot's. In *Server Settings → Integrations*, open your application and restrict `/judge`
-(or every command) to the channels, roles or members you choose
-([application command permissions](https://docs.discord.com/developers/interactions/application-commands#permissions)).
+Where the bot answers is set in Discord, not in the bot. There are two settings, one for
+commands and one for messages.
+
+- **Commands.** In *Server Settings → Integrations*, open your application and restrict
+  `/judge` (or every command) to the channels, roles or members you choose
+  ([application command permissions](https://docs.discord.com/developers/interactions/application-commands#permissions)).
+- **Messages.** With replies or questions by mention on ([Messages](#8-messages)), the
+  bot answers a message in every channel where it holds the five permissions, in every
+  server it is a member of. Neither the command restrictions above nor `GUILD_ID` apply
+  to messages.
+  - In most servers `@everyone` already has the five, so the bot holds them in every
+    channel without being given any.
+  - To keep messages out of a channel, deny the bot's role *View Channels* there
+    (channel or category settings → *Permissions*). The bot then receives nothing from
+    it and says nothing in it.
+  - Denying only *Embed Links* or *Read Message History* also stops the answers, but the
+    bot then posts its note about the missing permission in that channel.
+  - To keep the bot out of other servers, leave **Public Bot** off
+    ([Bot user and token](#2-bot-user-and-token)), so nobody else can install it.
+
 A rules-questions channel keeps follow-ups together, because history is per channel.
 
 The bot has two limits of its own. Neither applies to `/card` and `/rule`.

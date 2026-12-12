@@ -2443,27 +2443,40 @@ conversation that call ends, on every interface, where the operator allows it.
   identifies and leaves the intent out, with an ERROR, when they do not carry it: Discord
   closes a connection that asks for an intent it has not granted, for good, and in
   `gateway` mode that would end the role after its deploy had passed.
-- **Nothing is run that cannot be posted.** The answer is a channel message, which needs
-  permissions an interaction's response does not. Before the run the bot shows its typing
-  indicator, which needs the same permission as sending, and a refusal ends there with a
-  WARN. An answer refused as a reply (no Read Message History) is posted on its own. The
-  message carries a nonce Discord enforces, so a send that got no answer is sent again
-  without making a second message.
+- **Nothing is run that cannot be posted whole.** The answer is a channel message, which
+  needs permissions an interaction's response does not: five of them (*View Channels*,
+  *Send Messages* or in a thread *Send Messages in Threads*, *Embed Links*, *Read Message
+  History*). A message carries none, so before the run the bot works its own out as
+  Discord does, from the server's roles, the roles it holds and the channel's overwrites
+  (a thread takes its channel's): three requests, four for a thread, each kept for a
+  minute, so another channel of the server or another thread of the channel costs one.
+  Lacking any, nothing is run: the bot says so in the channel, naming what is missing, where it
+  may still send (under the message, or on its own naming its writer when replying is
+  what it may not do), limited like any notice, and the channel is a WARN once. Without *Embed Links*
+  an answer would lose its citations, and without *Read Message History* it could not be
+  posted under the message, which is all that says what was asked. Where the permissions
+  cannot be read the bot goes on: it shows its typing indicator, which needs the same
+  permission as sending, and a refusal ends there with a WARN, once per channel; an
+  answer then refused as a reply is posted on its own, naming the member it answers,
+  because it was paid for. The message carries a nonce
+  Discord enforces, so a send that got no answer is sent again without making a second
+  message.
 - **An answer says where it cannot be replied to.** A slash command needs no channel
   permission, so `/judge` works in a channel the bot cannot see, and Discord never sends
   the bot a reply from there: no notice is possible, and nothing is logged. Every
   interaction carries the bot's permissions in its channel (`app_permissions`) and the
-  channel's kind. Where replies are on and the bot cannot see the channel or send in it,
-  a public `/judge` answer ends with a line saying so, `/help` names the missing
-  permissions in place of its paragraph on replying, and the first such answer in a
-  channel is a WARN (a thread counts as the channel it is in). Without *Embed Links* or
-  *Read Message History* alone a reply is answered, with less, so only the WARN is
-  given. A thread reads *Send Messages in Threads* and a channel *Send Messages*.
-  Permissions Discord did not send, or sent unreadably, are unknown and nothing is
-  said. It does not see a permission changed after the answer, a private
-  thread the bot is not in, or an application installed with its commands alone.
-  Rejected: asking Discord for the channel's permissions on each `/judge` (a request per
-  question, with the bot token, for what the interaction already says).
+  channel's kind. Where the bot lacks any of the five there, `/help` names the missing
+  permissions in place of its paragraphs on replying and asking by mention, the first
+  public answer in the channel is a WARN (a thread counts as the channel it is in), and
+  with replies on a public `/judge` answer ends with a line saying so. A thread reads *Send
+  Messages in Threads* and a channel *Send Messages*. Permissions Discord did not send,
+  or sent unreadably, are unknown and nothing is said. It does not see a permission
+  changed after the answer, a private thread the bot is not in, or an application
+  installed with its commands alone. Rejected: asking Discord for the channel's
+  permissions on each `/judge` (requests per question, with the bot token, for what the
+  interaction already says); and answering with less where only *Embed Links* or *Read
+  Message History* is missing (an answer without its citations, or one posted where
+  nothing shows the question it answers).
 - **Notices are limited, and can be replied to.** A reply that is not answered (no text,
   too long, the conversation full, busy, the allowance used up) gets a note, which on a
   message can only be public. A member is sent three a minute and none past that. The
@@ -2501,3 +2514,58 @@ page cannot (a call older than the feed's window cannot be replied to there).
   enabled it makes Discord refuse the connection.
 - *Storing the citations a reply inherited.* They would be shown twice, and the copy
   would have to be kept in step with a retirement of the call that made them.
+
+## D49. Questions by mention
+
+A message that names the bot is a question, answered under the message.
+`DISCORD_MENTIONS` turns it on or off; unset, it follows replies (D48).
+
+- **A question like `/judge`'s.** Public, stored as a first call (depth 1), read with the
+  channel's earlier questions, counted against the asker's allowance, and rated: the
+  answer carries the rating buttons a reply's does not. Where replies are on, a reply to
+  it continues the conversation.
+- **Naming is in the text, and a mention to Discord.** The message has `<@id>` written
+  in it, outside code, and its `mentions` list the bot. The ping a Discord reply gives
+  the author it replies to is in `mentions` and not in the text, so replying to one of
+  the bot's messages does not ask a question. The id written as code (between backticks)
+  is text Discord reads no mention in. A message that both replies to an answer and
+  names the bot is a reply where replies are on, and a question otherwise. A mention of
+  the bot's role, which has the bot's name, is not one of the bot: Discord sends no text
+  for it.
+- **No privileged intent.** Discord sends the text of a message that mentions the bot
+  whatever the application's intents. The bot asks for the server's messages when
+  replies or mentions are on, and for every message's text only on replies' account.
+- **The setting defaults to replies.** An operator who turned replies on has already
+  chosen that the bot is sent messages, answers in channels and spends on them, with the
+  same five permissions. `true` allows mentions without replies, and `false` replies
+  without mentions.
+- **Nothing restated.** The answer is posted in reply to the asker's message, which
+  Discord shows above it. A "did you mean…?" prompt still restates the question, because
+  the click reads it back from the message, and the answer the prompt is edited into
+  keeps the restatement.
+- **The reply path's delivery.** One claim per message (`reply_claims`), nothing run
+  unless the bot holds all five permissions in the channel (D48), an enforced nonce, and
+  notices limited per member. With `DISCORD_INTERACTIONS=http` the message-only
+  connection opens when either is on.
+- **Where the bot's role can post, not where commands are allowed.** A server's limits
+  on the commands (*Integrations*: channels, roles, members) and a registration in one
+  server (`GUILD_ID`) are Discord's rules for interactions, and a message is not one.
+  A server that has the bot has asked for its answers, and its admins decide where by
+  the channels the bot holds the five permissions in (in most servers `@everyone` has
+  them, so that is every channel until one denies the bot). A reply is the same.
+  The allowance per member, the concurrency limit and the spend cap bound both.
+
+What it does not do: answer privately (a message has no private response, and
+`/judge-private` stays); read the message a mention replies to (Discord does not send its
+text without the privileged intent); or tell a casual mention from a question before the
+extraction call, which answers one as out of scope.
+
+**Rejected:**
+
+- *On for every instance.* The bot would ask every server for its messages by default,
+  and answer and spend in channels where nobody chose that: the permissions it needs are
+  `@everyone`'s in most servers.
+- *No setting, tied to replies alone.* Mentions without replies and replies without
+  mentions are both reasonable, and the setting stores nothing.
+- *The reply ping as a mention.* With replies off, every reply to one of the bot's
+  messages would be a new question.

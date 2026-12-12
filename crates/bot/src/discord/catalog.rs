@@ -16,7 +16,7 @@
 
 use std::{fmt, time::Duration};
 
-use super::permissions::Needed;
+use super::permissions::{Answered, Needed};
 
 use judge_core::{Confidence, Fault, FeedbackCategory, Forgotten, Locale, Score, locale::Catalogs};
 
@@ -204,16 +204,20 @@ pub struct Messages {
     /// `/help`'s paragraph on replying, shown where replies are on, given
     /// how many messages a conversation may hold (`JUDGE_REPLY_DEPTH`).
     pub help_replies: fn(u8) -> String,
-    /// `/help`'s paragraph on replying where the bot could not answer one:
-    /// replies are on, but in the channel `/help` was used in the bot lacks
+    /// `/help`'s paragraph in place of those on replying and on asking by
+    /// mention, where the bot could answer neither: the instance answers
+    /// what is given, but in the channel `/help` was used in the bot lacks
     /// the permissions named ([`Self::reply_permission`]).
-    pub help_replies_not_here: fn(&[&str]) -> String,
-    /// A permission the bot needs to answer a reply, as Discord's server
+    pub help_messages_not_here: fn(Answered, &[&str]) -> String,
+    /// A permission the bot needs to answer a message, as Discord's server
     /// settings name it.
     pub reply_permission: fn(Needed) -> &'static str,
     /// The line under a `/judge` answer posted where the bot could not
     /// answer a reply to it.
     pub replies_not_here: &'static str,
+    /// What a reply or a question by mention is told in a channel where the
+    /// bot lacks the permissions named, when it may still send there.
+    pub messages_not_here: fn(&[&str]) -> String,
     /// A reply that arrived with no text, where the bot is sent a message's
     /// text only when the message mentions it: the mention was off, or there
     /// was nothing but an attachment.
@@ -222,6 +226,13 @@ pub struct Messages {
     pub reply_empty: &'static str,
     /// A reply over the question limit, given it.
     pub reply_too_long: fn(usize) -> String,
+    /// A message that names the bot and says nothing else, where questions
+    /// are asked that way.
+    pub mention_empty: &'static str,
+    /// A question asked by mention over the question limit, given it.
+    pub mention_too_long: fn(usize) -> String,
+    /// `/help`'s line on asking by mention, shown where that is on.
+    pub help_mentions: &'static str,
     /// `/help`'s closing paragraph: AI-generated, unofficial.
     pub help_disclaimer: &'static str,
     /// `/help`'s data section heading.
@@ -541,7 +552,7 @@ it, and it is stored for the operator only.\n\n\
 It also removes the text of your private and failed questions.",
     help_receives: "- The bot reads nothing else. It receives only its own commands, buttons and forms.",
     help_receives_replies: "- Discord also sends the bot the messages of channels it can see. It reads one \
-only when it is a reply to one of its answers, and stores nothing of the rest.",
+only when it mentions the bot or replies to one of its answers, and stores nothing of the rest.",
     help_feed: "**The feed.** A `/judge` question may be listed with its answer on this instance's public \
 web feed, with your username or as anonymous once you use `/forget`. `/judge-private` questions are never \
 listed, and the channel and server are never shown.",
@@ -553,23 +564,43 @@ answers in a conversation. A reply is stored and listed like a `/judge` question
 if the original answer was wrong, rate that answer."
         )
     },
-    help_replies_not_here: |lacking| {
+    help_messages_not_here: |answered, lacking| {
         let list = lacking
             .iter()
             .fold(String::new(), |list, p| list + "\n- " + p);
+        let (heading, what) = match answered {
+            Answered::Replies(_) => ("Replies", "a reply to one of my answers"),
+            Answered::Mentions => ("Mention", "a question that mentions me"),
+            Answered::Both(_) => (
+                "Messages",
+                "a question that mentions me or a reply to one of my answers",
+            ),
+        };
         format!(
-            "**Replies.** I can't answer a reply in this channel. I'm missing these permissions \
-here:{list}\nA server admin can grant them. Where I have them, reply to one of my answers to ask a \
-follow-up."
+            "**{heading}.** I can't answer {what} in this channel. I'm missing these permissions \
+here:{list}\nA server admin can grant them. `/judge` does not need them."
         )
     },
     reply_permission: Needed::name,
     replies_not_here: "I can't answer replies in this channel. /help says why.",
+    messages_not_here: |lacking| {
+        format!(
+            "I can't answer a message in this channel. I'm missing these permissions here: {}. A server \
+admin can grant them. `/judge` does not need them.",
+            lacking.join(", ")
+        )
+    },
     reply_unread: "I couldn't read any text in your reply. If you wrote some, Discord only shows it to me \
 when the reply mentions me: leave the @ mention on (the **@ON** toggle beside the reply box) and send \
 it again.",
     reply_empty: "Your reply has no text for me to answer. Reply with your question in words.",
     reply_too_long: |n| format!("That reply is too long for me. Keep it under {n} characters."),
+    mention_empty: "Ask me a rules question in the same message as the mention, or use `/judge`.",
+    mention_too_long: |n| {
+        format!("That question is too long for me. Keep it under {n} characters.")
+    },
+    help_mentions: "**Mention.** In a server, mention me in a message with your question to ask it there. \
+It is stored and listed like a `/judge` question.",
     help_disclaimer: "Answers are AI-generated, so verify anything important with a human judge. Unofficial \
 Fan Content under the Fan Content Policy, not endorsed by Wizards of the Coast. Card data from Scryfall.",
     data_heading: "**Data.**",
@@ -758,12 +789,23 @@ pub const STUB: Messages = Messages {
     help_receives_replies: "⟦help_receives_replies⟧",
     help_feed: "⟦help_feed⟧",
     help_replies: |n| format!("⟦help_replies {n}⟧"),
-    help_replies_not_here: |lacking| format!("⟦help_replies_not_here {}⟧", lacking.join(" ")),
+    help_messages_not_here: |answered, lacking| {
+        format!(
+            "⟦help_messages_not_here {} {} {}⟧",
+            answered.replies().is_some(),
+            answered.mentions(),
+            lacking.join(" ")
+        )
+    },
     reply_permission: |_| "⟦reply_permission⟧",
     replies_not_here: "⟦replies_not_here⟧",
+    messages_not_here: |lacking| format!("⟦messages_not_here {}⟧", lacking.join(" ")),
     reply_unread: "⟦reply_unread⟧",
     reply_empty: "⟦reply_empty⟧",
     reply_too_long: |n| format!("⟦reply_too_long {n}⟧"),
+    mention_empty: "⟦mention_empty⟧",
+    mention_too_long: |n| format!("⟦mention_too_long {n}⟧"),
+    help_mentions: "⟦help_mentions⟧",
     help_disclaimer: "⟦help_disclaimer⟧",
     data_heading: "⟦data_heading⟧",
     data_unknown: "⟦data_unknown⟧",

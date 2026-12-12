@@ -70,7 +70,7 @@ short versions of the model, web and API material and links to those pages.
 `npm --prefix site run build` runs the sync first. `publish-docs.yml` deploys `site/dist`
 to GitHub Pages on pushes touching the sources.
 
-`docs/` holds five files: `ARCHITECTURE.md` (what exists), `DECISIONS.md` (why, D1–D48),
+`docs/` holds five files: `ARCHITECTURE.md` (what exists), `DECISIONS.md` (why, D1–D49),
 `PROVIDERS.md` (the model-provider reference), `DEPLOYMENT.md`, `EXPLAINER.md`. Retired
 proposals live in git history only.
 
@@ -183,7 +183,7 @@ waited out (`MAX_RETRY_WAIT` 10 s, `patient()` 90 s for the emoji upload) and no
 else is retried, errors are `without_url` and redirects are off, and the bot routes
 learn the application id (`ensure_application_id`). `discord::shard::run` is the
 gateway connection: the `Intents` its caller names (none, or `GUILD_MESSAGES` with
-replies on, below), `READY`, `INTERACTION_CREATE` and then `MESSAGE_CREATE` only, heartbeat with
+replies or questions by mention on, below), `READY`, `INTERACTION_CREATE` and then `MESSAGE_CREATE` only, heartbeat with
 jitter (a missed ACK closes 4000 and resumes), resume on `resume_gateway_url`, op 9 /
 4007 / 4009 re-identify, 4004 and 4010–4014 fatal, the session-start limit waited out,
 rustls 0.23 with an explicit `aws-lc-rs` provider and webpki roots (two providers are in the
@@ -243,8 +243,8 @@ deletes the caller's ratings with their reasons and feedback-queue items (`feedb
   category in `ids::FormId`. Every initial response goes through `respond` or
   `Reply` (`ack.sent()`).
 - **Interactions over HTTP** (`DISCORD_INTERACTIONS=http`, `discord::Delivery`, D30):
-  no gateway for interactions, no lease (with replies on, a message-only connection:
-  Replies, below). `serve` reads the application (`GET /applications/@me`,
+  no gateway for interactions, no lease (with replies or mentions on, a message-only
+  connection: Replies, below). `serve` reads the application (`GET /applications/@me`,
   retried) for its id and `verify_key`, registers, starts `symbols::watch` and opens
   `endpoint::Interactions`, served at `endpoint::PATH` by `judge_api::discord` (on the
   network roles' listener, or `Listening::interactions_only` on `API_ADDR` when
@@ -892,17 +892,43 @@ Key cross-file facts that aren't obvious from any one file:
     application's flags carry it (`gateway_intents`, an ERROR otherwise: an intent
     Discord has not granted closes the connection for good, 4014). `on_message` checks
     availability before any table (a closed process leaves the reply to an open one),
-    claims, then triggers typing: a 403 there ends it unrun. The answer is posted with
-    `Rest::create_message` (bot token, channel permissions, enforced nonce; unthreaded
-    when replying is refused), no rating buttons. Notices (`Outgoing::text`) are
-    limited per member (`NOTICE_LIMIT`) and remembered as showing the call replied to.
-    A reply from a channel the bot cannot see never arrives, so `discord::permissions`
-    reads `app_permissions` and the channel's kind off each interaction (`Base`):
-    `Replies::NotHere` (a permission that `Needed::blocks` is missing) puts a line
-    under a public `/judge` answer (`Outgoing::noting`) and changes `/help`'s
-    paragraph. `Data::warn_replies` is a WARN once per channel (a thread as its
-    parent) for that, and for a reply answered with less (`Replies::On { lesser }`: no
-    Embed Links or Read Message History). Unreadable or absent permissions say nothing.
+    claims, then checks the bot's permissions in the channel. The answer is posted with
+    `Rest::create_message` (bot token, enforced nonce), no rating buttons. Notices
+    (`Outgoing::text`) are limited per member (`NOTICE_LIMIT`) and remembered as showing
+    the call replied to.
+  - **A message is answered only with all five permissions** (`discord::permissions`,
+    `Needed::ALL`; replies and mentions alike). A message carries none, so
+    `Data::lacking_in` works them out as Discord does (`Permissions::in_channel`: `GET`
+    the channel, the server's roles and the bot's member; a thread takes its parent's
+    overwrites), each read kept for `PERMISSIONS_FOR` (1 min; `Kept`, per server and
+    per channel). Lacking any, `Data::refuse_here` runs nothing: a notice in the
+    channel unless `Needed::silences` (no view or send), on its own with the member
+    named when Read Message History is the one missing
+    (`ChannelMessage::on_its_own`), and `Data::warn_unanswerable` once per channel
+    (a thread as its parent). Unreadable permissions go on to the typing check (a 403
+    ends it unrun, a WARN once per channel; skipped for a message with no text or too
+    much, which gets a note) and `post`'s fallback, which names the member too. Each interaction also carries
+    `app_permissions` and the channel's kind (`Base`): `Hears::at` over
+    `Answered::{Replies, Mentions, Both}` gives `Hears::NotHere`, which changes
+    `/help`'s paragraph, logs the same WARN and, with replies on, puts a line under a
+    public `/judge` answer (`Outgoing::noting`). Absent permissions say nothing.
+- **Questions by mention** (D49, `DISCORD_MENTIONS`, `discord::Mentions`: unset follows
+  replies). `message::hear` returns a `Heard` with `reply` (the bot's message replied
+  to) and `mentioned` (`<@id>` written in the text and the bot in the message's
+  `mentions`; a reply's ping is not that, nor is the id written as code,
+  `message::outside_code`).
+  `Data::on_message` answers a reply to a stored call first, where replies are on;
+  else, where `Data::mentions`, a message that names the bot as a `/judge` question:
+  `answer_mention` → `Data::ask(.., Layout::UnderQuestion)`, the flow `/judge` runs
+  through `Data::answer` (`Layout::Restated`, plus the permission note). Depth 1,
+  public, rated (`Outgoing::under`), the claim, permission check, nonce and notice
+  limit of a reply. A server's command restrictions and `GUILD_ID` do not bound it: it
+  is answered wherever the bot's role holds the five permissions (D49). A pick prompt
+  always restates (the click reads it back). `Config::intents`
+  asks for `GUILD_MESSAGES` when either is on (`Data::hears_messages`), and
+  `MESSAGE_CONTENT` only with replies. `/help` is body, mention and reply paragraphs,
+  disclaimer; then data, storage, licence (the licence a third message where the
+  second would pass 2000 characters).
 - **Agent sessions are the pipeline in pull mode, with the same validation.**
   - `judge_bot::session` (`Session`/`Stage` machine, `Sessions` over `PgSessionStore`,
     table `agent_sessions`) hands an outside agent the extraction prompt, then the
@@ -1131,6 +1157,7 @@ in `env::VARS` as `secret(...)` and in that test's `SECRETS`. The editor's check
   scheduled refresh).
 - `JUDGE_REPLY_DEPTH` (unset/`1` = replies off, `1..=10`, validated at `Config` load;
   D48) and, read only with it, `DISCORD_MESSAGE_CONTENT` (default false).
+- `DISCORD_MENTIONS` (`true`/`false`; unset = as replies are; D49).
 - `JUDGE_FEED` (default on), `JUDGE_FEED_DAYS` (unset/`0` = no window, `1..=3650`),
   validated at `Config` load (D36).
 - `JUDGE_CALL_RETENTION_DAYS` (unset/`0` = keep, `1..=3650`, validated at `Config`

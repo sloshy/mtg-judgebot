@@ -6,8 +6,9 @@
 //!   (`/webhooks/{application}/{token}…`). The token in the path is the
 //!   credential, so these send no bot token, and Discord counts them apart
 //!   from the bot's global limit.
-//! * The bot's: the application, its emoji, the command registration and a
-//!   server's roles, sent with `Authorization: Bot …`.
+//! * The bot's: the application, its emoji, the command registration, a
+//!   server's roles, a member's and a channel, sent with
+//!   `Authorization: Bot …`.
 //!
 //! A 429 is waited out and sent again ([`RETRIES`], each wait at most
 //! [`MAX_RETRY_WAIT`]): Discord refused it unprocessed. Nothing else is
@@ -22,9 +23,12 @@ use judge_llm::ApiKey;
 use reqwest::{Method, StatusCode};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use super::wire::{
-    ApplicationId, Body, ChannelId, ChannelMessage, CommandDef, Created, EmojiId, GuildId,
-    InteractionId, MessageId, Response, RoleId, Token,
+use super::{
+    permissions::Permissions,
+    wire::{
+        ApplicationId, Body, ChannelId, ChannelMessage, CommandDef, Created, EmojiId, GuildId,
+        InteractionId, MessageId, OverwriteId, Response, RoleId, Token, UserId,
+    },
 };
 
 /// Discord's API, version 10.
@@ -117,10 +121,49 @@ pub struct Emoji {
 /// A server role.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct Role {
-    /// Its id.
+    /// Its id. The `@everyone` role's is the server's.
     pub id: RoleId,
     /// Its name.
     pub name: String,
+    /// What it grants across the server.
+    #[serde(default)]
+    pub permissions: Permissions,
+}
+
+/// A member of a server, as far as the bot reads one: the roles they hold,
+/// without `@everyone`.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct GuildMember {
+    /// Their roles.
+    #[serde(default)]
+    pub roles: Vec<RoleId>,
+}
+
+/// A channel or a thread, as far as the bot reads one: what its own
+/// permissions there are worked out from.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct Channel {
+    /// Its type (10 to 12 are threads).
+    #[serde(rename = "type")]
+    pub kind: u64,
+    /// The channel a thread is in, or a channel's category.
+    #[serde(default)]
+    pub parent_id: Option<ChannelId>,
+    /// The exceptions it makes to the server's permissions. A thread has
+    /// none of its own: its channel's apply.
+    #[serde(default)]
+    pub permission_overwrites: Vec<ChannelOverwrite>,
+}
+
+/// One of a channel's exceptions to the server's permissions.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+pub struct ChannelOverwrite {
+    /// The role or the member it is for.
+    pub id: OverwriteId,
+    /// What it grants there.
+    pub allow: Permissions,
+    /// What it takes away there.
+    pub deny: Permissions,
 }
 
 /// Who a request is sent as.
@@ -460,6 +503,38 @@ impl Rest {
         )
         .await
     }
+
+    /// A member of a server: the bot itself, for the roles it holds there.
+    ///
+    /// # Errors
+    /// [`RestError`].
+    pub async fn guild_member(
+        &self,
+        guild: GuildId,
+        user: UserId,
+    ) -> Result<GuildMember, RestError> {
+        self.json(
+            Method::GET,
+            &format!("/guilds/{guild}/members/{user}"),
+            Auth::Bot,
+            None::<&()>,
+        )
+        .await
+    }
+
+    /// A channel or a thread.
+    ///
+    /// # Errors
+    /// [`RestError`]: a 403 where the bot cannot see it.
+    pub async fn channel(&self, channel: ChannelId) -> Result<Channel, RestError> {
+        self.json(
+            Method::GET,
+            &format!("/channels/{channel}"),
+            Auth::Bot,
+            None::<&()>,
+        )
+        .await
+    }
 }
 
 /// A path with its ids and tokens left out, for a log line.
@@ -690,6 +765,78 @@ mod tests {
             err.as_deref(),
             Some("Discord answered 404: Unknown interaction (10062)")
         );
+        Ok(())
+    }
+
+    /// What the bot's permissions in a channel are worked out from, read as
+    /// Discord sends it: permissions as decimal strings, a thread with no
+    /// overwrites of its own.
+    #[tokio::test]
+    async fn a_channel_its_roles_and_a_member_are_read() -> anyhow::Result<()> {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/channels/300"))
+            .and(header("authorization", "Bot bot-secret"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": "300", "type": 0, "guild_id": "3", "parent_id": null, "name": "rules",
+                "permission_overwrites": [
+                    { "id": "3", "type": 0, "allow": "0", "deny": "65536" },
+                    { "id": "42", "type": 1, "allow": "65536", "deny": "0" },
+                ],
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/channels/301"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({ "id": "301", "type": 11, "parent_id": "300" })),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/guilds/3/roles"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                { "id": "3", "name": "@everyone", "permissions": "3072" },
+                { "id": "6", "name": "Judge", "permissions": "8" },
+            ])))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/guilds/3/members/42"))
+            .and(header("authorization", "Bot bot-secret"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "user": { "id": "42", "username": "judgebot" }, "roles": ["6"], "nick": null,
+            })))
+            .mount(&server)
+            .await;
+        let r = rest(&server);
+        let channel = r.channel(id(300)).await?;
+        assert_eq!((channel.kind, channel.parent_id), (0, None));
+        assert_eq!(
+            channel.permission_overwrites,
+            [
+                ChannelOverwrite {
+                    id: id(3),
+                    allow: Permissions::from_bits(0),
+                    deny: Permissions::from_bits(65536),
+                },
+                ChannelOverwrite {
+                    id: id(42),
+                    allow: Permissions::from_bits(65536),
+                    deny: Permissions::from_bits(0),
+                },
+            ]
+        );
+        let thread = r.channel(id(301)).await?;
+        assert_eq!((thread.kind, thread.parent_id), (11, Some(id(300))));
+        assert_eq!(thread.permission_overwrites, []);
+        let roles = r.guild_roles(id(3)).await?;
+        assert_eq!(
+            roles.iter().map(|r| r.permissions).collect::<Vec<_>>(),
+            [Permissions::from_bits(3072), Permissions::from_bits(8)]
+        );
+        assert_eq!(r.guild_member(id(3), id(42)).await?.roles, [id(6)]);
         Ok(())
     }
 

@@ -1,8 +1,8 @@
 //! The Discord gateway connection: one shard, the [`Intents`] its caller
-//! names (none, unless replies are on), no cache and no compression, acting
-//! on three dispatches only (`READY`, `INTERACTION_CREATE` and, with
-//! [`Intents::GUILD_MESSAGES`], `MESSAGE_CREATE`). [`run`] keeps it up until
-//! it is told to stop.
+//! names (none, unless replies or questions by mention are on), no cache and
+//! no compression, acting on three dispatches only (`READY`,
+//! `INTERACTION_CREATE` and, with [`Intents::GUILD_MESSAGES`],
+//! `MESSAGE_CREATE`). [`run`] keeps it up until it is told to stop.
 //!
 //! **Connecting.** [`Connect::Discover`] asks `GET /gateway/bot` for the URL
 //! and the session start limit before each fresh identify (never before a

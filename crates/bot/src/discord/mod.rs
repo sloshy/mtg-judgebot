@@ -70,7 +70,7 @@ pub mod symbols;
 pub mod wire;
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     num::{NonZeroU32, NonZeroU64},
     sync::{
         Arc, Mutex, OnceLock,
@@ -106,7 +106,7 @@ use feedback::FormProblem;
 use ids::{ButtonAction, ByteSpan, FormId, Pick, Retry};
 use judge_core::feedback::BadText;
 use mana::{SharedSymbols, SymbolTable};
-use permissions::Replies;
+use permissions::{Answered, Hears, Needed, Permissions, Place};
 use pick::Digest;
 use render::{PickPrompt, RetryPrompt};
 use reply::{Ack, Message, Reply};
@@ -116,6 +116,27 @@ use wire::{
     GuildId, IncomingMessage, Interaction, Member, MessageId, ModalInteraction, Response, Row,
     Style, UserId,
 };
+
+/// How a question's answer is laid out ([`Data::ask`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Layout {
+    /// With the question restated above it (`<@asker> asked: …`): an
+    /// interaction's response does not show what was asked.
+    Restated,
+    /// Under the asker's own message, which Discord shows: a question
+    /// asked by mention.
+    UnderQuestion,
+}
+
+impl Layout {
+    /// How the question was asked, for the log.
+    const fn asked_by(self) -> &'static str {
+        match self {
+            Self::Restated => "command",
+            Self::UnderQuestion => "mention",
+        }
+    }
+}
 
 /// What a reply was answered with ([`Data::answer_reply`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,18 +157,27 @@ enum Replied {
 /// Post `message` to `channel`, trying again where that can help: on its
 /// own when replying is refused (replying needs Read Message History, which
 /// sending does not), and once more after no answer or a failure of
-/// Discord's, which the message's nonce makes safe. At most four sends.
+/// Discord's, which the message's nonce makes safe. At most three sends.
+///
+/// A message is answered only where the bot was found to hold every
+/// permission ([`Data::lacking_in`]), so a refused reply means they could
+/// not be read, or changed since: what was run is posted all the same,
+/// naming `to`, the member whose message it answers
+/// ([`ChannelMessage::on_its_own`]).
 async fn post(
     rest: &Rest,
     channel: wire::ChannelId,
     mut message: ChannelMessage,
+    to: UserId,
 ) -> Result<MessageId, RestError> {
     let mut resent = false;
     loop {
         match rest.create_message(channel, &message).await {
             Err(RestError::Status {
                 status: 400 | 403, ..
-            }) if message.message_reference.is_some() => message = message.unthreaded(),
+            }) if message.message_reference.is_some() => {
+                message = message.on_its_own(to, render::CONTENT_LIMIT);
+            }
             Err(RestError::Transport(_) | RestError::Status { status: 500.., .. }) if !resent => {
                 resent = true;
             }
@@ -156,12 +186,65 @@ async fn post(
     }
 }
 
-/// What the log says when a reply's answer cannot be posted.
-const POSTING_NEEDS: &str = "Replies need View Channels, Send Messages, Send Messages in Threads, \
-Embed Links and Read Message History for the bot in the channel";
+/// What the log says when a message's answer cannot be posted.
+const POSTING_NEEDS: &str = "Answering a message (a reply, or a question by mention) needs View \
+Channels, Send Messages, Send Messages in Threads, Embed Links and Read Message History for the bot \
+in the channel";
 
-/// The most channels [`Data::warn_replies`] keeps, and so logs.
+/// The most channels [`Data::warn_unanswerable`] keeps, and so logs.
 const UNANSWERABLE_CHANNELS: usize = 1000;
+
+/// How long what the bot's permissions are worked out from
+/// ([`Data::lacking_in`]) stands, once read from Discord: a server's roles
+/// with the bot's own, and a channel. Requests to Discord otherwise, for
+/// every message sent the bot's way. Short, so that a server admin who
+/// grants what was missing sees it work within the minute.
+const PERMISSIONS_FOR: Duration = Duration::from_mins(1);
+
+/// The most servers, and the most channels, kept at once ([`Kept`]). Past
+/// it the record is emptied.
+const KEPT_MOST: usize = 1000;
+
+/// What was read from Discord lately, by what it is about, each for
+/// [`PERMISSIONS_FOR`].
+#[derive(Debug)]
+struct Kept<K, V>(Mutex<HashMap<K, (Instant, V)>>);
+
+impl<K, V> Default for Kept<K, V> {
+    fn default() -> Self {
+        Self(Mutex::default())
+    }
+}
+
+impl<K: Eq + std::hash::Hash, V: Clone> Kept<K, V> {
+    /// What is kept for `key`, unless it is too old at `now`.
+    fn get(&self, key: &K, now: Instant) -> Option<V> {
+        let kept = self.0.lock().ok()?;
+        kept.get(key)
+            .filter(|(at, _)| now.saturating_duration_since(*at) < PERMISSIONS_FOR)
+            .map(|(_, value)| value.clone())
+    }
+
+    /// Keep `value` for `key`, read at `now`. A poisoned lock keeps
+    /// nothing: the next message reads it again.
+    fn put(&self, key: K, now: Instant, value: V) {
+        if let Ok(mut kept) = self.0.lock() {
+            if kept.len() >= KEPT_MOST {
+                kept.clear();
+            }
+            kept.insert(key, (now, value));
+        }
+    }
+}
+
+/// The bot's standing in a server: what its permissions there start from.
+#[derive(Clone, Debug)]
+struct Standing {
+    /// Every role of the server, with what it grants.
+    roles: Vec<(u64, Permissions)>,
+    /// The roles the bot holds.
+    held: Vec<u64>,
+}
 
 /// How often the typing indicator is renewed while a reply is answered:
 /// Discord shows it for ten seconds.
@@ -214,6 +297,54 @@ pub struct Config {
     /// the application in the Developer Portal first. Read only where
     /// replies are on (`JUDGE_REPLY_DEPTH`).
     pub message_content: bool,
+    /// Whether a question may be asked by mentioning the bot
+    /// (`DISCORD_MENTIONS`).
+    pub mentions: Mentions,
+}
+
+/// Whether a message that names the bot is answered as a question
+/// (`DISCORD_MENTIONS`, D49).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mentions {
+    /// Unset: as replies are. An operator who turned replies on has the bot
+    /// reading messages and answering them already.
+    #[default]
+    AsReplies,
+    /// Answered, with replies on or off.
+    On,
+    /// Not answered, with replies on or off.
+    Off,
+}
+
+impl Mentions {
+    /// The variable.
+    pub const ENV: &'static str = "DISCORD_MENTIONS";
+
+    /// Read [`Self::ENV`]'s value.
+    ///
+    /// # Errors
+    /// A value that is neither true nor false.
+    pub fn parse(value: Option<&str>) -> anyhow::Result<Self> {
+        match value {
+            None => Ok(Self::AsReplies),
+            Some("true" | "1" | "yes" | "on") => Ok(Self::On),
+            Some("false" | "0" | "no" | "off") => Ok(Self::Off),
+            Some(other) => anyhow::bail!(
+                "{} must be true or false (unset: as replies are), got {other:?}",
+                Self::ENV
+            ),
+        }
+    }
+
+    /// Whether they are answered on an instance whose replies are `replies`.
+    #[must_use]
+    pub const fn answered(self, replies: ReplyDepth) -> bool {
+        match self {
+            Self::AsReplies => replies.enabled(),
+            Self::On => true,
+            Self::Off => false,
+        }
+    }
 }
 
 /// How Discord delivers this application's interactions: one way or the
@@ -372,6 +503,7 @@ impl Config {
                 Self::MESSAGE_CONTENT_ENV
             ),
         };
+        let mentions = Mentions::parse(var(Mentions::ENV).as_deref())?;
         Ok(Self {
             token,
             guild_id,
@@ -382,19 +514,21 @@ impl Config {
             user_limit,
             interactions,
             message_content,
+            mentions,
         })
     }
 
     /// What the gateway connection asks Discord to send: nothing beyond
-    /// interactions unless replies are on, then the server messages a
-    /// reply arrives as, with every message's text only if the operator
-    /// asked for it.
+    /// interactions unless replies or questions by mention are on, then the
+    /// server messages both arrive as. Every message's text only if the
+    /// operator asked for it and replies are on: a message that names the
+    /// bot always comes with its text.
     #[must_use]
     pub const fn intents(&self, replies: ReplyDepth) -> shard::Intents {
-        if !replies.enabled() {
+        if !replies.enabled() && !self.mentions.answered(replies) {
             return shard::Intents::NONE;
         }
-        if self.message_content {
+        if self.message_content && replies.enabled() {
             shard::Intents::GUILD_MESSAGES.with(shard::Intents::MESSAGE_CONTENT)
         } else {
             shard::Intents::GUILD_MESSAGES
@@ -440,11 +574,18 @@ pub struct Data {
     public_feedback: bool,
     /// How long a conversation of replies may be (`JUDGE_REPLY_DEPTH`).
     reply_depth: ReplyDepth,
+    /// Whether a message that names the bot is answered as a question
+    /// ([`Mentions::answered`]).
+    mentions: bool,
     /// The channels already logged as ones where the bot lacks permissions
-    /// for replies ([`Data::warn_replies`]), so each is a WARN once per
-    /// process. With whether a reply is answered there: the two warnings
-    /// are different news, and a channel and its threads may get one each.
-    unanswerable: Mutex<HashSet<(wire::ChannelId, bool)>>,
+    /// to answer a message ([`Data::warn_unanswerable`]), so each is a WARN
+    /// once per process.
+    unanswerable: Mutex<HashSet<wire::ChannelId>>,
+    /// The bot's standing in the servers messages came from lately, and
+    /// those channels, with the channels their threads are in
+    /// ([`Data::lacking_in`]).
+    standing: Kept<GuildId, Standing>,
+    channels: Kept<wire::ChannelId, rest::Channel>,
     /// The bot's own user id, from the gateway's `READY`: a reply is one to
     /// a message of this user's. Unset until a connection is ready, and
     /// messages are only delivered after that.
@@ -505,7 +646,10 @@ impl Data {
             feed,
             public_feedback,
             reply_depth: serving.judge().reply_depth(),
+            mentions: cfg.mentions.answered(serving.judge().reply_depth()),
             unanswerable: Mutex::default(),
+            standing: Kept::default(),
+            channels: Kept::default(),
             me: OnceLock::new(),
             reads_all_text: AtomicBool::new(false),
             notices: Cooldowns::new(NOTICE_LIMIT),
@@ -522,74 +666,220 @@ impl Data {
         }
     }
 
-    /// What to say about replying where `from` was used: whether the bot
-    /// could answer a reply to a message posted there, by the permissions
-    /// Discord says it holds ([`permissions`]).
-    fn replies_at(&self, from: &Base) -> Replies {
-        Replies::at(
-            self.reply_depth,
+    /// Whether the bot answers any message: a reply, or a question asked by
+    /// mention. It asks Discord for messages only then.
+    const fn hears_messages(&self) -> bool {
+        self.reply_depth.enabled() || self.mentions
+    }
+
+    /// Which of a channel's messages this instance answers, if any.
+    const fn answered(&self) -> Option<Answered> {
+        Answered::of(self.reply_depth, self.mentions)
+    }
+
+    /// What to say about messages to the bot where `from` was used: whether
+    /// it could answer a reply or a question by mention posted there, by
+    /// the permissions Discord says it holds ([`permissions`]).
+    fn hears_at(&self, from: &Base) -> Hears {
+        Hears::at(
+            self.answered(),
             from.guild_id.is_some(),
             from.app_permissions,
             from.place,
         )
     }
 
-    /// Log, once per channel, that an answer was posted where a reply to it
-    /// would go unanswered, or be answered with less: the operator's only
-    /// sign of the first, since Discord does not send the bot a reply from
-    /// a channel it cannot see. A thread counts as the channel it is in,
-    /// whose permissions it takes. `true` when this call logged it.
-    fn warn_replies(&self, from: &Base, replies: &Replies) -> bool {
-        let (lacking, answered): (Vec<&str>, bool) = match replies {
-            Replies::NotHere(lacking) => (lacking.iter().map(|p| p.name()).collect(), false),
-            Replies::On { lesser, .. } if !lesser.is_empty() => {
-                (lesser.iter().map(|p| p.name()).collect(), true)
-            }
-            Replies::Off | Replies::On { .. } => return false,
-        };
-        let Some(channel) = from.thread_parent.or(from.channel_id) else {
+    /// Note `channel` as one logged for answering no message, and say how
+    /// many now are. `None` when it was logged before, and where no more
+    /// is to be said: more channels than are worth listing, or a poisoned
+    /// lock.
+    fn first_logged(&self, channel: wire::ChannelId) -> Option<usize> {
+        self.unanswerable.lock().map_or(None, |mut seen| {
+            (seen.len() < UNANSWERABLE_CHANNELS && seen.insert(channel)).then(|| seen.len())
+        })
+    }
+
+    /// Log, once per channel, that a message to the bot gets no answer in
+    /// `channel` for want of `lacking`: learned `from` a command answered
+    /// there, or a message that arrived from it. For a channel the bot
+    /// cannot see it is the operator's only sign, since Discord does not
+    /// send the bot a message from one. A thread is passed as the channel
+    /// it is in, whose permissions it takes. `true` when this call logged
+    /// it.
+    fn warn_unanswerable(
+        &self,
+        guild: Option<GuildId>,
+        channel: wire::ChannelId,
+        lacking: &NonEmpty<Needed>,
+        from: &'static str,
+    ) -> bool {
+        let Some(listed) = self.first_logged(channel) else {
             return false;
         };
-        // A poisoned lock, or more channels than are worth listing: say no more.
-        let listed = self.unanswerable.lock().map_or(None, |mut seen| {
-            (seen.len() < UNANSWERABLE_CHANNELS && seen.insert((channel, answered)))
-                .then(|| seen.len())
-        });
-        let Some(listed) = listed else {
-            return false;
-        };
-        let guild = from.guild_id.map(GuildId::get);
-        let lacking = lacking.join(", ");
-        if answered {
-            tracing::warn!(
-                ?guild,
-                %channel,
-                lacking,
-                "answered /judge in a channel where a reply is answered with less: the bot \
-                 lacks permissions there (no citations without Embed Links; not posted under \
-                 the reply without Read Message History). {POSTING_NEEDS}"
-            );
-        } else {
-            tracing::warn!(
-                ?guild,
-                %channel,
-                lacking,
-                "answered /judge in a channel where a reply would get no answer: the bot \
-                 lacks permissions there. {POSTING_NEEDS}"
-            );
-        }
+        let guild = guild.map(GuildId::get);
+        let lacking = lacking
+            .iter()
+            .map(|p| p.name())
+            .collect::<Vec<_>>()
+            .join(", ");
+        tracing::warn!(
+            ?guild,
+            %channel,
+            lacking,
+            from,
+            "a message to the bot (a reply, or a question by mention) gets no answer in a \
+             channel: the bot lacks permissions there. {POSTING_NEEDS}"
+        );
         if listed == UNANSWERABLE_CHANNELS {
             tracing::warn!(
                 channels = listed,
-                "no further channel lacking the permissions for replies is logged until a restart"
+                "no further channel lacking the permissions to answer a message is logged until a restart"
             );
         }
         true
     }
 
-    /// Run the pipeline for `q`, asked through `from`, and build the reply:
-    /// answer with rating buttons, "did you mean…?" with pick buttons, or
-    /// an error message.
+    /// What the bot lacks in `channel` of what an answer to a message
+    /// needs, and the channel that decides it (the one a thread is in).
+    /// A message carries no permissions, so they are worked out as Discord
+    /// does ([`Permissions::in_channel`]) from the server's roles, the
+    /// bot's own and the channel's overwrites, each read from Discord and
+    /// kept for [`PERMISSIONS_FOR`]: a second channel of a server, or a
+    /// second thread of a channel, costs one request. `None` when they
+    /// cannot be read: nothing is then claimed about the channel.
+    async fn lacking_in(
+        &self,
+        rest: &Rest,
+        guild: GuildId,
+        channel: wire::ChannelId,
+        me: UserId,
+    ) -> Option<(Vec<Needed>, wire::ChannelId)> {
+        let now = Instant::now();
+        let read = async {
+            let (at, standing) = tokio::try_join!(
+                self.channel(rest, channel, now),
+                self.standing(rest, guild, me, now),
+            )?;
+            let place = Place::of(Some(at.kind));
+            // A thread has no overwrites: the channel it is in decides.
+            let (overwrites, decided_in) = match (place, at.parent_id) {
+                (Place::Thread, Some(parent)) => (
+                    self.channel(rest, parent, now).await?.permission_overwrites,
+                    parent,
+                ),
+                _ => (at.permission_overwrites, channel),
+            };
+            let overwrites: Vec<permissions::Overwrite> = overwrites
+                .iter()
+                .map(|o| permissions::Overwrite {
+                    id: o.id.get(),
+                    allow: o.allow,
+                    deny: o.deny,
+                })
+                .collect();
+            let granted = Permissions::in_channel(
+                guild.get(),
+                me.get(),
+                &standing.roles,
+                &standing.held,
+                &overwrites,
+            );
+            Ok::<_, RestError>((granted.lacking(place), decided_in))
+        };
+        match read.await {
+            Ok(found) => Some(found),
+            Err(e) => {
+                tracing::debug!(
+                    %channel,
+                    error = %e,
+                    "the bot's permissions in a channel could not be read; answering as if it holds them"
+                );
+                None
+            }
+        }
+    }
+
+    /// `channel` as Discord describes it, read now or kept.
+    async fn channel(
+        &self,
+        rest: &Rest,
+        channel: wire::ChannelId,
+        now: Instant,
+    ) -> Result<rest::Channel, RestError> {
+        if let Some(kept) = self.channels.get(&channel, now) {
+            return Ok(kept);
+        }
+        let read = rest.channel(channel).await?;
+        self.channels.put(channel, now, read.clone());
+        Ok(read)
+    }
+
+    /// The bot's (`me`) standing in `guild`, read now or kept.
+    async fn standing(
+        &self,
+        rest: &Rest,
+        guild: GuildId,
+        me: UserId,
+        now: Instant,
+    ) -> Result<Standing, RestError> {
+        if let Some(kept) = self.standing.get(&guild, now) {
+            return Ok(kept);
+        }
+        let (roles, member) =
+            tokio::try_join!(rest.guild_roles(guild), rest.guild_member(guild, me))?;
+        let read = Standing {
+            roles: roles.iter().map(|r| (r.id.get(), r.permissions)).collect(),
+            held: member.roles.iter().map(|r| r.get()).collect(),
+        };
+        self.standing.put(guild, now, read.clone());
+        Ok(read)
+    }
+
+    /// A message (`heard`) the bot will not answer, because in its channel
+    /// it lacks `lacking`: the operator is told once per channel
+    /// (`decided_in`), and the member in the channel, where the bot may
+    /// send there. Under their message, or on its own with them named when
+    /// replying is what it may not do. Nothing was run.
+    async fn refuse_here(
+        &self,
+        rest: &Rest,
+        heard: &message::Heard,
+        decided_in: wire::ChannelId,
+        lacking: &NonEmpty<Needed>,
+    ) {
+        self.warn_unanswerable(Some(heard.guild), decided_in, lacking, "message");
+        if lacking.iter().any(|n| n.silences()) {
+            return;
+        }
+        if self
+            .notices
+            .take(heard.author.id.get(), Instant::now())
+            .is_err()
+        {
+            return;
+        }
+        let lacking: Vec<Needed> = lacking.iter().copied().collect();
+        let text = render::messages_not_here(self.locale, &lacking);
+        let body = ChannelMessage::reply(heard.message, Outgoing::text(text).into_edit());
+        let body = if lacking.contains(&Needed::ReadMessageHistory) {
+            body.on_its_own(heard.author.id, render::CONTENT_LIMIT)
+        } else {
+            body
+        };
+        if let Err(e) = post(rest, heard.channel, body, heard.author.id).await {
+            tracing::warn!(
+                error = %e,
+                channel = %heard.channel,
+                "could not say in a channel that the bot lacks permissions there. {POSTING_NEEDS}"
+            );
+        }
+    }
+
+    /// Run the pipeline for `q`, asked through the interaction `from`, and
+    /// build the reply ([`Self::ask`]), restating the question. Where a
+    /// message to the bot would get no answer the operator is told of the
+    /// channel, and a public answer says so when a reply to it is what
+    /// would get none.
     async fn answer(
         &self,
         locale: Locale,
@@ -597,10 +887,41 @@ impl Data {
         from: &Base,
         audience: Audience,
     ) -> Outgoing {
-        let user = &from.user;
-        let asker = user.id;
+        let asker = (from.user.id, from.user.name.as_str());
+        let (out, answered) = self.ask(locale, q, asker, audience, Layout::Restated).await;
+        // A private answer is shown to its asker alone: nobody can reply to
+        // it. Nor to what a run came to in place of an answer.
+        if !answered || audience.is_private() {
+            return out;
+        }
+        let hears = self.hears_at(from);
+        let Some((answers, lacking)) = hears.unanswered() else {
+            return out;
+        };
+        if let Some(channel) = from.thread_parent.or(from.channel_id) {
+            self.warn_unanswerable(from.guild_id, channel, lacking, "command");
+        }
+        if answers.replies().is_some() {
+            out.noting(render::replies_not_here(locale))
+        } else {
+            out
+        }
+    }
+
+    /// Run the pipeline for `q`, asked by `asker` (their id and username),
+    /// and build what to show: the answer with rating buttons (`true`), or
+    /// in its place "did you mean…?" with pick buttons, or an error message
+    /// (`false`). `layout` says whether the question is restated above it.
+    async fn ask(
+        &self,
+        locale: Locale,
+        q: &Question,
+        (asker, name): (UserId, &str),
+        audience: Audience,
+        layout: Layout,
+    ) -> (Outgoing, bool) {
         let origin = Origin::Discord {
-            asker: Asker::new(asker.into(), &user.name),
+            asker: Asker::new(asker.into(), name),
             visibility: audience.visibility(),
         };
         // `None` for a private question: a channel is shared, so it reads none.
@@ -641,6 +962,7 @@ impl Data {
             llm_calls = ran.model_calls,
             outcome = %ran.outcome,
             private = audience.is_private(),
+            by = layout.asked_by(),
             "/judge"
         );
         let run::Ran {
@@ -649,54 +971,52 @@ impl Data {
             call,
             ..
         } = ran;
+        let symbols = self.symbols.get();
+        // What stands in for an answer, said under the question or with it
+        // restated above.
+        let instead = |body: String| match layout {
+            Layout::Restated => Outgoing {
+                content: render::with_header(locale, asker.get(), &q.text, &body, &symbols),
+                embed: None,
+                components: vec![],
+                call: None,
+            },
+            Layout::UnderQuestion => Outgoing::text(body),
+        };
         match result {
+            // No stored call, no rating buttons.
             Ok(v) => {
-                // No stored call, no rating buttons.
-                let out = Outgoing::answer(
-                    locale,
-                    &v,
-                    context.as_ref(),
-                    call,
-                    asker,
-                    &q.text,
-                    &self.symbols.get(),
-                );
-                // A private answer is shown to its asker alone: nobody can
-                // reply to it.
-                if audience.is_private() {
-                    return out;
-                }
-                // Where a reply to this message would get no answer, it
-                // says so, and the operator is told of the channel.
-                let replies = self.replies_at(from);
-                self.warn_replies(from, &replies);
-                if replies.unanswered().is_some() {
-                    out.noting(render::replies_not_here(locale))
-                } else {
-                    out
-                }
-            }
-            Err(JudgeError::AmbiguousCards(spans)) => {
-                Outgoing::pick(locale, asker, audience, &q.text, &spans).unwrap_or_else(|why| {
-                    tracing::info!(
-                        chars = q.text.chars().count(),
-                        bytes = q.text.len(),
-                        why = why.as_str(),
-                        "no pick buttons for this question; listing the choices without them"
-                    );
-                    Outgoing {
-                        content: render::with_header(
-                            locale,
-                            asker.get(),
-                            &q.text,
-                            &render::did_you_mean(locale, &spans),
-                            &self.symbols.get(),
-                        ),
-                        embed: None,
-                        components: vec![],
-                        call: None,
+                let out = match layout {
+                    Layout::Restated => Outgoing::answer(
+                        locale,
+                        &v,
+                        context.as_ref(),
+                        call,
+                        asker,
+                        &q.text,
+                        &symbols,
+                    ),
+                    Layout::UnderQuestion => {
+                        Outgoing::under(locale, &v, context.as_ref(), call, &symbols)
                     }
-                })
+                };
+                (out, true)
+            }
+            // The prompt restates the question however it was asked: the
+            // click reads it back from the message.
+            Err(JudgeError::AmbiguousCards(spans)) => {
+                let out = Outgoing::pick(locale, asker, audience, &q.text, &spans).unwrap_or_else(
+                    |why| {
+                        tracing::info!(
+                            chars = q.text.chars().count(),
+                            bytes = q.text.len(),
+                            why = why.as_str(),
+                            "no pick buttons for this question; listing the choices without them"
+                        );
+                        instead(render::did_you_mean(locale, &spans))
+                    },
+                );
+                (out, false)
             }
             Err(e) => {
                 // Same classification as the HTTP interface, from the same
@@ -710,18 +1030,7 @@ impl Data {
                         "question answered with a non-verdict reply"
                     );
                 }
-                Outgoing {
-                    content: render::with_header(
-                        locale,
-                        asker.get(),
-                        &q.text,
-                        &render::error(locale, &e),
-                        &self.symbols.get(),
-                    ),
-                    embed: None,
-                    components: vec![],
-                    call: None,
-                }
+                (instead(render::error(locale, &e)), false)
             }
         }
     }
@@ -746,17 +1055,25 @@ impl Data {
         }
     }
 
-    /// A message from the gateway (`MESSAGE_CREATE`): answered when it is a
-    /// reply to a message of the bot's that shows a stored call
-    /// ([`message::hear`]), ignored otherwise without a word. A reply to a
-    /// `/card`, a "did you mean…?" or an error is not a reply to an answer.
+    /// A message from the gateway (`MESSAGE_CREATE`), answered when it is
+    /// one of two things ([`message::hear`]) and ignored otherwise without
+    /// a word:
     ///
-    /// Each reply is answered once ([`replies::claim_reply`]): with
+    /// - a reply to a message of the bot's that shows a stored call, where
+    ///   replies are on. A reply to a `/card`, a "did you mean…?" or an
+    ///   error is not a reply to an answer.
+    /// - a message that names the bot, where questions by mention are on
+    ///   (D49): a question like `/judge`'s, answered under the message. A
+    ///   reply to an answer that also names the bot is a reply.
+    ///
+    /// Each message is answered once ([`replies::claim_reply`]): with
     /// `DISCORD_INTERACTIONS=http` the old and the new process both receive
     /// it during a deploy. A process closed for a major upgrade leaves it to
     /// one that is open, and touches no table. The answer is posted in reply
-    /// to the replier's message, as the bot, so nothing is run in a channel
-    /// the bot cannot send in.
+    /// to the message, as the bot, with the bot's own permissions in the
+    /// channel. It needs all five ([`permissions`]): lacking one, nothing is
+    /// run, and the bot says so in the channel where it may send there
+    /// ([`Self::refuse_here`]).
     async fn on_message(&self, rest: &Arc<Rest>, raw: serde_json::Value) {
         // Before any read: the tables may be migrating, and another process
         // of an older release may be open and answer it.
@@ -777,21 +1094,27 @@ impl Data {
             return;
         };
         let pool = self.library.pool();
-        // What was recorded when the message was posted; else the call its
-        // rating buttons name (an answer older than the record).
-        let recorded = match replies::call_shown(pool, heard.to.get()).await {
-            Ok(call) => call,
-            Err(e) => {
-                tracing::warn!(
-                    error = format_args!("{e:#}"),
-                    "could not read which call a message shows"
-                );
-                None
-            }
+        // The call a reply is to: what was recorded when the bot's message
+        // was posted; else the call its rating buttons name (an answer
+        // older than the record).
+        let replied = match heard.reply.filter(|_| self.reply_depth.enabled()) {
+            None => None,
+            Some(reply) => match replies::call_shown(pool, reply.to.get()).await {
+                Ok(call) => call.or(reply.rated),
+                Err(e) => {
+                    tracing::warn!(
+                        error = format_args!("{e:#}"),
+                        "could not read which call a message shows"
+                    );
+                    reply.rated
+                }
+            },
         };
-        let Some(call) = recorded.or(heard.rated) else {
+        // A reply to an answer first; else a question, where it names the
+        // bot and those are answered.
+        if replied.is_none() && !(self.mentions && heard.mentioned) {
             return;
-        };
+        }
         match replies::claim_reply(pool, heard.message.get()).await {
             Ok(true) => {}
             // Another connection of this bot has it.
@@ -799,26 +1122,48 @@ impl Data {
             Err(e) => {
                 tracing::error!(
                     error = format_args!("{e:#}"),
-                    "reply: claim failed; not answering"
+                    "message: claim failed; not answering"
                 );
                 return;
             }
         }
-        // The typing indicator needs the permission a message does. Refused,
-        // the answer could not be posted either: nothing is run or billed.
-        if let Err(RestError::Status {
-            status: 403 | 404,
-            message,
-        }) = rest.trigger_typing(heard.channel).await
+        // An answer needs every permission (`permissions`): lacking one,
+        // nothing is run, and the channel is told where the bot may send.
+        if let Some((lacking, decided_in)) =
+            self.lacking_in(rest, heard.guild, heard.channel, me).await
+            && let Some(lacking) = NonEmpty::from_vec(lacking)
         {
-            tracing::warn!(
-                channel = %heard.channel,
-                error = %message,
-                "a reply is not answered: the bot cannot send in that channel. {POSTING_NEEDS}"
-            );
+            self.refuse_here(rest, &heard, decided_in, &lacking).await;
             return;
         }
-        let (out, kind) = self.answer_reply(rest, &heard, call).await;
+        // Where the permissions could not be read, or say less than Discord
+        // does (a bot that is timed out): the typing indicator needs the
+        // permission a message does. Refused, the answer could not be
+        // posted either: nothing is run or billed. Not shown for a message
+        // that gets a note whatever it says (no text, too long): nothing
+        // will be typed.
+        let asks =
+            !heard.text.is_empty() && heard.text.chars().count() <= usize::from(QUESTION_MAX_CHARS);
+        if asks
+            && let Err(RestError::Status {
+                status: 403 | 404,
+                message,
+            }) = rest.trigger_typing(heard.channel).await
+        {
+            // Once per channel, like a channel found to lack a permission.
+            if self.first_logged(heard.channel).is_some() {
+                tracing::warn!(
+                    channel = %heard.channel,
+                    error = %message,
+                    "a message is not answered: the bot cannot send in that channel. {POSTING_NEEDS}"
+                );
+            }
+            return;
+        }
+        let (out, kind) = match replied {
+            Some(call) => self.answer_reply(rest, &heard, call).await,
+            None => self.answer_mention(rest, &heard).await,
+        };
         // A notice is a channel message like any other: a member is sent a
         // few a minute, and none past that. Only what cost nothing: the
         // outcome of a run is always posted.
@@ -832,23 +1177,80 @@ impl Data {
         }
         // A reply to a notice is a reply to what the refused reply aimed
         // at: "send it again" then works by replying to the bot's note.
-        // Not where that call is not there to reply to.
-        let shown = match kind {
-            Replied::NoCall => None,
-            Replied::Answer | Replied::Ran | Replied::Notice => out.call.or(Some(call)),
+        // Not where that call is not there to reply to, and a question's
+        // notice shows no call.
+        let shown = match (kind, replied) {
+            (Replied::NoCall, _) => None,
+            (Replied::Answer | Replied::Ran | Replied::Notice, to) => out.call.or(to),
         };
         let answered = kind == Replied::Answer;
         let body = ChannelMessage::reply(heard.message, out.into_edit());
-        let sent = post(rest, heard.channel, body).await;
+        let sent = post(rest, heard.channel, body, heard.author.id).await;
         match sent {
             Ok(sent) => self.remember(Some(sent), shown).await,
             Err(e) => tracing::warn!(
                 error = %e,
                 channel = %heard.channel,
                 answered,
-                "could not post a reply's answer. {POSTING_NEEDS}"
+                "could not post the answer to a message. {POSTING_NEEDS}"
             ),
         }
+    }
+
+    /// The answer to a question asked by mention, or what stands in for
+    /// one, and which it is ([`Replied`]). A question like `/judge`'s in
+    /// that channel: public, read with the channel's earlier questions,
+    /// counted against the asker's allowance, rated. In the instance's
+    /// language: a message carries no locale.
+    ///
+    /// The order is `/judge`'s: what costs nothing to refuse (no text, too
+    /// long), then a slot, then the asker's allowance, so a "busy" is free
+    /// and everything past it counts.
+    async fn answer_mention(
+        &self,
+        rest: &Arc<Rest>,
+        heard: &message::Heard,
+    ) -> (Outgoing, Replied) {
+        let locale = self.locale;
+        let m = catalog::messages(locale);
+        let notice = |text: &str| (Outgoing::text(text), Replied::Notice);
+        if heard.text.is_empty() {
+            return notice(m.mention_empty);
+        }
+        let limit = usize::from(QUESTION_MAX_CHARS);
+        if heard.text.chars().count() > limit {
+            return notice(&(m.mention_too_long)(limit));
+        }
+        let Some(_permit) = self.acquire().await else {
+            return notice(m.busy);
+        };
+        let asker = heard.author.id;
+        if let Some(cooldowns) = &self.cooldowns
+            && let Err(wait) = cooldowns.take(asker.get(), Instant::now())
+        {
+            return notice(&render::cooling_down(locale, cooldowns.limit(), wait));
+        }
+        let _typing = typing(rest, heard.channel);
+        let q = Question {
+            thread_id: heard.channel.to_string(),
+            text: heard.text.clone(),
+        };
+        let (out, answered) = self
+            .ask(
+                locale,
+                &q,
+                (asker, &heard.author.name),
+                Audience::Channel,
+                Layout::UnderQuestion,
+            )
+            .await;
+        // What a run came to is always posted: it was paid for.
+        let kind = if answered {
+            Replied::Answer
+        } else {
+            Replied::Ran
+        };
+        (out, kind)
     }
 
     /// The answer to a reply to `call`, or the notice that says why there
@@ -924,19 +1326,7 @@ impl Data {
         {
             return notice(&render::cooling_down(locale, cooldowns.limit(), wait));
         }
-        // "judgebot is typing…" for as long as the answer takes: there is
-        // no deferred response to show on a message.
-        let _typing = AbortTask(tokio::spawn({
-            let (rest, channel) = (Arc::clone(rest), heard.channel);
-            async move {
-                loop {
-                    tokio::time::sleep(TYPING_EVERY).await;
-                    if let Err(e) = rest.trigger_typing(channel).await {
-                        tracing::debug!(error = %e, "typing indicator not shown");
-                    }
-                }
-            }
-        }));
+        let _typing = typing(rest, heard.channel);
         let ran = run::run(
             &self.deps,
             &self.store,
@@ -1651,6 +2041,32 @@ impl Outgoing {
         }
     }
 
+    /// An answer for a message posted under the asker's own: as
+    /// [`Self::answer`], without the question restated.
+    fn under(
+        locale: Locale,
+        v: &Verdict<Validated>,
+        ctx: Option<&judge_core::Context>,
+        call: Option<CallId>,
+        symbols: &SymbolTable,
+    ) -> Self {
+        let a = render::answer_under(locale, v, ctx, symbols);
+        let embed = Embed {
+            description: (!a.citations.is_empty()).then_some(a.citations),
+            footer: Some(Footer { text: a.footer }),
+            ..Embed::default()
+        };
+        Self {
+            content: a.content,
+            embed: Some(embed),
+            components: call
+                .map(|call| rating_row(locale, call))
+                .into_iter()
+                .collect(),
+            call,
+        }
+    }
+
     /// The same with `line` added under its footer. Only an answer has a
     /// footer: anything else is returned as it is.
     fn noting(mut self, line: &str) -> Self {
@@ -1963,10 +2379,7 @@ impl Data {
             }
             Command::Card { name } => self.card(&mut reply, locale, &name).await,
             Command::Rule { id } => self.rule(&mut reply, locale, &id).await,
-            Command::Help => {
-                self.help(&mut reply, locale, &self.replies_at(&c.base))
-                    .await
-            }
+            Command::Help => self.help(&mut reply, locale, &self.hears_at(&c.base)).await,
             Command::License => self.license(&mut reply, locale).await,
             Command::Forget => self.forget(&mut reply, locale, c.user.id).await,
         };
@@ -2104,7 +2517,7 @@ impl Data {
         &self,
         reply: &mut Reply<'_>,
         locale: Locale,
-        replies: &Replies,
+        hears: &Hears,
     ) -> anyhow::Result<()> {
         // Deferred first: the data's freshness is a database read, and the reply
         // must not miss Discord's 3 s deadline waiting on it.
@@ -2117,7 +2530,7 @@ impl Data {
             &self.operator,
             freshness.as_ref(),
             self.feed,
-            replies,
+            hears,
         ) {
             reply.send(Message::default().content(part)).await?;
         }
@@ -2274,10 +2687,11 @@ pub async fn serve(
             };
             let verifier = endpoint::verifier(&app.verify_key)?;
             let url = app.interactions_endpoint_url.clone();
-            // Replies arrive as messages, which only the gateway carries:
-            // with them on, a connection for those alone, for the life of
-            // the role, ready (or waited for) before the endpoint opens.
-            let _messages = if data.reply_depth.enabled() {
+            // Replies and questions by mention arrive as messages, which
+            // only the gateway carries: with either on, a connection for
+            // those alone, for the life of the role, ready (or waited for)
+            // before the endpoint opens.
+            let _messages = if data.hears_messages() {
                 let ready = Arc::new(tokio::sync::Notify::new());
                 let task = AbortTask(tokio::spawn(messages(
                     cfg.clone(),
@@ -2290,7 +2704,7 @@ pub async fn serve(
                     () = ready.notified() => {}
                     () = tokio::time::sleep(MESSAGES_WAIT) => tracing::warn!(
                         waited_secs = MESSAGES_WAIT.as_secs(),
-                        "the gateway connection for replies is not ready yet; opening the endpoint without it"
+                        "the gateway connection for messages (replies, questions by mention) is not ready yet; opening the endpoint without it"
                     ),
                     () = shutdown.requested() => {}
                 }
@@ -2323,7 +2737,8 @@ pub async fn serve(
             tracing::info!(
                 path = endpoint::PATH,
                 replies = data.reply_depth.enabled(),
-                "receiving Discord interactions over HTTP; a gateway connection only for replies, when they are on"
+                mentions = data.mentions,
+                "receiving Discord interactions over HTTP; a gateway connection only for messages, when replies or mentions are on"
             );
             shutdown.requested().await;
             // The endpoint stays open while the listener drains: a request
@@ -2413,6 +2828,21 @@ async fn report_delivery(
     }
 }
 
+/// "judgebot is typing…" in `channel` for as long as the returned task
+/// lives: there is no deferred response to show on a message. The first
+/// one was shown before the run ([`Data::on_message`]).
+fn typing(rest: &Arc<Rest>, channel: wire::ChannelId) -> AbortTask {
+    let rest = Arc::clone(rest);
+    AbortTask(tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(TYPING_EVERY).await;
+            if let Err(e) = rest.trigger_typing(channel).await {
+                tracing::debug!(error = %e, "typing indicator not shown");
+            }
+        }
+    }))
+}
+
 /// Aborts its task when dropped.
 struct AbortTask(tokio::task::JoinHandle<()>);
 
@@ -2500,7 +2930,7 @@ pub async fn run(
     };
     let on_event = move |event| match event {
         shard::Event::Ready { id, user, guilds } => {
-            tracing::info!(%user, guilds, replies = data.reply_depth.enabled(), "connected to Discord");
+            tracing::info!(%user, guilds, replies = data.reply_depth.enabled(), mentions = data.mentions, "connected to Discord");
             // Whose messages a reply is to. Set before any message arrives.
             let _ = data.me.set(id);
             if watcher.is_some() {
@@ -2595,8 +3025,13 @@ async fn gateway_intents(cfg: &Config, data: &Data, rest: &Rest) -> shard::Inten
 /// for `shutdown` from the moment it arrives, like an interaction. A panic in
 /// the handler is caught and logged; there is no one to tell.
 fn spawn_message(data: &Arc<Data>, rest: &Arc<Rest>, shutdown: &Shutdown, raw: serde_json::Value) {
-    // Nearly every message is not a reply: those cost no task.
-    if !message::may_be_reply(&raw) {
+    // Nearly every message is neither a reply nor names the bot: those
+    // cost no task. Before the bot knows its own id, none is answered.
+    if !data
+        .me
+        .get()
+        .is_some_and(|me| message::may_concern(&raw, *me))
+    {
         return;
     }
     let work = shutdown.work();
@@ -2605,21 +3040,21 @@ fn spawn_message(data: &Arc<Data>, rest: &Arc<Rest>, shutdown: &Shutdown, raw: s
         let _work = work;
         let handled = tokio::spawn(async move { data.on_message(&rest, raw).await });
         if let Err(e) = handled.await {
-            tracing::error!(error = %e, "a reply's handler panicked");
+            tracing::error!(error = %e, "a message's handler panicked");
         }
     });
 }
 
 /// `http` mode's gateway connection, for message events alone: interactions
 /// arrive at the endpoint, so this one registers nothing and takes no lease.
-/// Every process of the bot has its own, and each reply is answered by the
-/// first to claim it ([`replies::claim_reply`]), which is what lets a new
-/// process connect beside the old one during a deploy. `ready` is notified
-/// on its first `READY`.
+/// Every process of the bot has its own, and each message is answered by
+/// the first to claim it ([`replies::claim_reply`]), which is what lets a
+/// new process connect beside the old one during a deploy. `ready` is
+/// notified on its first `READY`.
 ///
 /// It runs until the shutdown is requested, then closes. A connection
 /// Discord refuses for good ends it with an ERROR and the role goes on
-/// without replies: commands do not depend on it.
+/// without replies and questions by mention: commands do not depend on it.
 async fn messages(
     cfg: Config,
     data: Arc<Data>,
@@ -2633,7 +3068,13 @@ async fn messages(
         let shutdown = shutdown.clone();
         move |event| match event {
             shard::Event::Ready { id, user, guilds } => {
-                tracing::info!(%user, guilds, "connected to Discord for replies");
+                tracing::info!(
+                    %user,
+                    guilds,
+                    replies = data.reply_depth.enabled(),
+                    mentions = data.mentions,
+                    "connected to Discord for messages"
+                );
                 let _ = data.me.set(id);
                 ready.notify_one();
             }
@@ -2661,8 +3102,8 @@ async fn messages(
     if let Err(e) = Box::pin(shard::run(config, on_event, stop)).await {
         tracing::error!(
             error = %e,
-            "the gateway connection for replies ended and will not be retried; replies on Discord are off \
-             until the next start"
+            "the gateway connection for messages ended and will not be retried; replies and questions \
+             by mention on Discord are off until the next start"
         );
     }
 }
@@ -3052,7 +3493,8 @@ mod tests {
 
     /// The pipeline with no model: every question is about lifelink, and
     /// the answer cites the lifelink rule. One that asks a price is out of
-    /// scope, as the extractor would file it.
+    /// scope, as the extractor would file it, and one that says "Bolt"
+    /// names a card that could be either of two.
     struct Lifelink;
     #[async_trait]
     impl Extractor for Lifelink {
@@ -3063,7 +3505,11 @@ mod tests {
             _t: &Tally,
         ) -> Result<Extraction, JudgeError> {
             Ok(Extraction {
-                card_spans: vec![],
+                card_spans: if q.text.contains("Bolt") {
+                    vec!["Bolt".into()]
+                } else {
+                    vec![]
+                },
                 concepts: vec!["lifelink".into()],
                 primary: CategoryGuess {
                     category: Category::KeywordAbilities,
@@ -3081,6 +3527,16 @@ mod tests {
     #[async_trait]
     impl Resolver for Lifelink {
         async fn resolve(&self, span: &str) -> Result<Resolution, JudgeError> {
+            if span == "Bolt" {
+                return Ok(Resolution::Ambiguous {
+                    query: span.to_owned(),
+                    candidates: NonEmpty::from((
+                        card(1, "Lightning Bolt"),
+                        vec![card(2, "Bolt Bend")],
+                    )),
+                    via: judge_core::MatchedVia::Fuzzy,
+                });
+            }
             Ok(Resolution::NotFound {
                 query: span.to_owned(),
             })
@@ -3148,10 +3604,30 @@ mod tests {
         depth: &str,
         availability: Availability,
     ) -> anyhow::Result<Arc<Data>> {
+        hearing(pool, depth, availability, Mentions::AsReplies)
+    }
+
+    /// [`replying_while`], with `DISCORD_MENTIONS` as `mentions`.
+    fn hearing(
+        pool: &sqlx::PgPool,
+        depth: &str,
+        availability: Availability,
+        mentions: Mentions,
+    ) -> anyhow::Result<Arc<Data>> {
+        heard_by(pool, depth, availability, mentions).map(Arc::new)
+    }
+
+    /// [`hearing`], before it is shared: a test may still change it.
+    fn heard_by(
+        pool: &sqlx::PgPool,
+        depth: &str,
+        availability: Availability,
+        mentions: Mentions,
+    ) -> anyhow::Result<Data> {
         let stub = Arc::new(Lifelink);
         let me = OnceLock::new();
         let _ = me.set(UserId::new(NonZeroU64::MIN.saturating_add(41)));
-        Ok(Arc::new(Data {
+        Ok(Data {
             deps: Deps {
                 extractor: stub.clone(),
                 resolver: stub.clone(),
@@ -3178,11 +3654,15 @@ mod tests {
             feed: Feed::default(),
             public_feedback: false,
             reply_depth: ReplyDepth::parse(Some(depth)).map_err(|e| anyhow::anyhow!(e.0))?,
+            mentions: mentions
+                .answered(ReplyDepth::parse(Some(depth)).map_err(|e| anyhow::anyhow!(e.0))?),
             unanswerable: Mutex::default(),
+            standing: Kept::default(),
+            channels: Kept::default(),
             me,
             reads_all_text: AtomicBool::new(false),
             notices: Cooldowns::new(NOTICE_LIMIT),
-        }))
+        })
     }
 
     /// User 7's message `id` in channel 300, replying to the bot's message
@@ -3203,6 +3683,7 @@ mod tests {
             "type": 19,
             "content": content,
             "author": { "id": "7", "username": "urza" },
+            "mentions": [{ "id": "42", "username": "judgebot", "bot": true }],
             "referenced_message": {
                 "id": to.to_string(),
                 "author": { "id": "42", "username": "judgebot", "bot": true },
@@ -3213,14 +3694,333 @@ mod tests {
 
     /// What the test server was sent to `POST /channels/300/messages`.
     async fn posted(server: &MockServer) -> Vec<Value> {
+        posted_in(server, 300).await
+    }
+
+    /// What the test server was sent to post in `channel`.
+    async fn posted_in(server: &MockServer, channel: u64) -> Vec<Value> {
+        let to = format!("/channels/{channel}/messages");
         server
             .received_requests()
             .await
             .unwrap_or_default()
             .iter()
-            .filter(|r| r.url.path() == "/channels/300/messages")
+            .filter(|r| r.url.path() == to)
             .filter_map(|r| serde_json::from_slice(&r.body).ok())
             .collect()
+    }
+
+    /// How many requests the test server got for `route`, any method.
+    async fn asked(server: &MockServer, route: &str) -> usize {
+        server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .iter()
+            .filter(|r| r.url.path() == route)
+            .count()
+    }
+
+    /// The five permissions an answer to a message needs.
+    const ALL_FIVE: u64 = 274_877_991_936;
+    const EMBED_LINKS: u64 = 1 << 14;
+    const READ_MESSAGE_HISTORY: u64 = 1 << 16;
+    const SEND_MESSAGES: u64 = 1 << 11;
+    const SEND_IN_THREADS: u64 = 1 << 38;
+
+    /// Have `server` say what the bot's permissions in server 400 are read
+    /// from: everyone there holds `everyone`, and the bot (user 42) has no
+    /// role of its own.
+    async fn server_400(server: &MockServer, everyone: u64) {
+        Mock::given(method("GET"))
+            .and(path("/guilds/400/roles"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                { "id": "400", "name": "@everyone", "permissions": everyone.to_string() },
+            ])))
+            .mount(server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/guilds/400/members/42"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "roles": [] })))
+            .mount(server)
+            .await;
+    }
+
+    /// Have `server` describe `channel`: its `kind`, the channel it is in
+    /// when it is a thread, and what it denies everyone.
+    async fn channel_denying(
+        server: &MockServer,
+        channel: u64,
+        kind: u8,
+        parent: Option<u64>,
+        denied: u64,
+    ) {
+        let overwrites = if kind == 11 {
+            json!([])
+        } else {
+            json!([{ "id": "400", "type": 0, "allow": "0", "deny": denied.to_string() }])
+        };
+        Mock::given(method("GET"))
+            .and(path(format!("/channels/{channel}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": channel.to_string(),
+                "type": kind,
+                "parent_id": parent.map(|p| p.to_string()),
+                "permission_overwrites": overwrites,
+            })))
+            .mount(server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!("/channels/{channel}/typing")))
+            .respond_with(ResponseTemplate::new(204))
+            .mount(server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!("/channels/{channel}/messages")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "700" })))
+            .mount(server)
+            .await;
+    }
+
+    /// [`mention_message`], sent in `channel`.
+    fn mention_in(channel: u64, id: u64, content: &str) -> Value {
+        let mut message = mention_message(id, content);
+        if let Some(at) = message.pointer_mut("/channel_id") {
+            *at = json!(channel.to_string());
+        }
+        message
+    }
+
+    /// User 7's message `id` in channel 300, which is no reply and has the
+    /// bot in its mentions, as Discord sends one whose text names the bot.
+    fn mention_message(id: u64, content: &str) -> Value {
+        json!({
+            "id": id.to_string(),
+            "channel_id": "300",
+            "guild_id": "400",
+            "type": 0,
+            "content": content,
+            "author": { "id": "7", "username": "urza" },
+            "mentions": [{ "id": "42", "username": "judgebot", "bot": true }],
+        })
+    }
+
+    /// A test server that shows typing and gives each message the bot
+    /// posts in channel 300 the next id, from 500.
+    async fn channel_300() -> anyhow::Result<(MockServer, Arc<Rest>)> {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/channels/300/typing"))
+            .respond_with(ResponseTemplate::new(204))
+            .mount(&server)
+            .await;
+        for n in 500u64..510 {
+            Mock::given(method("POST"))
+                .and(path("/channels/300/messages"))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_json(json!({ "id": n.to_string() })),
+                )
+                .up_to_n_times(1)
+                .mount(&server)
+                .await;
+        }
+        let rest = Arc::new(Rest::at(
+            &server.uri(),
+            &ApiKey::from("bot-secret".to_owned()),
+        )?);
+        Ok((server, rest))
+    }
+
+    /// A message that names the bot is a question like `/judge`'s: stored
+    /// as a first question, answered under the message with nothing
+    /// restated, rated, and replied to like any answer.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_question_asked_by_mention_is_answered_under_it_and_rated(
+        pool: sqlx::PgPool,
+    ) -> anyhow::Result<()> {
+        let (server, rest) = channel_300().await?;
+        let data = replying(&pool, "3")?;
+        data.on_message(&rest, mention_message(200, "<@42> does lifelink stack?"))
+            .await;
+        let sent = posted(&server).await;
+        let [first] = sent.as_slice() else {
+            anyhow::bail!("one message posted, got {sent:?}");
+        };
+        assert_eq!(
+            first.get("content").and_then(Value::as_str),
+            Some("No. Two instances of lifelink are redundant, whoever says otherwise."),
+            "the question is not restated: Discord shows the message it is under"
+        );
+        assert_eq!(
+            first.pointer("/message_reference/message_id"),
+            Some(&json!("200"))
+        );
+        assert_eq!(first.pointer("/allowed_mentions/parse"), Some(&json!([])));
+        let stored: (
+            uuid::Uuid,
+            i16,
+            Option<uuid::Uuid>,
+            String,
+            String,
+            String,
+            bool,
+        ) = sqlx::query_as(
+            "SELECT id, depth, reply_to, question, interface, asker_name, private FROM calls",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(
+            (stored.1, stored.2, stored.3.as_str(), stored.4.as_str()),
+            (1, None, "does lifelink stack?", "discord")
+        );
+        assert_eq!((stored.5.as_str(), stored.6), ("urza", false));
+        // A first question is rated: its buttons name the stored call.
+        let buttons = first.pointer("/components/0/components");
+        let ids: Vec<&str> = buttons
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|b| b.get("custom_id").and_then(Value::as_str))
+            .collect();
+        assert!(
+            ids.len() >= 3
+                && ids
+                    .iter()
+                    .all(|id| id.starts_with(&format!("rate:{}:", stored.0))),
+            "{ids:?}"
+        );
+        let footer = first
+            .pointer("/embeds/0/footer/text")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        assert!(
+            footer.starts_with("Confidence: High") && !footer.contains(catalog::EN.reply_note),
+            "{footer}"
+        );
+        assert!(
+            first
+                .pointer("/embeds/0/description")
+                .and_then(Value::as_str)
+                .is_some_and(|d| d.contains("702.15b")),
+            "{first}"
+        );
+
+        // Answered once: a second connection of the bot hears it too.
+        data.on_message(&rest, mention_message(200, "<@42> does lifelink stack?"))
+            .await;
+        assert_eq!(posted(&server).await.len(), 1);
+
+        // The bot's message (500) was recorded as showing the call, so a
+        // reply to it is a reply, whether or not it names the bot.
+        data.on_message(&rest, reply_message(201, 500, "<@42> are you sure?", None))
+            .await;
+        let sent = posted(&server).await;
+        assert_eq!(sent.len(), 2);
+        assert_eq!(
+            sent.last().and_then(|m| m.get("components")),
+            Some(&json!([])),
+            "a reply is not rated"
+        );
+        let depths: Vec<i16> = sqlx::query_scalar("SELECT depth FROM calls ORDER BY depth")
+            .fetch_all(&pool)
+            .await?;
+        assert_eq!(depths, [1, 2]);
+
+        // A message that names the bot and says nothing is told how to ask,
+        // with no typing shown first.
+        let typed = asked(&server, "/channels/300/typing").await;
+        data.on_message(&rest, mention_message(202, " <@42> "))
+            .await;
+        assert_eq!(asked(&server, "/channels/300/typing").await, typed);
+        let sent = posted(&server).await;
+        assert_eq!(
+            sent.last()
+                .and_then(|m| m.get("content"))
+                .and_then(Value::as_str),
+            Some(catalog::EN.mention_empty)
+        );
+        // Naming the bot in a reply to someone else's message asks a
+        // question; so does naming it in a reply to a message of the bot's
+        // that shows no call.
+        let mut aside = reply_message(203, 150, "<@42> does lifelink stack?", None);
+        if let Some(author) = aside.pointer_mut("/referenced_message/author/id") {
+            *author = json!("8");
+        }
+        data.on_message(&rest, aside).await;
+        data.on_message(&rest, reply_message(204, 151, "<@42> does it stack?", None))
+            .await;
+        let depths: Vec<i16> = sqlx::query_scalar("SELECT depth FROM calls ORDER BY depth")
+            .fetch_all(&pool)
+            .await?;
+        assert_eq!(depths, [1, 1, 1, 2]);
+        // A message that does not name it is none of its business.
+        data.on_message(&rest, mention_message(205, "does lifelink stack?"))
+            .await;
+        assert_eq!(posted(&server).await.len(), 5);
+        Ok(())
+    }
+
+    /// The setting decides, with replies on or off: off, a message that
+    /// names the bot is left alone while replies go on; on without replies,
+    /// it is answered and a reply is not.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn mentions_and_replies_are_answered_each_by_its_own_setting(
+        pool: sqlx::PgPool,
+    ) -> anyhow::Result<()> {
+        let root = stored_answer(&pool).await?;
+        let (server, rest) = channel_300().await?;
+        // Replies on, mentions off.
+        let replies = hearing(&pool, "3", Availability::open(), Mentions::Off)?;
+        replies
+            .on_message(&rest, mention_message(200, "<@42> does lifelink stack?"))
+            .await;
+        assert_eq!(posted(&server).await.len(), 0);
+        replies
+            .on_message(&rest, reply_message(201, 100, "really?", Some(root)))
+            .await;
+        assert_eq!(posted(&server).await.len(), 1);
+
+        // Mentions on, replies off.
+        let mentions = hearing(&pool, "1", Availability::open(), Mentions::On)?;
+        assert!(mentions.hears_messages() && replies.hears_messages());
+        // A reply to an answer is not answered, as with replies off...
+        mentions
+            .on_message(&rest, reply_message(202, 100, "really?", Some(root)))
+            .await;
+        assert_eq!(posted(&server).await.len(), 1);
+        // ...unless it names the bot: then it is a new question.
+        mentions
+            .on_message(
+                &rest,
+                reply_message(203, 100, "<@42> does it stack?", Some(root)),
+            )
+            .await;
+        mentions
+            .on_message(&rest, mention_message(204, "<@42> does lifelink stack?"))
+            .await;
+        let sent = posted(&server).await;
+        assert_eq!(sent.len(), 3);
+        assert!(
+            sent.iter().skip(1).all(|m| m
+                .pointer("/components/0/components")
+                .and_then(Value::as_array)
+                .is_some_and(|b| !b.is_empty())),
+            "both are first questions, rated: {sent:?}"
+        );
+        let new: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM calls WHERE depth = 1 AND reply_to IS NULL AND asker_name = 'urza'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(new, 2);
+        // Neither on: nothing is heard, and no connection is asked for.
+        let neither = hearing(&pool, "1", Availability::open(), Mentions::AsReplies)?;
+        assert!(!neither.hears_messages());
+        neither
+            .on_message(&rest, mention_message(206, "<@42> does lifelink stack?"))
+            .await;
+        assert_eq!(posted(&server).await.len(), 3);
+        Ok(())
     }
 
     /// A reply to the bot's answer is judged as a reply to that answer's
@@ -3470,9 +4270,17 @@ mod tests {
         let note = catalog::EN.replies_not_here;
         let data = replying(&pool, "3")?;
         // Whether the channel `from` came from is still to be logged.
-        let unlogged = |from: &Base| data.warn_replies(from, &data.replies_at(from));
+        let unlogged = |data: &Data, from: &Base| {
+            let hears = data.hears_at(from);
+            match (hears.unanswered(), from.thread_parent.or(from.channel_id)) {
+                (Some((_, lacking)), Some(channel)) => {
+                    data.warn_unanswerable(from.guild_id, channel, lacking, "command")
+                }
+                _ => false,
+            }
+        };
         // How many channels have been logged.
-        let logged = || data.unanswerable.lock().map_or(0, |seen| seen.len());
+        let logged = |data: &Data| data.unanswerable.lock().map_or(0, |seen| seen.len());
 
         // A private answer is shown to its asker alone: nothing to reply
         // to, nothing said, nothing logged.
@@ -3495,7 +4303,7 @@ mod tests {
             "{}",
             out.content
         );
-        assert_eq!(logged(), 0, "neither is an answer anyone can reply to");
+        assert_eq!(logged(&data), 0, "neither is an answer anyone can reply to");
         // No permissions of its own: the bot cannot see the channel. The
         // first answer there says so and is the one logged.
         let out = data
@@ -3507,12 +4315,12 @@ mod tests {
             "{text}"
         );
         assert!(!out.components.is_empty(), "still rated");
-        assert_eq!(logged(), 1, "logged by that answer");
-        assert!(!unlogged(&unseen), "and once");
+        assert_eq!(logged(&data), 1, "logged by that answer");
+        assert!(!unlogged(&data, &unseen), "and once");
         // Another channel is logged for itself, once.
         let other = judged_in(301, 0, "0")?;
-        assert!(unlogged(&other));
-        assert!(!unlogged(&other));
+        assert!(unlogged(&data, &other));
+        assert!(!unlogged(&data, &other));
 
         // Where the bot can answer, nothing is said or logged: a channel,
         // and a thread, where sending in threads is the permission read.
@@ -3521,39 +4329,407 @@ mod tests {
                 .answer(Locale::En, &q("stack?"), &from, Audience::Channel)
                 .await;
             assert!(!footer(&out).contains(note), "{}", footer(&out));
-            assert!(!unlogged(&from));
+            assert!(!unlogged(&data, &from));
         }
-        assert_eq!(logged(), 2);
+        assert_eq!(logged(&data), 2);
         // A thread without it is said, and logged as the channel it is in:
         // a second thread of that channel is not logged again.
         let thread = judged_in(304, 11, "84992")?;
         assert_eq!(
-            data.replies_at(&thread).unanswered().map(|l| l.head),
+            data.hears_at(&thread).unanswered().map(|(_, l)| l.head),
             Some(permissions::Needed::SendMessagesInThreads)
         );
-        assert!(unlogged(&thread));
-        assert!(!unlogged(&judged_in(305, 11, "84992")?));
+        assert!(unlogged(&data, &thread));
+        assert!(!unlogged(&data, &judged_in(305, 11, "84992")?));
 
-        // A reply is answered without Embed Links or Read Message History,
-        // with less. The answer says nothing; the operator is told.
+        // An answer needs all five: where the bot can see and send but has
+        // no Embed Links or Read Message History, a reply gets no answer
+        // either, and the answer says so.
         let lesser = judged_in(306, 0, "3072")?;
         let out = data
             .answer(Locale::En, &q("stack?"), &lesser, Audience::Channel)
             .await;
-        assert!(!footer(&out).contains(note), "{}", footer(&out));
-        assert_eq!(logged(), 4, "logged by that answer");
-        assert!(!unlogged(&lesser));
-        // The two are different news: channel 40, already logged for its
-        // threads that get no answer, is logged for its own lesser answers.
-        assert!(unlogged(&judged_in(40, 0, "3072")?));
+        assert!(
+            footer(&out).ends_with(&format!("\n{note}")),
+            "{}",
+            footer(&out)
+        );
+        assert_eq!(logged(&data), 4, "logged by that answer");
+        assert!(!unlogged(&data, &lesser));
+        // A channel is logged once, for itself or for a thread of its own.
+        assert!(!unlogged(&data, &judged_in(40, 0, "3072")?));
 
-        // Replies off: the channel is nobody's concern.
+        // An instance that answers mentions alone: nobody replies to an
+        // answer there, so the answer says nothing, and the operator is
+        // still told of the channel.
+        let mentions = hearing(&pool, "1", Availability::open(), Mentions::On)?;
+        let out = mentions
+            .answer(Locale::En, &q("stack?"), &unseen, Audience::Channel)
+            .await;
+        assert!(!footer(&out).contains(note), "{}", footer(&out));
+        assert_eq!(logged(&mentions), 1);
+
+        // Neither on: the channel is nobody's concern.
         let off = replying(&pool, "1")?;
         let out = off
             .answer(Locale::En, &q("stack?"), &unseen, Audience::Channel)
             .await;
         assert!(!footer(&out).contains(note), "{}", footer(&out));
-        assert!(!off.warn_replies(&unseen, &off.replies_at(&unseen)));
+        assert_eq!(off.hears_at(&unseen), Hears::Off);
+        assert_eq!(logged(&off), 0);
+        Ok(())
+    }
+
+    /// A message carries no permissions, so the bot works out its own in
+    /// the channel before it answers. Lacking any of the five, nothing is
+    /// run: the member is told in the channel, where the bot may send
+    /// there, and the operator once.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_message_is_not_answered_without_every_permission(
+        pool: sqlx::PgPool,
+    ) -> anyhow::Result<()> {
+        let root = stored_answer(&pool).await?;
+        let logged = |data: &Data| {
+            data.unanswerable
+                .lock()
+                .map_or_default(|seen| seen.iter().map(|c| c.get()).collect::<Vec<_>>())
+        };
+        let text = |m: &Value| {
+            m.get("content")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned()
+        };
+
+        // No Embed Links: the answer would lose its citations.
+        let server = MockServer::start().await;
+        server_400(&server, ALL_FIVE).await;
+        channel_denying(&server, 300, 0, None, EMBED_LINKS).await;
+        let rest = test_rest(&server)?;
+        let mut data = heard_by(&pool, "3", Availability::open(), Mentions::AsReplies)?;
+        data.cooldowns = Some(Cooldowns::new(UserLimit {
+            max: NonZeroU32::MIN,
+            window: Duration::from_mins(10),
+        }));
+        data.on_message(&rest, mention_message(200, "<@42> does lifelink stack?"))
+            .await;
+        let sent = posted(&server).await;
+        let [first] = sent.as_slice() else {
+            anyhow::bail!("one message posted, got {sent:?}");
+        };
+        assert_eq!(
+            text(first),
+            "I can't answer a message in this channel. I'm missing these permissions here: Embed \
+             Links. A server admin can grant them. `/judge` does not need them."
+        );
+        assert_eq!(
+            first.pointer("/message_reference/message_id"),
+            Some(&json!("200")),
+            "under the message it is about"
+        );
+        assert_eq!(first.get("embeds"), Some(&json!([])));
+        assert_eq!(logged(&data), [300]);
+        // A reply to an answer is told the same. Nothing is asked of
+        // Discord again within the minute.
+        data.on_message(&rest, reply_message(201, 100, "really?", Some(root)))
+            .await;
+        assert_eq!(posted(&server).await.len(), 2);
+        assert_eq!(asked(&server, "/channels/300").await, 1);
+        assert_eq!(asked(&server, "/guilds/400/roles").await, 1);
+        assert_eq!(asked(&server, "/guilds/400/members/42").await, 1);
+        // A member is told a few times a minute, and no more.
+        for id in [202, 203, 204] {
+            data.on_message(&rest, mention_message(id, "<@42> does lifelink stack?"))
+                .await;
+        }
+        assert_eq!(posted(&server).await.len(), 3);
+        // Nothing was run, typed or stored, each message was claimed, and
+        // the member's one question is still theirs to ask.
+        assert_eq!(asked(&server, "/channels/300/typing").await, 0);
+        assert_eq!(counts(&pool).await?, (1, 5));
+        assert_eq!(logged(&data), [300], "logged once");
+        assert!(
+            data.cooldowns
+                .as_ref()
+                .is_some_and(|c| c.take(7, Instant::now()).is_ok()),
+            "a refused message is not counted"
+        );
+        // Another channel of the server costs one request: its own.
+        channel_denying(&server, 302, 0, None, EMBED_LINKS).await;
+        let mut elsewhere = mention_in(302, 205, "<@42> does lifelink stack?");
+        if let Some(author) = elsewhere.pointer_mut("/author/id") {
+            *author = json!("8");
+        }
+        data.on_message(&rest, elsewhere).await;
+        assert_eq!(posted_in(&server, 302).await.len(), 1);
+        assert_eq!(asked(&server, "/channels/302").await, 1);
+        assert_eq!(asked(&server, "/guilds/400/roles").await, 1);
+        assert_eq!(asked(&server, "/guilds/400/members/42").await, 1);
+        assert_eq!(logged(&data).len(), 2);
+
+        // No Read Message History: the bot cannot post under the message,
+        // so it names the member, without a ping. The same for a reply.
+        let server = MockServer::start().await;
+        server_400(&server, ALL_FIVE).await;
+        channel_denying(&server, 300, 0, None, READ_MESSAGE_HISTORY).await;
+        let rest = test_rest(&server)?;
+        let data = replying(&pool, "3")?;
+        data.on_message(&rest, mention_message(210, "<@42> does lifelink stack?"))
+            .await;
+        data.on_message(&rest, reply_message(211, 100, "really?", Some(root)))
+            .await;
+        let sent = posted(&server).await;
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        for notice in &sent {
+            assert_eq!(
+                text(notice),
+                "<@7> I can't answer a message in this channel. I'm missing these permissions \
+                 here: Read Message History. A server admin can grant them. `/judge` does not \
+                 need them."
+            );
+            assert_eq!(notice.get("message_reference"), None);
+            assert_eq!(notice.pointer("/allowed_mentions/parse"), Some(&json!([])));
+        }
+
+        // No Send Messages: nothing can be said there. The operator is told.
+        let server = MockServer::start().await;
+        server_400(&server, ALL_FIVE).await;
+        channel_denying(&server, 300, 0, None, SEND_MESSAGES).await;
+        let rest = test_rest(&server)?;
+        let data = replying(&pool, "3")?;
+        data.on_message(&rest, mention_message(220, "<@42> does lifelink stack?"))
+            .await;
+        assert_eq!(posted(&server).await.len(), 0);
+        assert_eq!(asked(&server, "/channels/300/typing").await, 0);
+        assert_eq!(logged(&data), [300]);
+
+        // A thread takes the permissions of the channel it is in, and is
+        // logged as that channel. A second thread of it asks Discord for
+        // itself alone.
+        let server = MockServer::start().await;
+        server_400(&server, ALL_FIVE).await;
+        channel_denying(&server, 300, 0, None, EMBED_LINKS).await;
+        channel_denying(&server, 301, 11, Some(300), 0).await;
+        channel_denying(&server, 303, 11, Some(300), 0).await;
+        let rest = test_rest(&server)?;
+        let data = replying(&pool, "3")?;
+        data.on_message(&rest, mention_in(301, 230, "<@42> does lifelink stack?"))
+            .await;
+        let sent = posted_in(&server, 301).await;
+        assert!(
+            sent.first()
+                .is_some_and(|m| text(m).contains("Embed Links"))
+                && sent.len() == 1,
+            "{sent:?}"
+        );
+        assert_eq!(logged(&data), [300]);
+        data.on_message(&rest, mention_in(303, 231, "<@42> does lifelink stack?"))
+            .await;
+        assert_eq!(posted_in(&server, 303).await.len(), 1);
+        assert_eq!(asked(&server, "/channels/300").await, 1);
+        assert_eq!(asked(&server, "/channels/303").await, 1);
+        assert_eq!(asked(&server, "/guilds/400/roles").await, 1);
+        // In a thread, sending is its own permission: with Send Messages
+        // and not Send Messages in Threads, nothing can be said in one.
+        let server = MockServer::start().await;
+        server_400(&server, ALL_FIVE & !SEND_IN_THREADS).await;
+        channel_denying(&server, 300, 0, None, 0).await;
+        channel_denying(&server, 301, 11, Some(300), 0).await;
+        let rest = test_rest(&server)?;
+        let data = replying(&pool, "3")?;
+        data.on_message(&rest, mention_in(301, 235, "<@42> does lifelink stack?"))
+            .await;
+        assert_eq!(posted_in(&server, 301).await.len(), 0);
+        assert_eq!(logged(&data), [300]);
+
+        // With all five the message is answered: everyone has none in the
+        // server, a role the bot holds grants four, and the channel allows
+        // the bot itself the fifth.
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/guilds/400/roles"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                { "id": "400", "name": "@everyone", "permissions": "0" },
+                { "id": "900", "name": "judgebot",
+                  "permissions": (ALL_FIVE & !EMBED_LINKS).to_string() },
+                { "id": "901", "name": "Judge", "permissions": "0" },
+            ])))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/guilds/400/members/42"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "user": { "id": "42", "username": "judgebot", "bot": true },
+                "roles": ["900"],
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/channels/300"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": "300", "type": 0, "parent_id": null,
+                "permission_overwrites": [
+                    { "id": "42", "type": 1, "allow": EMBED_LINKS.to_string(), "deny": "0" },
+                ],
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/channels/300/typing"))
+            .respond_with(ResponseTemplate::new(204))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/channels/300/messages"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "700" })))
+            .mount(&server)
+            .await;
+        let rest = test_rest(&server)?;
+        let data = replying(&pool, "3")?;
+        data.on_message(&rest, mention_message(240, "<@42> does lifelink stack?"))
+            .await;
+        let sent = posted(&server).await;
+        assert!(
+            sent.first()
+                .is_some_and(|m| text(m).starts_with("No. Two instances of lifelink")),
+            "{sent:?}"
+        );
+        assert_eq!(logged(&data), [0u64; 0]);
+        // Answered on what was read, not for want of reading it.
+        let now = Instant::now();
+        let channel = wire::ChannelId::new(NonZeroU64::MIN.saturating_add(299));
+        let guild = GuildId::new(NonZeroU64::MIN.saturating_add(399));
+        assert_eq!(
+            data.channels
+                .get(&channel, now)
+                .map(|c| c.permission_overwrites.len()),
+            Some(1)
+        );
+        assert_eq!(
+            data.standing.get(&guild, now).map(|s| s.held),
+            Some(vec![900])
+        );
+        // Past the minute Discord is asked again.
+        let later = now + PERMISSIONS_FOR;
+        assert!(data.channels.get(&channel, later).is_none());
+        assert!(data.standing.get(&guild, later).is_none());
+        Ok(())
+    }
+
+    /// A question asked by mention counts against its asker's allowance,
+    /// as `/judge` does.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_question_by_mention_counts_against_the_askers_allowance(
+        pool: sqlx::PgPool,
+    ) -> anyhow::Result<()> {
+        let (server, rest) = channel_300().await?;
+        let mut data = heard_by(&pool, "1", Availability::open(), Mentions::On)?;
+        let limit = UserLimit {
+            max: NonZeroU32::MIN,
+            window: Duration::from_mins(10),
+        };
+        data.cooldowns = Some(Cooldowns::new(limit));
+        data.on_message(&rest, mention_message(200, "<@42> does lifelink stack?"))
+            .await;
+        data.on_message(&rest, mention_message(201, "<@42> and deathtouch?"))
+            .await;
+        let sent = posted(&server).await;
+        let [answer, refused] = sent.as_slice() else {
+            anyhow::bail!("two messages posted, got {sent:?}");
+        };
+        assert!(answer.pointer("/embeds/0").is_some(), "{answer}");
+        assert!(
+            refused
+                .get("content")
+                .and_then(Value::as_str)
+                .is_some_and(|c| c.starts_with(
+                    "You've asked 1 questions in the last 10 minutes, which is this bot's limit \
+                     per person. Try again in "
+                )),
+            "{refused}"
+        );
+        assert_eq!(refused.get("embeds"), Some(&json!([])));
+        assert_eq!(counts(&pool).await?.0, 1, "the second was not judged");
+        // What costs nothing to refuse is not counted: user 9's mention
+        // with no text leaves their one question to ask.
+        let by_9 = |id: u64, content: &str| {
+            let mut message = mention_message(id, content);
+            if let Some(author) = message.pointer_mut("/author/id") {
+                *author = json!("9");
+            }
+            message
+        };
+        data.on_message(&rest, by_9(210, "<@42>")).await;
+        data.on_message(&rest, by_9(211, "<@42> does lifelink stack?"))
+            .await;
+        assert_eq!(counts(&pool).await?.0, 2);
+        // Another member's question is their own.
+        let mut other = mention_message(202, "<@42> does lifelink stack?");
+        if let Some(author) = other.pointer_mut("/author/id") {
+            *author = json!("8");
+        }
+        data.on_message(&rest, other).await;
+        assert_eq!(counts(&pool).await?.0, 3);
+        Ok(())
+    }
+
+    /// A card that could be one of several is asked about with buttons, as
+    /// for `/judge`: the prompt restates the question, since a click reads
+    /// it back from the bot's message, and names the asker, the audience
+    /// and its own text in each button.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_question_by_mention_with_an_unclear_card_gets_pick_buttons(
+        pool: sqlx::PgPool,
+    ) -> anyhow::Result<()> {
+        let (server, rest) = channel_300().await?;
+        let data = hearing(&pool, "1", Availability::open(), Mentions::On)?;
+        data.on_message(
+            &rest,
+            mention_message(200, "<@42> does Bolt have lifelink?"),
+        )
+        .await;
+        let sent = posted(&server).await;
+        let [prompt] = sent.as_slice() else {
+            anyhow::bail!("one message posted, got {sent:?}");
+        };
+        let content = prompt
+            .get("content")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        assert!(
+            content.starts_with("<@7> asked: does Bolt have lifelink?\n\n"),
+            "{content}"
+        );
+        assert_eq!(
+            prompt.pointer("/message_reference/message_id"),
+            Some(&json!("200"))
+        );
+        let read = PickPrompt::parse(Locale::En, content);
+        assert_eq!(
+            read.as_ref().map(PickPrompt::question),
+            Some("does Bolt have lifelink?")
+        );
+        assert!(
+            read.is_some_and(|p| p.lists("Lightning Bolt") && p.lists("Bolt Bend")),
+            "{content}"
+        );
+        let picks: Vec<Pick> = prompt
+            .pointer("/components/0/components")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|b| b.get("custom_id").and_then(Value::as_str))
+            .filter_map(|id| match ButtonAction::parse(id) {
+                Ok(ButtonAction::Pick(p)) => Some(p),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(picks.len(), 2, "{prompt}");
+        for p in &picks {
+            assert_eq!((p.asker.get(), p.audience), (7, Audience::Channel));
+            assert_eq!(p.digest, Digest::of(content));
+        }
+        assert_eq!(counts(&pool).await?.0, 0, "nothing is stored until a pick");
         Ok(())
     }
 
@@ -3592,6 +4768,17 @@ mod tests {
         open.on_message(&rest, message()).await;
         assert!(posted(&server).await.is_empty());
         assert_eq!(counts(&pool).await?.0, 1, "nothing was judged or stored");
+        // The channel is logged once, however many messages come from it.
+        let logged = || open.unanswerable.lock().map_or(0, |seen| seen.len());
+        assert_eq!(logged(), 1);
+        open.on_message(&rest, reply_message(201, 100, "really?", Some(root)))
+            .await;
+        assert_eq!(logged(), 1);
+        assert_eq!(asked(&server, "/channels/300/typing").await, 2);
+        // A reply that gets a note whatever it says shows no typing.
+        open.on_message(&rest, reply_message(202, 100, "", Some(root)))
+            .await;
+        assert_eq!(asked(&server, "/channels/300/typing").await, 2);
         Ok(())
     }
 
@@ -3636,7 +4823,16 @@ mod tests {
         };
         assert!(first.get("message_reference").is_some());
         assert_eq!(second.get("message_reference"), None);
-        assert_eq!(first.get("content"), second.get("content"));
+        // On its own nothing shows whose message it answers, so it says:
+        // the member is named, and not pinged.
+        let text = |m: &Value| {
+            m.get("content")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned()
+        };
+        assert_eq!(text(second), format!("<@7> {}", text(first)));
+        assert_eq!(second.pointer("/allowed_mentions/parse"), Some(&json!([])));
         for send in [first, second] {
             assert_eq!(send.get("nonce"), Some(&json!("200")));
             assert_eq!(send.get("enforce_nonce"), Some(&json!(true)));
@@ -3840,6 +5036,51 @@ mod tests {
         assert!(
             bad.as_deref()
                 .is_some_and(|e| e.contains("DISCORD_MESSAGE_CONTENT must be true or false")),
+            "{bad:?}"
+        );
+        Ok(())
+    }
+
+    /// A question asked by mention is answered where replies are, unless
+    /// the operator says otherwise either way, and the bot asks Discord for
+    /// messages when it answers either. Never for every message's text on
+    /// their account: a message that names the bot comes with its text.
+    #[test]
+    fn mentions_follow_replies_unless_set() -> anyhow::Result<()> {
+        let cfg = |mentions: Option<&str>| {
+            let mut pairs = vec![
+                ("DISCORD_TOKEN", "abc"),
+                (Config::MESSAGE_CONTENT_ENV, "true"),
+            ];
+            if let Some(v) = mentions {
+                pairs.push((Mentions::ENV, v));
+            }
+            Config::from_vars(vars(&pairs))
+        };
+        let on = ReplyDepth::parse(Some("2")).map_err(|e| anyhow::anyhow!(e.0))?;
+        let off = ReplyDepth::OFF;
+        let all = shard::Intents::GUILD_MESSAGES.with(shard::Intents::MESSAGE_CONTENT);
+        for (set, replies, answered, intents) in [
+            (None, off, false, shard::Intents::NONE),
+            (None, on, true, all),
+            (Some("true"), off, true, shard::Intents::GUILD_MESSAGES),
+            (Some("true"), on, true, all),
+            (Some("false"), off, false, shard::Intents::NONE),
+            // Replies still arrive as messages.
+            (Some("false"), on, false, all),
+        ] {
+            let c = cfg(set)?;
+            assert_eq!(
+                (c.mentions.answered(replies), c.intents(replies)),
+                (answered, intents),
+                "{set:?} {replies:?}"
+            );
+        }
+        assert_eq!(cfg(None)?.mentions, Mentions::AsReplies);
+        let bad = cfg(Some("sometimes")).err().map(|e| e.to_string());
+        assert!(
+            bad.as_deref()
+                .is_some_and(|e| e.contains("DISCORD_MENTIONS must be true or false")),
             "{bad:?}"
         );
         Ok(())
