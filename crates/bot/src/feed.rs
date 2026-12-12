@@ -614,9 +614,11 @@ pub async fn page(
                        jsonb_agg(jsonb_build_object(
                            'kind', r.rater_kind, 'score', r.score, 'comment', r.comment,
                            'tags', r.tags) ORDER BY r.ts)
-                           -- Not one tagged spam, harassment or junk, nor
-                           -- one the operator dismissed.
+                           -- Not one still waiting for its tags, nor one
+                           -- tagged spam, harassment or junk, nor one the
+                           -- operator dismissed.
                            FILTER (WHERE r.comment IS NOT NULL
+                                     AND NOT r.tag_pending
                                      AND NOT coalesce(r.tags && $9::text[], false)
                                      AND q.status IS DISTINCT FROM 'dismissed'),
                        '[]'::jsonb) END AS comments
@@ -758,9 +760,11 @@ async fn read_calls(
                        jsonb_agg(jsonb_build_object(
                            'kind', r.rater_kind, 'score', r.score, 'comment', r.comment,
                            'tags', r.tags) ORDER BY r.ts)
-                           -- Not one tagged spam, harassment or junk, nor
-                           -- one the operator dismissed.
+                           -- Not one still waiting for its tags, nor one
+                           -- tagged spam, harassment or junk, nor one the
+                           -- operator dismissed.
                            FILTER (WHERE r.comment IS NOT NULL
+                                     AND NOT r.tag_pending
                                      AND NOT coalesce(r.tags && $4::text[], false)
                                      AND q.status IS DISTINCT FROM 'dismissed'),
                        '[]'::jsonb) END AS comments

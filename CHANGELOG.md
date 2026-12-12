@@ -20,7 +20,73 @@ instead.
 
 ## [Unreleased]
 
+The next release is 3.0.0, a major release. Its migration rewrites stored ratings and
+drops columns, 2.x cannot run on its schema, and the rating shapes of the HTTP API, the
+admin API, the MCP tools and `judge-cli` change. Read **Upgrading** before deploying it.
+
 ### Added
+
+- **A comment on any rating** (D50). A rating is *Correct* or *Incorrect*, and either
+  can carry a comment of up to 2000 characters: what went wrong, or what a correct
+  answer should also have said. A rating with a comment opens an item in the operator's
+  feedback queue. A rating without one opens none.
+  - *Discord*: *Correct* is recorded on the click, and its confirmation has an **Add a
+    comment** button. *Incorrect* opens a form with one optional text. The comment form
+    opens on the comment already there, and changes the comment alone: it never changes
+    the verdict, when it was given or whether it counts as a judge's. A form that opened
+    empty only adds a comment where there is still none.
+  - *Web*: the same two buttons under an answer, with a comment form after a *Correct*
+    and with an *Incorrect*.
+- **Tags on comments.** Each comment is filed under one or more of `correction`,
+  `additional_context`, `bad_citation`, `wrong_card`, `misread_question`,
+  `wrong_refusal`, `outdated`, `spam`, `harassment`, `junk` and `other`.
+  - A model tags each comment when it is written. The call shows it the question, the
+    answer, the verdict and the comment, and its answer can only be tags from that
+    list. It is billed to `JUDGE_MAX_USD` like any other call: about 1,500 input tokens
+    and a few dozen output tokens a comment. A comment that was not tagged then is
+    picked up by a sweep every serving process runs every five minutes.
+  - An answer from the model that cannot be used, a call cut off at two minutes, or a
+    request the provider refuses as a request (400, 413, 422) counts against the
+    comment: three tries ten minutes apart, then one a day, and after ten it is left
+    untagged for the operator. A provider that is unreachable or answers with any
+    other error counts against nothing.
+  - The spend is bounded beyond the cap: no tagging call is sent while less than $0.50
+    of the cap is left, a rewritten comment is sent at most once in ten minutes, a
+    rater has at most 20 sends an hour, and the instance 120 (the new `tag_sends`
+    table records each send for an hour). A tagging call the cap refuses is not counted
+    among the questions refused.
+  - The operator can tag a comment in the queue (the admin page, `queue_tag`,
+    `judge-cli queue-tag`). The operator's tags replace the model's and the model does
+    not tag over them.
+  - The queue filters by tag. Items tagged nothing but `spam`, `harassment` or `junk`
+    are left out of a page unless asked for (`unwanted`, or a filter naming one of the
+    three). An item that is also tagged something else is listed like any other.
+  - Tags never change a rating's score and are never read when a question is answered.
+  - A rater who sends the same words again keeps their tags and reopens nothing,
+    whichever verdict they come with. Other words start untagged and reopen the item.
+- **`[models.tag]`** in `judge.toml`: the model that tags comments. Optional. Without it
+  the stage runs on the extract stage's provider: `claude-haiku-5-5` where that is
+  Anthropic's own API (the `direct` endpoint at Anthropic's address, priced by the
+  built-in table; also the setup with no `judge.toml`), else the extract stage as it is
+  configured. The startup summary line and `judge-cli config` name it.
+- **`JUDGE_FEEDBACK_TAGGING`** (default true). `false` stops the model from reading
+  comments: they stay untagged until the operator tags them, `[models.tag]` is not
+  read, and comments that were waiting for tags are released when the process starts.
+- **`JUDGE_FEEDBACK_DELETE`, `JUDGE_FEEDBACK_DELETE_DAYS`,
+  `JUDGE_FEEDBACK_DELETE_RATINGS`**: what the refresh's `sweep` step deletes of the
+  comments tagged nothing but `spam`, `harassment` or `junk`. A comment that is also
+  tagged something else is never deleted.
+  - `JUDGE_FEEDBACK_DELETE` names the tags, separated by commas or spaces, or `none`.
+    Blank: all three. No other tag can be named.
+  - `JUDGE_FEEDBACK_DELETE_DAYS` is how many days after it was tagged a comment is
+    deleted (1 to 3650, default 30). Retag it in the queue to keep it.
+  - `JUDGE_FEEDBACK_DELETE_RATINGS=true` deletes the rating with the comment. By
+    default only the comment is deleted and the rating stays and counts. A rating whose
+    queue item the operator wrote a note on is kept either way, without its comment.
+- **The public pages hold comments back.** With `JUDGE_PUBLIC_FEEDBACK=true` a comment
+  is shown only once it is tagged, and never one tagged `spam`, `harassment` or `junk`,
+  nor one whose queue item was dismissed. With tagging off, comments are shown as they
+  arrive.
 
 - **Replies.** With `JUDGE_REPLY_DEPTH` above 1, anyone can reply to an answer, their own
   question's or someone else's, and the reply is judged with the conversation it
@@ -59,9 +125,7 @@ instead.
     rate limits and the spend cap like a question. It is deleted with the call it replies
     to, and leaves the public pages with it.
   - Two migrations: three columns on `calls`, and the tables `discord_messages` and
-    `reply_claims`. A 2.0 build started afterwards stores no replies, shows a stored
-    reply as a question of its own with rating buttons, and its refresh retires a reply
-    that holds no citation of its own, which 2.1 restores at its next refresh.
+    `reply_claims`.
 
 - **Questions by mention.** A Discord message that mentions the bot is a question like
   `/judge`'s, answered under the message, with rating buttons. `/help`'s **Data** list
@@ -107,8 +171,6 @@ instead.
   from the scheduled refresh, to `JUDGE_ALERT_WEBHOOK`, at most once each. One migration (a
   `rule_sections` table and a `categories.unresolved` column). The first refresh after
   the upgrade loads the stored CR again to record its titles, which costs no embedding.
-  A 2.0 build started afterwards leaves them alone: its
-  refresh does not write into a schema it does not know.
 
 ### Fixed
 
@@ -140,12 +202,100 @@ instead.
 - **Rolling back is guaranteed only between patch releases.** A patch release is fixes
   and dependency updates, with no migration and nothing new stored. A minor release may
   migrate or store what the previous minor cannot read, so going back from one is not
-  guaranteed without the backup taken before the upgrade. A 2.0 build started after 2.1
-  has run still starts. It shows an answer cited from format legality without its
-  citations and under the category's id, and its refresh retires that answer. 2.1
-  restores it at its next refresh.
+  guaranteed without the backup taken before the upgrade. A major release cannot be
+  rolled back without that backup.
+- **A rating is Correct or Incorrect** (D50). *Partially correct* is removed.
+  - Every stored *Partially correct* rating becomes *Incorrect* in the migration. A call
+    that a judge rated partial therefore leaves the examples shown to the model, and a
+    crowd's partial votes now count against a call.
+  - An answer posted before the upgrade keeps its three buttons for as long as the
+    message exists. Its *Partially correct* button rates *Incorrect*.
+  - The rater no longer chooses a category. A rating from before the upgrade keeps the
+    category its rater chose as a tag, marked as the rater's, and its two texts ("what
+    is wrong", "the right answer") become one comment.
+- **Discord's rating row** is **Incorrect**, **Correct** and, where replies are on,
+  **Reply**. The *Incorrect* form has one optional text in place of a category menu and
+  two texts.
+- **A rating is replaced only after the rater confirmed it.** A first rating from
+  Discord is written only if the rater has none (a second device, a double click), as
+  the web's already was. A comment added to a *Correct* never rewrites the rating.
+- **`POST /api/calls/{id}/feedback`** takes `score` (`correct` or `incorrect`) and an
+  optional `comment`. `name` signs a comment and is refused without one. A comment for
+  the session's own *Correct* that has none is written without `replace`; over another
+  comment it is a 409 `confirm`; a blank `comment` with `replace: true` removes the
+  comment, and a *Correct* that names no comment changes nothing. The 409's `earlier` has `score` and `commented`. The body may be up to
+  32 KiB.
+- **The feed and a call's page** (`GET /api/feed`, `GET /api/calls/{id}`) carry
+  `comments` in place of `reasons`: each has `rater_kind`, `score`, `comment` and
+  `tags`.
+- **The feedback queue** (`GET /admin/api/queue`, `queue_list`, `judge-cli queue`)
+  lists every rating with a comment, *Correct* ones included. Each item has `comment`,
+  `commented_at`, `tags`, `tagged_by` and `tag_wait` (`none`, `pending` or `failed`). It filters by `tag` and
+  `unwanted`. `POST /admin/api/queue/{id}/tags`, `queue_tag` and `judge-cli queue-tag`
+  are new.
+- **The startup summary line** names the tagging stage:
+  `config=… extract=… synth=… tag=… embed=… cap=…`.
 - **Building from source needs Rust 1.100** (`rust-toolchain.toml`, the `Dockerfile`).
 - **cloudflared 2026.11.1** for the tunnel.
+
+### Removed
+
+- **The `partial` score**: `score: "partial"` in a feedback request is a 400, and the
+  `partial` count is gone from `ratings` in `GET /api/feed`, `GET /api/calls/{id}`,
+  `GET /api/stats` and `GET /admin/api/usage`.
+- **`category`, `wrong` and `right`** in a feedback request (a 400: unknown fields are
+  refused), in the feed's reasons, in a queue item and in a call's ratings
+  (`/admin/api/calls/{id}`, `admin_call`).
+- **The queue's `category` filter**: `?category=` on `/admin/api/queue`, `category` in
+  `queue_list` and `judge-cli queue --category`. Filter by `tag`.
+- **The `ratings.category`, `ratings.what_wrong` and `ratings.right_answer` columns.**
+
+### Upgrading
+
+3.0.0 cannot run beside 2.x, and 2.x cannot run on its schema.
+
+**Before the deploy**
+
+- **Take a backup.** It is the only way back to 2.x. `scripts/deploy.sh` takes one
+  itself when `BACKUP_S3_BUCKET` is set in `.env.deploy`; otherwise run
+  `scripts/backup-db.sh` or `docker compose run --rm backup run` first.
+- **Decide whether comments are deleted.** By default the refresh deletes a comment
+  30 days after it was tagged nothing but `spam`, `harassment` or `junk`, and keeps its
+  rating. Set `JUDGE_FEEDBACK_DELETE=none` in `.env` to keep every comment, or name the
+  tags to delete.
+- **Decide whether a model reads comments.** Tagging is on by default and each new
+  comment costs one small call on the spend cap. `JUDGE_FEEDBACK_TAGGING=false` turns
+  it off.
+- **Check the tagging model if `judge.toml` puts the extract stage on Anthropic's own
+  API.** The tagging stage then defaults to `claude-haiku-5-5` on that provider, with
+  the same key. Add a `[models.tag]` table to use another model. On any other provider,
+  a `direct` endpoint with another `base_url`, or an extract stage with its own
+  `pricing`, it uses the extract stage as configured and needs nothing.
+- **Update clients of the HTTP API, the MCP admin tools and `judge-cli`** for the shapes
+  under **Changed** and **Removed**.
+
+**The deploy**
+
+Run `scripts/deploy.sh --pull` (or `--build`), as for any release. It sees a major
+upgrade: it takes a backup when one is configured, starts the new release beside the
+old one in maintenance,
+stops the old one once the new one listens, and waits for the migration. While the
+migration runs, questions get the maintenance reply and `/api/health` fails.
+
+**What the migration does to ratings**
+
+- every *Partially correct* (2) becomes *Incorrect* (1)
+- the two texts of a rating become one comment, a blank line between them
+- the category a rater chose becomes the rating's tag
+- the `category`, `what_wrong` and `right_answer` columns are dropped
+- no comment is left waiting for the tagging model: every comment from before the
+  upgrade came with a category
+
+**Rolling back**
+
+A 2.x release refuses to start against the migrated database. Restore the backup taken
+before the upgrade and deploy the previous release (`docs/DEPLOYMENT.md`, Rolling
+back).
 
 ## [2.0.0] - 2026-11-25
 

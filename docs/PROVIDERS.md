@@ -42,6 +42,14 @@ the type its schema is generated from (invariant I5 in `docs/DECISIONS.md`).
 | 3 | Synthesis, tool continuation | same | same | same (cache-preserving) | same | same |
 | 4 | Synthesis, citation retry | same | `lookup_rules` still listed | **none** | same | same |
 
+A fifth shape is sent outside the pipeline, once per comment a rater writes
+(`judge_bot::tagging`, D50). It is the simplest of the five and goes through the same
+seam and the same cap:
+
+| # | Call | System | Tools | Tool choice | Structured output | Effort |
+|---|---|---|---|---|---|---|
+| 5 | Tagging a comment | cached, stable | none | — | `Tagged` schema (a list of `FeedbackTag`) | low |
+
 The pipeline also needs:
 
 - Refusal detection (`stop_reason: refusal` → `JudgeError::LlmRefused`).
@@ -184,7 +192,8 @@ usage the response reports. The reservation is sized from the serialized *neutra
 
 Around the meter:
 
-- Each process has one `SpendMeter`, shared by both stages and by every clone.
+- Each process has one `SpendMeter`, shared by every stage (extraction, synthesis,
+  tagging, embedding) and by every clone.
   `JUDGE_MAX_USD` is the cap.
 - A 2xx body that fails to decode is still billed: each backend exposes a lenient
   `usage_of(body)`.
@@ -363,8 +372,9 @@ provider *kind* (`voyage | openai`, not the operator's table name), model and di
 ## 5. Configuration
 
 **Default setup.** With no `judge.toml`, the binaries build their setup from `.env`:
-Anthropic direct with `ANTHROPIC_API_KEY`, `claude-opus-5-5` for both stages,
-Voyage if `VOYAGE_API_KEY` is set. The eval numbers were measured on that setup.
+Anthropic direct with `ANTHROPIC_API_KEY`, `claude-opus-5-5` for extraction and
+synthesis, `claude-haiku-5-5` for tagging comments, Voyage if `VOYAGE_API_KEY` is set.
+The eval numbers were measured on that setup.
 
 A `judge.toml` (path from `JUDGE_CONFIG`, else `./judge.toml` if present) selects
 providers and models. `judge.example.toml` documents every option with its default. Two
@@ -415,6 +425,14 @@ output = 20.0
 cache_read = 0.2                   # defaults to `input`
 cache_write = 5.0                  # defaults to 1.25 × `input`, Anthropic's write premium
 
+# Optional: the model that tags raters' comments (D50). Absent, the stage runs on
+# the extract stage's provider: claude-haiku-5-5 when that is Anthropic's own API,
+# else the extract stage as it is configured.
+# [models.tag]
+# provider = "anthropic"
+# model = "claude-haiku-5-5"
+# max_tokens = 1000
+
 [models.embed]
 provider = "voyage"                # kind = "voyage" provider, implied when absent
 model = "voyage-3.5"
@@ -442,8 +460,26 @@ The loader enforces these rules at load time, each with a message naming the key
 The loader is hermetic: `from_toml`/`from_vars` read `JUDGE_MAX_USD` and the keys through
 an injected environment, so its tests never touch the process environment. Every binary
 logs `Config::summary()` at startup (`config=<file or "env"> extract=ollama/qwen3:8b
-synth=anthropic/claude-opus-5-5 embed=voyage/voyage-3.5 cap=$5.00`). `judge-cli config`
-prints the same, secrets redacted.
+synth=anthropic/claude-opus-5-5 tag=ollama/qwen3:8b embed=voyage/voyage-3.5 cap=$5.00`).
+`judge-cli config` prints the same, secrets redacted.
+
+**The tagging stage.** `[models.tag]` takes the keys of the other two chat stages
+(`provider`, `model`, `max_tokens`, `effort`, `pricing`) and is checked the same way.
+Its defaults are low effort and 1000 output tokens. With no table the loader makes the
+stage from the extract stage (`default_tag_stage`):
+
+- extract on an `anthropic` provider with `endpoint = "direct"` at Anthropic's own
+  address (no `base_url`, or `https://api.anthropic.com`) and priced by the built-in
+  table: `claude-haiku-5-5` on that provider at the table's price, low effort and 1000
+  output tokens
+- anything else (another provider or endpoint, a `direct` endpoint with another
+  `base_url`, an extract stage with its own `pricing`): the extract stage as it is
+  configured, with its model, price, effort and `max_tokens`, since that is the one
+  setup known to work there
+
+`JUDGE_FEEDBACK_TAGGING=false` stops the stage from being used. A `[models.tag]` table
+is then parsed for its shape and not resolved: its provider is not looked up, its key
+is not read, and no backend is built or probed.
 
 **Under Docker.** `JUDGE_CONFIG` in `.env` is a *host* path (`./judge.toml`, as `cargo run`
 reads it). `docker-compose.yml` bind-mounts that file into `judgebot` and `refresh` at
@@ -458,15 +494,15 @@ consequences:
   `scripts/deploy.sh`: its new container reads the file, with no downtime.
 
 `judge.toml` is gitignored (per host, not secret). So is `docker-compose.override.yml`,
-the documented home for cloud-credential mounts. `refresh` resolves all three stages of
-the file as the others do, so every named provider's key must be in `.env` for it as well.
+the documented home for cloud-credential mounts. `refresh` resolves every stage of the
+file as the others do, so every named provider's key must be in `.env` for it as well.
 
 ## 6. Provider-independent parts
 
 - `crates/core`: `Deps`, `judge()`, `Verdict::validate`, `Citation`. No provider type
   reaches it.
-- The synthesis and extraction prompts, the `Harness` enum and the pinned SHA-256 of the
-  system prompt. An OpenAI backend gets the same `Harness::Tool` prompt. The tool is still
+- The synthesis, extraction and tagging prompts, the `Harness` enum and the pinned
+  SHA-256 of the synthesis system prompt. An OpenAI backend gets the same `Harness::Tool` prompt. The tool is still
   named `lookup_rules`, and the wire format is left to the backend.
 - The agent surface (`crates/agent`, sessions, MCP, CLI, the skill). The calling agent is
   the model there, so providers do not apply. The built-in `judge` tool reports which

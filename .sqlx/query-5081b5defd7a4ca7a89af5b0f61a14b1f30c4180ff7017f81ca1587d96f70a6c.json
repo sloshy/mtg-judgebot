@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ratings SET tag_pending = false, tag_attempts = 0 WHERE tag_pending",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "5081b5defd7a4ca7a89af5b0f61a14b1f30c4180ff7017f81ca1587d96f70a6c"
+}

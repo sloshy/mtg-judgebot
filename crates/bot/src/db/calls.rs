@@ -17,6 +17,7 @@ use super::{CALLS_REWRITE_LOCK, Vectors, bad_row, bad_row_from, cards, upstream}
 use crate::{
     feedback::{self, IpDays},
     session::{PersistCall, SessionId},
+    tagging::Tagger,
 };
 
 /// A stored rating's score and comment.
@@ -33,6 +34,10 @@ pub struct PgCallStore {
     /// How long a web rating keeps its address (`FEEDBACK_IP_DAYS`): every
     /// rating written sweeps the older ones.
     ip_days: IpDays,
+    /// What tags a comment once it is written (`JUDGE_FEEDBACK_TAGGING`).
+    /// With one, a new comment is stored pending and queued for it; without,
+    /// a comment is stored untagged and nothing waits for a model.
+    tagger: Option<Arc<Tagger>>,
 }
 
 impl fmt::Debug for PgCallStore {
@@ -52,6 +57,24 @@ impl PgCallStore {
             pool,
             vectors: None,
             ip_days: IpDays::from_env(),
+            tagger: None,
+        }
+    }
+
+    /// The same store, with every comment it writes tagged by `tagger`: the
+    /// one write is where a comment is queued, so no interface that takes
+    /// ratings can leave one out.
+    #[must_use]
+    pub fn with_tagger(mut self, tagger: Arc<Tagger>) -> Self {
+        self.tagger = Some(tagger);
+        self
+    }
+
+    /// Queue the comment `user_id` now has on `call` for tagging, after
+    /// the write that stored it pending has committed.
+    fn tag_soon(&self, call: CallId, user_id: String) {
+        if let Some(tagger) = &self.tagger {
+            tagger.tag_soon(call, user_id);
         }
     }
 
@@ -90,8 +113,9 @@ impl PgCallStore {
     /// `forget_user` takes them in; the sweep skips rows it cannot lock).
     /// A comment that `changed` is new work: its item is opened, or
     /// reopened with the operator's earlier note kept for reference. The
-    /// same words sent again reopen nothing, so an item the operator
-    /// dismissed stays dismissed. No comment: nothing left to read, but
+    /// same words sent again reopen nothing, whatever the verdict beside
+    /// them, so an item the operator dismissed stays dismissed (and its
+    /// comment off the public pages). No comment: nothing left to read, but
     /// the operator's own writing on an item is never deleted by a rater.
     async fn queue_item(
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
@@ -172,36 +196,53 @@ impl PgCallStore {
             return Ok(RatedNew::Taken(taken.clone()));
         }
         let changed = before.as_ref().and_then(|e| e.comment.as_deref()) != comment;
+        // A comment waits for its tags only where something will tag it.
+        let pending = self.tagger.is_some() && comment.is_some();
         // No row when the call is gone (the retention deleted it) or is a
         // reply, which is never rated; a call deleted between the check and
         // the insert fails the foreign key. Every field is written, so a
         // replaced rating keeps nothing of the name or address it replaces.
         // Of the comment's tags and time it keeps what belongs to the same
         // words: sent again unchanged they stay as they were, and any other
-        // comment (or none) starts untagged.
+        // comment starts untagged. A rating with no comment keeps none (a
+        // rating from before 3.0 could hold a tag with no words). When the
+        // comment was last sent to the tagging model (`tag_tried_at`) is
+        // kept through every rewrite: it is what spaces the sends out.
         let written = if replace {
             sqlx::query!(
                 r#"
                 INSERT INTO ratings (call_id, user_id, score, is_judge, rater_kind, comment,
-                                     commented_at, web_name, ip, user_agent)
+                                     commented_at, tag_pending, web_name, ip, user_agent)
                 SELECT $1, $2, $3, $4, $5, $6, CASE WHEN $6::text IS NOT NULL THEN now() END,
-                       $7, $8::text::inet, $9
+                       $10, $7, $8::text::inet, $9
                 WHERE EXISTS (SELECT 1 FROM calls WHERE id = $1 AND reply_to IS NULL)
                 ON CONFLICT (call_id, user_id)
                 DO UPDATE SET score = EXCLUDED.score, is_judge = EXCLUDED.is_judge,
                               rater_kind = EXCLUDED.rater_kind, comment = EXCLUDED.comment,
                               commented_at = CASE
-                                  WHEN ratings.comment IS DISTINCT FROM EXCLUDED.comment
+                                  WHEN EXCLUDED.comment IS NULL
+                                    OR ratings.comment IS DISTINCT FROM EXCLUDED.comment
                                   THEN EXCLUDED.commented_at ELSE ratings.commented_at END,
                               tags = CASE
-                                  WHEN ratings.comment IS DISTINCT FROM EXCLUDED.comment
+                                  WHEN EXCLUDED.comment IS NULL
+                                    OR ratings.comment IS DISTINCT FROM EXCLUDED.comment
                                   THEN NULL ELSE ratings.tags END,
                               tagged_by = CASE
-                                  WHEN ratings.comment IS DISTINCT FROM EXCLUDED.comment
+                                  WHEN EXCLUDED.comment IS NULL
+                                    OR ratings.comment IS DISTINCT FROM EXCLUDED.comment
                                   THEN NULL ELSE ratings.tagged_by END,
                               tagged_at = CASE
-                                  WHEN ratings.comment IS DISTINCT FROM EXCLUDED.comment
+                                  WHEN EXCLUDED.comment IS NULL
+                                    OR ratings.comment IS DISTINCT FROM EXCLUDED.comment
                                   THEN NULL ELSE ratings.tagged_at END,
+                              tag_pending = CASE
+                                  WHEN EXCLUDED.comment IS NULL
+                                    OR ratings.comment IS DISTINCT FROM EXCLUDED.comment
+                                  THEN EXCLUDED.tag_pending ELSE ratings.tag_pending END,
+                              tag_attempts = CASE
+                                  WHEN EXCLUDED.comment IS NULL
+                                    OR ratings.comment IS DISTINCT FROM EXCLUDED.comment
+                                  THEN 0 ELSE ratings.tag_attempts END,
                               web_name = EXCLUDED.web_name, ip = EXCLUDED.ip,
                               user_agent = EXCLUDED.user_agent, ts = now()
                 "#,
@@ -214,6 +255,7 @@ impl PgCallStore {
                 name,
                 ip,
                 user_agent,
+                pending,
             )
             .execute(&mut *tx)
             .await
@@ -223,9 +265,9 @@ impl PgCallStore {
             sqlx::query!(
                 r#"
                 INSERT INTO ratings (call_id, user_id, score, is_judge, rater_kind, comment,
-                                     commented_at, web_name, ip, user_agent)
+                                     commented_at, tag_pending, web_name, ip, user_agent)
                 SELECT $1, $2, $3, $4, $5, $6, CASE WHEN $6::text IS NOT NULL THEN now() END,
-                       $7, $8::text::inet, $9
+                       $10, $7, $8::text::inet, $9
                 WHERE EXISTS (SELECT 1 FROM calls WHERE id = $1 AND reply_to IS NULL)
                 ON CONFLICT (call_id, user_id) DO NOTHING
                 "#,
@@ -238,6 +280,7 @@ impl PgCallStore {
                 name,
                 ip,
                 user_agent,
+                pending,
             )
             .execute(&mut *tx)
             .await
@@ -260,6 +303,9 @@ impl PgCallStore {
             .await
             .map_err(upstream("sweep raters' addresses"))?;
         tx.commit().await.map_err(upstream("commit rating"))?;
+        if pending && changed {
+            self.tag_soon(call, user_id);
+        }
         Ok(RatedNew::Recorded)
     }
 
@@ -271,6 +317,7 @@ impl PgCallStore {
         rater: &Rater,
         score: Score,
         comment: Option<&judge_core::FeedbackText>,
+        replace: bool,
     ) -> Result<Commented, JudgeError> {
         let id = rater.id();
         let user_id = id.stored();
@@ -286,31 +333,56 @@ impl PgCallStore {
         };
         let done = match (before.comment.as_deref(), comment) {
             (None, None) => return Ok(Commented::Unchanged),
-            // The same words again: nothing to write, and their tags stay.
-            (Some(old), Some(new)) if old == new => return Ok(Commented::Set),
+            // The same words again: their tags and time stay. Confirmed,
+            // the name they are signed with is the request's (a web rater
+            // may sign again under another); unconfirmed, nothing is written.
+            (Some(old), Some(new)) if old == new => {
+                if replace && matches!(rater, Rater::Web { .. }) {
+                    sqlx::query!(
+                        "UPDATE ratings SET web_name = $3 WHERE call_id = $1 AND user_id = $2",
+                        call.into_inner(),
+                        user_id,
+                        name,
+                    )
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(upstream("sign a comment"))?;
+                    tx.commit().await.map_err(upstream("commit comment"))?;
+                }
+                return Ok(Commented::Set);
+            }
+            // Other words are on it, and nobody confirmed replacing them.
+            (Some(_), _) if !replace => return Ok(Commented::Refused(Some(before))),
             (_, Some(_)) => Commented::Set,
             (Some(_), None) => Commented::Removed,
         };
-        // Only the comment, with the time and tags that go with it: the
-        // score, `ts` and `is_judge` are the verdict's, which this is not.
+        let pending = self.tagger.is_some() && comment.is_some();
+        // Only the comment, with the time and tags that go with it, and the
+        // name a web rater signs it with (none given, none kept): the score,
+        // `ts` and `is_judge` are the verdict's, which this is not.
         sqlx::query!(
             r#"
             UPDATE ratings
             SET comment = $3, commented_at = CASE WHEN $3::text IS NOT NULL THEN now() END,
                 tags = NULL, tagged_by = NULL, tagged_at = NULL,
-                web_name = coalesce($4, web_name)
+                tag_pending = $5, tag_attempts = 0,
+                web_name = $4
             WHERE call_id = $1 AND user_id = $2
             "#,
             call.into_inner(),
             user_id,
             comment,
             name,
+            pending,
         )
         .execute(&mut *tx)
         .await
         .map_err(upstream("write a comment"))?;
         Self::queue_item(&mut tx, call, &user_id, comment, true).await?;
         tx.commit().await.map_err(upstream("commit comment"))?;
+        if pending {
+            self.tag_soon(call, user_id);
+        }
         Ok(done)
     }
 
@@ -567,8 +639,10 @@ impl CallStore for PgCallStore {
         rater: &Rater,
         score: Score,
         comment: Option<&judge_core::FeedbackText>,
+        replace: bool,
     ) -> Result<Commented, JudgeError> {
-        self.write_comment(call, rater, score, comment).await
+        self.write_comment(call, rater, score, comment, replace)
+            .await
     }
 
     async fn earlier_rating(
@@ -766,6 +840,17 @@ impl CallStore for PgCallStore {
             .await
             .map_err(upstream("delete ratings"))?
             .rows_affected();
+        // The record that their comments were sent for tagging (an hour's
+        // worth, the user id and a time) names them too. The id goes and
+        // the rows stay: they still count toward the instance's hourly
+        // limit, which forgetting must not be a way around.
+        sqlx::query!(
+            "UPDATE tag_sends SET user_id = NULL WHERE user_id = $1",
+            user_id
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(upstream("anonymize tagging sends"))?;
         // A public call keeps its text, which the channel saw: only who asked
         // goes. A private one was the asker's alone, so its text goes too, and
         // with it what it cited and which cards it was about.

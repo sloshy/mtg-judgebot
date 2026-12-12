@@ -757,13 +757,21 @@ struct ModelsEntry {
     extract: StageEntry,
     /// Synthesis: the judge's answer, with at most one `lookup_rules` round.
     synth: StageEntry,
+    /// Tagging: one small call per comment a rater writes, which files it
+    /// under tags for the feedback queue (correction, additional context,
+    /// spam and so on). Absent: claude-haiku-5-5 on the extract stage's
+    /// provider when that is Anthropic's own API (the direct endpoint at
+    /// Anthropic's address, at the built-in price), else the extract stage
+    /// as it is configured. Not read when `JUDGE_FEEDBACK_TAGGING=false`.
+    #[serde(default)]
+    tag: Option<StageEntry>,
     /// Embeddings for vector search. Absent turns vector search off,
     /// and the bot still works.
     #[serde(default)]
     embed: Option<EmbedEntry>,
 }
 
-/// `[models.extract]` / `[models.synth]`.
+/// `[models.extract]` / `[models.synth]` / `[models.tag]`.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct StageEntry {
@@ -777,7 +785,7 @@ struct StageEntry {
     model: ModelId,
     /// The output ceiling in tokens, reasoning included. Default 2000 for
     /// extract (4000 when its effort is high or above, where a model thinks
-    /// longer), 16000 for synth.
+    /// longer), 16000 for synth, 1000 for tag.
     #[serde(default)]
     #[schemars(with = "Option<u32>", range(min = 1))]
     max_tokens: Option<MaxTokens>,
@@ -786,8 +794,8 @@ struct StageEntry {
     /// claude-haiku-5-5, low for claude-sonnet-5-5 and any other model or
     /// provider. For synth, medium for claude-opus-5-5 and claude-haiku-5-5,
     /// low for claude-sonnet-5-5, high for any other. A truncated answer
-    /// retries once at medium, or at low from medium. On an `openai` provider
-    /// it needs `reasoning_effort = true`.
+    /// retries once at medium, or at low from medium. For tag, low. On an
+    /// `openai` provider it needs `reasoning_effort = true`.
     #[serde(default)]
     effort: Option<EffortKnob>,
     /// The model's price, which the spend cap reserves and settles at.
@@ -1076,6 +1084,30 @@ pub enum ConfigError {
         /// The value as set.
         value: String,
     },
+    /// `JUDGE_FEEDBACK_TAGGING` is not a boolean.
+    #[error("{}={value:?}: not true or false", crate::tagging::TAGGING_ENV)]
+    BadFeedbackTagging {
+        /// The value as set.
+        value: String,
+    },
+    /// `JUDGE_FEEDBACK_DELETE`, `JUDGE_FEEDBACK_DELETE_DAYS` or
+    /// `JUDGE_FEEDBACK_DELETE_RATINGS` does not read.
+    #[error(
+        "{var}={value:?}: {}",
+        if *var == crate::feedback::DELETE_ENV {
+            "not `none` or a list of spam, harassment, junk"
+        } else if *var == crate::feedback::DELETE_DAYS_ENV {
+            "not a whole number of days from 1 to 3650"
+        } else {
+            "not true or false"
+        }
+    )]
+    BadFeedbackDelete {
+        /// The variable.
+        var: &'static str,
+        /// The value as set.
+        value: String,
+    },
     /// `FEEDBACK_IP_DAYS` is not a whole number of days in range.
     #[error(
         "{}={value:?}: not a whole number of days from 1 to {} (unset keeps web raters' addresses {} days)",
@@ -1258,10 +1290,12 @@ impl ConfigError {
             Self::BadSourceUrl { .. } => env(SOURCE_URL_ENV),
             Self::BadContact { var, .. }
             | Self::BadBudget { var, .. }
+            | Self::BadFeedbackDelete { var, .. }
             | Self::BadPublicStats { var, .. } => env(var),
             Self::BadSchedule { .. } => env(jobs::REFRESH_HOURS_ENV),
             Self::BadRetention { .. } => env(prune::RETENTION_ENV),
             Self::BadFeedbackIpDays { .. } => env(crate::feedback::IP_DAYS_ENV),
+            Self::BadFeedbackTagging { .. } => env(crate::tagging::TAGGING_ENV),
             Self::BadPublicFeedback { .. } => env(feed::PUBLIC_FEEDBACK_ENV),
             Self::BadLocale { .. } => env(LOCALE_ENV),
             Self::BadFeed { .. } => env(feed::FEED_ENV),
@@ -1634,11 +1668,54 @@ impl Embed {
     }
 }
 
-/// Both chat stages.
+/// The chat stages.
 #[derive(Clone, Debug)]
 struct Chat {
     extract: Stage,
     synth: Stage,
+    /// Tagging raters' comments ([`crate::tagging`]).
+    tag: Stage,
+}
+
+/// The model a tagging stage nobody configured runs on, where the extract
+/// stage's provider is Anthropic's own API: the cheapest one the price
+/// table lists. Sorting a comment needs no more.
+const TAG_DEFAULT_MODEL: &str = "claude-haiku-5-5";
+
+/// The tagging stage when the configuration names none (or tagging is
+/// off): on `extract`'s provider.
+///
+/// * [`TAG_DEFAULT_MODEL`], at the tagging stage's own effort and ceiling
+///   and the table's price, where that provider is Anthropic's own API:
+///   the `direct` endpoint at Anthropic's address, with `extract` itself
+///   priced by the table. A `direct` endpoint pointed elsewhere (a gateway,
+///   a local server) or an operator's price says the provider is not that,
+///   and may have no such model.
+/// * Otherwise `extract` as it is: its model, price, effort and ceiling
+///   are the one setup the operator has certainly made work there. A model
+///   that thinks needs the ceiling it was given.
+fn default_tag_stage(extract: &Stage) -> Stage {
+    let anthropic_itself = matches!(
+        &extract.backend,
+        ChatProvider::Anthropic {
+            endpoint: Endpoint::Direct { base_url, .. },
+            ..
+        } if base_url.trim_end_matches('/') == ANTHROPIC_DEFAULT_BASE_URL
+    ) && matches!(extract.price, Price::Table(_));
+    match pricing_for(judge_anthropic::BACKEND, TAG_DEFAULT_MODEL) {
+        Some(rate) if anthropic_itself => {
+            let knobs = crate::tagging::TagConfig::default();
+            Stage {
+                provider: extract.provider.clone(),
+                backend: extract.backend.clone(),
+                model: TAG_DEFAULT_MODEL.to_owned(),
+                max_tokens: knobs.max_tokens,
+                effort: knobs.effort,
+                price: Price::Table(rate),
+            }
+        }
+        _ => extract.clone(),
+    }
 }
 
 /// The resolved configuration: what every binary builds its models from.
@@ -1671,6 +1748,8 @@ pub struct Config {
     /// Whether the public reads carry raters' comments
     /// (`JUDGE_PUBLIC_FEEDBACK`).
     public_feedback: feed::Comments,
+    /// Whether a model tags raters' comments (`JUDGE_FEEDBACK_TAGGING`).
+    tagging: crate::tagging::Tagging,
     /// What the public dashboard shows beyond the counts
     /// (`JUDGE_PUBLIC_COST`, `JUDGE_PUBLIC_MODELS`).
     public_stats: crate::db::stats::Disclosure,
@@ -1782,6 +1861,39 @@ pub fn public_stats(
     .map_err(|b| ConfigError::BadPublicStats {
         var: b.var,
         value: b.value,
+    })
+}
+
+/// Whether a model tags raters' comments, from `env`
+/// (`JUDGE_FEEDBACK_TAGGING`), blank meaning it does.
+///
+/// # Errors
+/// [`ConfigError::BadFeedbackTagging`] for anything but a boolean.
+pub fn feedback_tagging(
+    env: impl Fn(&str) -> Option<String>,
+) -> Result<crate::tagging::Tagging, ConfigError> {
+    crate::tagging::Tagging::parse(env(crate::tagging::TAGGING_ENV).as_deref())
+        .map_err(|value| ConfigError::BadFeedbackTagging { value })
+}
+
+/// What the sweep deletes of the comments tagged spam, harassment or junk,
+/// from `env` (`JUDGE_FEEDBACK_DELETE`, `JUDGE_FEEDBACK_DELETE_DAYS`,
+/// `JUDGE_FEEDBACK_DELETE_RATINGS`).
+///
+/// # Errors
+/// [`ConfigError::BadFeedbackDelete`] for the first that does not read.
+pub fn feedback_discard(
+    env: impl Fn(&str) -> Option<String>,
+) -> Result<crate::feedback::Discard, ConfigError> {
+    use crate::feedback::{DELETE_DAYS_ENV, DELETE_ENV, DELETE_RATINGS_ENV, Discard};
+    Discard::parse(
+        env(DELETE_ENV).as_deref(),
+        env(DELETE_DAYS_ENV).as_deref(),
+        env(DELETE_RATINGS_ENV).as_deref(),
+    )
+    .map_err(|bad| ConfigError::BadFeedbackDelete {
+        var: bad.var,
+        value: bad.value,
     })
 }
 
@@ -1954,6 +2066,14 @@ impl Config {
         };
         let extract = resolver.stage("extract", &file.models.extract)?;
         let synth = resolver.stage("synth", &file.models.synth)?;
+        let tagging = feedback_tagging(&env)?;
+        // With tagging off the table is parsed and nothing more: its key is
+        // not read and its provider not looked up, as for any table no
+        // stage names.
+        let tag = match &file.models.tag {
+            Some(entry) if tagging.is_on() => resolver.stage("tag", entry)?,
+            _ => default_tag_stage(&extract),
+        };
         let embed = file
             .models
             .embed
@@ -1968,9 +2088,15 @@ impl Config {
         call_retention(&env)?;
         // Likewise: the call store and the refresh's `sweep` step read it.
         feedback_ip_days(&env)?;
+        // And what that step deletes of the unwanted comments.
+        feedback_discard(&env)?;
         Ok(Self {
             source: Source::File(path.to_path_buf()),
-            chat: Some(Chat { extract, synth }),
+            chat: Some(Chat {
+                extract,
+                synth,
+                tag,
+            }),
             embed,
             meter,
             offer,
@@ -1980,6 +2106,7 @@ impl Config {
             locale: instance_locale(&env)?,
             feed: feed_settings(&env)?,
             public_feedback: public_feedback(&env)?,
+            tagging,
             public_stats: public_stats(&env)?,
             reply_depth: reply_depth(&env)?,
         })
@@ -2038,15 +2165,17 @@ impl Config {
                     })
                 };
                 let s = judge_llm::SynthConfig::default();
+                let extract = {
+                    let effort = judge_llm::extract_effort_for(judge_anthropic::BACKEND, model);
+                    stage(
+                        "extract",
+                        crate::extract::default_max_tokens(effort),
+                        effort,
+                    )?
+                };
                 Ok::<_, ConfigError>(Chat {
-                    extract: {
-                        let effort = judge_llm::extract_effort_for(judge_anthropic::BACKEND, model);
-                        stage(
-                            "extract",
-                            crate::extract::default_max_tokens(effort),
-                            effort,
-                        )?
-                    },
+                    tag: default_tag_stage(&extract),
+                    extract,
                     synth: stage(
                         "synth",
                         s.max_tokens,
@@ -2082,6 +2211,8 @@ impl Config {
         call_retention(&env)?;
         // Likewise: the call store and the refresh's `sweep` step read it.
         feedback_ip_days(&env)?;
+        // And what that step deletes of the unwanted comments.
+        feedback_discard(&env)?;
         Ok(Self {
             source: Source::Environment,
             chat,
@@ -2094,6 +2225,7 @@ impl Config {
             locale: instance_locale(&env)?,
             feed: feed_settings(&env)?,
             public_feedback: public_feedback(&env)?,
+            tagging: feedback_tagging(&env)?,
             public_stats: public_stats(&env)?,
             reply_depth: reply_depth(&env)?,
         })
@@ -2135,6 +2267,12 @@ impl Config {
     #[must_use]
     pub const fn public_feedback(&self) -> feed::Comments {
         self.public_feedback
+    }
+
+    /// Whether a model tags raters' comments (`JUDGE_FEEDBACK_TAGGING`).
+    #[must_use]
+    pub const fn tagging(&self) -> crate::tagging::Tagging {
+        self.tagging
     }
 
     /// What the public dashboard shows beyond the counts
@@ -2196,6 +2334,27 @@ impl Config {
         self.chat.as_ref().map(|c| &c.synth)
     }
 
+    /// The tagging stage, if a chat model is configured: `[models.tag]`,
+    /// or the default one made from the extract stage.
+    #[must_use]
+    pub fn tag(&self) -> Option<&Stage> {
+        self.chat.as_ref().map(|c| &c.tag)
+    }
+
+    /// The request knobs the tagging stage was configured with, for
+    /// [`crate::tagging::Tagger::new`]. Defaults when no chat model is
+    /// configured.
+    #[must_use]
+    pub fn tag_config(&self) -> crate::tagging::TagConfig {
+        self.tag()
+            .map_or_else(crate::tagging::TagConfig::default, |t| {
+                crate::tagging::TagConfig {
+                    effort: t.effort,
+                    max_tokens: t.max_tokens,
+                }
+            })
+    }
+
     /// The embedder, if one is configured.
     #[must_use]
     pub fn embed(&self) -> Option<&Embed> {
@@ -2227,13 +2386,19 @@ impl Config {
         let Some(chat) = &self.chat else {
             return Ok(None);
         };
-        Ok(Some(Models::priced(
+        let models = Models::priced(
             self.meter.clone(),
             chat.extract.backend()?,
             chat.extract.price,
             chat.synth.backend()?,
             chat.synth.price,
-        )))
+        );
+        // With tagging off no tagging backend is built: nothing would call it.
+        Ok(Some(if self.tagging.is_on() {
+            models.with_tagger(chat.tag.backend()?, chat.tag.price)
+        } else {
+            models
+        }))
     }
 
     /// Resolve every cloud endpoint's credentials once, without sending
@@ -2249,7 +2414,9 @@ impl Config {
     /// [`ConfigError::Credentials`] for the first endpoint whose chain has none.
     pub async fn probe_auth(&self) -> Result<(), ConfigError> {
         let mut probed = std::collections::BTreeSet::new();
-        for stage in [self.extract(), self.synth()].into_iter().flatten() {
+        // The tagging stage's only where it will be called.
+        let tag = self.tag().filter(|_| self.tagging.is_on());
+        for stage in [self.extract(), self.synth(), tag].into_iter().flatten() {
             let ChatProvider::Anthropic { endpoint, .. } = &stage.backend else {
                 continue;
             };
@@ -2319,7 +2486,7 @@ impl Config {
     }
 
     /// The one-line summary every binary logs at startup:
-    /// `config=judge.toml extract=ollama/qwen3:8b synth=anthropic/claude-opus-5-5 embed=voyage/voyage-3.5 cap=$5.00`.
+    /// `config=judge.toml extract=ollama/qwen3:8b synth=anthropic/claude-opus-5-5 tag=ollama/qwen3:8b embed=voyage/voyage-3.5 cap=$5.00`.
     /// What the cap covers is not in it: only `judgebot`'s serving roles run
     /// a budget period, and they log it themselves (`budget::start`).
     #[must_use]
@@ -2330,10 +2497,17 @@ impl Config {
             .as_ref()
             .map_or_else(|| "none".to_owned(), Embed::label);
         format!(
-            "config={} extract={} synth={} embed={} cap=${:.2}",
+            "config={} extract={} synth={} tag={} embed={} cap=${:.2}",
             self.source,
             stage(self.extract()),
             stage(self.synth()),
+            // No tagging stage is built with tagging off: say so, not the
+            // model it would have been.
+            if self.tagging.is_on() {
+                stage(self.tag())
+            } else {
+                "off".to_owned()
+            },
             embed,
             self.meter.max_spend_usd()
         )
@@ -2343,7 +2517,10 @@ impl Config {
     #[must_use]
     pub fn report(&self) -> serde_json::Value {
         let mut providers = serde_json::Map::new();
-        for s in [self.extract(), self.synth()].into_iter().flatten() {
+        for s in [self.extract(), self.synth(), self.tag()]
+            .into_iter()
+            .flatten()
+        {
             providers
                 .entry(s.provider.clone())
                 .or_insert_with(|| s.backend.describe());
@@ -2362,6 +2539,11 @@ impl Config {
             "models": {
                 "extract": self.extract().map(Stage::report),
                 "synth": self.synth().map(Stage::report),
+                // Null with tagging off: nothing is built for it.
+                "tag": self
+                    .tag()
+                    .filter(|_| self.tagging.is_on())
+                    .map(Stage::report),
                 "embed": self.embed.as_ref().map(Embed::report),
             },
         })
@@ -2491,6 +2673,9 @@ impl<'a, E: Fn(&str) -> Option<String>> Resolver<'a, E> {
                 Effort::from,
             );
             (crate::extract::default_max_tokens(effort), effort)
+        } else if stage == "tag" {
+            let knobs = crate::tagging::TagConfig::default();
+            (knobs.max_tokens, knobs.effort)
         } else {
             let s = judge_llm::SynthConfig::default();
             (
@@ -2936,7 +3121,7 @@ dimensions = 1024
         assert_eq!(
             c.summary(),
             format!(
-                "config=judge.toml extract=ollama/qwen3:8b synth=litellm/gpt-5 embed=voyage/voyage-3.5 cap=${:.2}",
+                "config=judge.toml extract=ollama/qwen3:8b synth=litellm/gpt-5 tag=ollama/qwen3:8b embed=voyage/voyage-3.5 cap=${:.2}",
                 c.meter().max_spend_usd()
             )
         );
@@ -3240,7 +3425,7 @@ model = "qwen3:8b"
             assert!(c.models()?.synth().capabilities().refusal_fallbacks);
         }
         assert_eq!(env.source(), &Source::Environment);
-        assert!(env.summary().starts_with("config=env extract=anthropic/claude-opus-5-5 synth=anthropic/claude-opus-5-5 embed=none cap=$"), "{}", env.summary());
+        assert!(env.summary().starts_with("config=env extract=anthropic/claude-opus-5-5 synth=anthropic/claude-opus-5-5 tag=anthropic/claude-haiku-5-5 embed=none cap=$"), "{}", env.summary());
         Ok(())
     }
 
@@ -3260,7 +3445,7 @@ model = "qwen3:8b"
         assert_eq!((e.model.as_str(), e.dimensions), ("voyage-3-large", 2000));
         assert!(
             c.summary()
-                .contains("extract=none synth=none embed=voyage/voyage-3-large"),
+                .contains("extract=none synth=none tag=none embed=voyage/voyage-3-large"),
             "{}",
             c.summary()
         );
@@ -3484,6 +3669,190 @@ model = "qwen3:8b"
                 "{err}"
             );
         }
+        Ok(())
+    }
+
+    /// The tagging stage: `[models.tag]` when the file has one, else made
+    /// from the extract stage. Haiku where that stage is on Anthropic's own
+    /// API, and otherwise the extract stage's model at its price, so a
+    /// provider that has no Haiku and no price for it is never asked for it.
+    #[test]
+    fn the_tagging_stage_defaults_from_the_extract_stage() -> R {
+        use crate::tagging::TagConfig;
+        let env = [
+            ("ANTHROPIC_API_KEY", "k"),
+            ("LITELLM_KEY", "l"),
+            ("VOYAGE_API_KEY", "v"),
+        ];
+        let tag = |file: &str| -> Result<Stage, Box<dyn std::error::Error>> {
+            Ok(load(file, &env)?.tag().ok_or("tag")?.clone())
+        };
+        let knobs = |s: &Stage| (s.model.clone(), s.max_tokens, s.effort);
+
+        // Anthropic direct, nothing said: Haiku at the table's price, with
+        // the tagging stage's own ceiling and effort.
+        let minimal = tag(MINIMAL)?;
+        assert_eq!(minimal.provider, "anthropic");
+        assert_eq!(
+            knobs(&minimal),
+            ("claude-haiku-5-5".to_owned(), 1000, Effort::Low)
+        );
+        assert_eq!(
+            minimal.price,
+            Price::Table(pricing_for("anthropic", "claude-haiku-5-5").ok_or("table")?)
+        );
+        let c = load(MINIMAL, &env)?;
+        assert_eq!(c.tag_config(), TagConfig::default());
+        assert_eq!(c.models()?.tag().model(), "claude-haiku-5-5");
+        assert_eq!(c.models()?.extract().model(), "claude-opus-5-5");
+        assert_eq!(
+            c.report().pointer("/models/tag/model"),
+            Some(&serde_json::json!("claude-haiku-5-5"))
+        );
+        // The same with no file at all.
+        let vars = Config::from_vars(|k: &str| (k == "ANTHROPIC_API_KEY").then(|| "k".to_owned()))?;
+        assert_eq!(
+            vars.tag().map(knobs),
+            Some(("claude-haiku-5-5".to_owned(), 1000, Effort::Low))
+        );
+
+        // An extract stage elsewhere (FULL's is a free local model): that
+        // stage as it is, model, price, ceiling and effort, since it is the
+        // one setup known to work there.
+        let extract = load(FULL, &env)?.extract().ok_or("extract")?.clone();
+        let full = tag(FULL)?;
+        assert_eq!(full.provider, extract.provider);
+        assert_eq!(knobs(&full), knobs(&extract));
+        assert_eq!(full.price, extract.price);
+        // "direct" pointed at another address is not Anthropic's own API,
+        // and may have no Haiku: the extract model again.
+        let elsewhere = MINIMAL.replacen(
+            "kind = \"anthropic\"",
+            "kind = \"anthropic\"\nbase_url = \"http://gateway.internal:8080\"",
+            1,
+        );
+        assert_eq!(tag(&elsewhere)?.model, "claude-opus-5-5");
+        // A trailing slash on Anthropic's own address is still that address.
+        let slashed = MINIMAL.replacen(
+            "kind = \"anthropic\"",
+            "kind = \"anthropic\"\nbase_url = \"https://api.anthropic.com/\"",
+            1,
+        );
+        assert_eq!(tag(&slashed)?.model, "claude-haiku-5-5");
+        // An operator's price on the extract stage says the built-in table
+        // is not what is billed there: its model and its price.
+        let priced = MINIMAL.replacen(
+            "[models.synth]",
+            "[models.extract.pricing]\ninput = 9.0\noutput = 90.0\n[models.synth]",
+            1,
+        );
+        let own_price = tag(&priced)?;
+        assert_eq!(own_price.model, "claude-opus-5-5");
+        assert!(matches!(own_price.price, Price::PerToken(_)));
+
+        // A table of its own wins, knobs and all, and is checked like any
+        // stage: an unknown provider is refused naming it.
+        let own = format!(
+            "{MINIMAL}[models.tag]\nprovider = \"anthropic\"\nmodel = \"claude-sonnet-5-5\"\n\
+             max_tokens = 300\neffort = \"medium\"\n"
+        );
+        assert_eq!(
+            knobs(&tag(&own)?),
+            ("claude-sonnet-5-5".to_owned(), 300, Effort::Medium)
+        );
+        assert_eq!(
+            load(&own, &env)?.tag_config(),
+            TagConfig {
+                effort: Effort::Medium,
+                max_tokens: 300
+            }
+        );
+        let nowhere = format!("{MINIMAL}[models.tag]\nprovider = \"nope\"\nmodel = \"m\"\n");
+        let err = load(&nowhere, &env).err().ok_or("refused")?;
+        assert!(err.to_string().starts_with("models.tag"), "{err}");
+        // With tagging off the table is not resolved, as no stage uses it:
+        // a missing provider or key does not stop a start that would never
+        // call it, and no tagging model is built.
+        let off = [
+            ("ANTHROPIC_API_KEY", "k"),
+            (crate::tagging::TAGGING_ENV, "false"),
+        ];
+        let unused = load(&nowhere, &off)?;
+        assert_eq!(unused.tagging(), crate::tagging::Tagging::Off);
+        assert!(
+            unused.summary().contains(" tag=off "),
+            "{}",
+            unused.summary()
+        );
+        assert_eq!(
+            unused.report().pointer("/models/tag"),
+            Some(&serde_json::Value::Null)
+        );
+        let models = unused.models()?;
+        assert_eq!(models.tag().model(), models.extract().model());
+        Ok(())
+    }
+
+    /// The feedback settings are checked when the configuration loads, so
+    /// a typo stops startup instead of leaving comments untagged or
+    /// undeleted without a word.
+    #[test]
+    fn a_bad_feedback_setting_stops_the_load() -> R {
+        use crate::{
+            feedback::{DELETE_DAYS_ENV, DELETE_ENV, DELETE_RATINGS_ENV},
+            tagging::{TAGGING_ENV, Tagging},
+        };
+        let with = |var: &'static str, v: &'static str| {
+            Config::from_vars(move |k: &str| (k == var).then(|| v.to_owned()))
+        };
+        assert_eq!(Config::from_vars(|_: &str| None)?.tagging(), Tagging::On);
+        assert_eq!(with(TAGGING_ENV, "false")?.tagging(), Tagging::Off);
+        let err = with(TAGGING_ENV, "sometimes").err().ok_or("refused")?;
+        assert!(
+            matches!(err, ConfigError::BadFeedbackTagging { .. }),
+            "{err}"
+        );
+        assert!(
+            matches!(err.location(), Location::Env { var } if var == TAGGING_ENV),
+            "{err}"
+        );
+
+        for (var, good) in [
+            (DELETE_ENV, "none"),
+            (DELETE_ENV, "spam, junk"),
+            (DELETE_DAYS_ENV, "7"),
+            (DELETE_RATINGS_ENV, "true"),
+        ] {
+            assert!(with(var, good).is_ok(), "{var}={good}");
+        }
+        for (var, bad, says) in [
+            (DELETE_ENV, "correction", "spam, harassment, junk"),
+            (DELETE_DAYS_ENV, "0", "1 to 3650"),
+            (DELETE_RATINGS_ENV, "maybe", "true or false"),
+        ] {
+            let err = with(var, bad).err().ok_or("refused")?;
+            assert!(
+                matches!(err, ConfigError::BadFeedbackDelete { .. }),
+                "{err}"
+            );
+            assert!(
+                matches!(err.location(), Location::Env { var: at } if at == var),
+                "{err}"
+            );
+            let text = err.to_string();
+            assert!(text.starts_with(var) && text.contains(says), "{text}");
+        }
+        // A file configuration reads them the same.
+        let err = load(
+            MINIMAL,
+            &[("ANTHROPIC_API_KEY", "k"), (DELETE_DAYS_ENV, "soon")],
+        )
+        .err()
+        .ok_or("refused")?;
+        assert!(
+            matches!(err, ConfigError::BadFeedbackDelete { .. }),
+            "{err}"
+        );
         Ok(())
     }
 
@@ -4710,7 +5079,7 @@ model = "qwen3:8b"
         })?;
         assert_eq!(
             c.summary(),
-            "config=judge.example.toml extract=ollama/qwen3:8b synth=anthropic/claude-opus-5-5 embed=voyage/voyage-3.5 cap=$5.00"
+            "config=judge.example.toml extract=ollama/qwen3:8b synth=anthropic/claude-opus-5-5 tag=ollama/qwen3:8b embed=voyage/voyage-3.5 cap=$5.00"
         );
         assert_eq!(
             c.report().pointer("/providers/anthropic/endpoint"),
@@ -4770,7 +5139,7 @@ model = "qwen3:8b"
         let c = load(&text, &env)?;
         assert!(
             c.summary().contains(
-                "extract=ollama/qwen3:8b synth=anthropic/claude-opus-5-5 embed=voyage/voyage-3.5"
+                "extract=ollama/qwen3:8b synth=anthropic/claude-opus-5-5 tag=anthropic/claude-haiku-5-5 embed=voyage/voyage-3.5"
             ),
             "{}",
             c.summary()
@@ -4816,7 +5185,13 @@ model = "qwen3:8b"
                     "model = \"claude-opus-5-5\"",
                     &format!("model = \"{model}\""),
                 )
-                .replace("\neffort = \"medium\"", "\n# effort = \"medium\"");
+                .replace("\neffort = \"medium\"", "\n# effort = \"medium\"")
+                // The tagging table is the example's own: it stays where it was.
+                .replace(
+                    &format!("[models.tag]\nprovider = \"{provider}\""),
+                    "[models.tag]\nprovider = \"anthropic\"",
+                );
+            assert!(synth.contains("[models.tag]\nprovider = \"anthropic\""));
             let c = load(&synth, &env).map_err(|e| format!("{provider}: {e}"))?;
             assert_eq!(
                 c.synth().map(Stage::label).as_deref(),

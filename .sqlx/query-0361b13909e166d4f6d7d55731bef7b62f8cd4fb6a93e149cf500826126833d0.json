@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT (extract(epoch FROM q.opened_at) * 1000000)::bigint AS \"at_micros!\",\n               q.id, q.call_id, q.status,\n               to_char(q.opened_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"opened_at!\",\n               to_char(q.resolved_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS resolved_at,\n               q.note, q.fixed_by, r.score, r.comment,\n               to_char(r.commented_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS commented_at,\n               r.tags, r.tagged_by,\n               r.rater_kind, r.user_id, r.web_name, r.is_judge, host(r.ip) AS ip, r.user_agent,\n               to_char(r.ts AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"rated_at!\",\n               c.interface, c.confidence, c.source, c.private, c.question, c.retired_reason\n        FROM feedback_queue q\n        JOIN ratings r ON r.call_id = q.call_id AND r.user_id = q.user_id\n        JOIN calls c ON c.id = q.call_id\n        WHERE q.id = $1\n        ",
+  "query": "\n        SELECT (extract(epoch FROM q.opened_at) * 1000000)::bigint AS \"at_micros!\",\n               q.id, q.call_id, q.status,\n               to_char(q.opened_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"opened_at!\",\n               to_char(q.resolved_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS resolved_at,\n               q.note, q.fixed_by, r.score, r.comment,\n               to_char(r.commented_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS commented_at,\n               r.tags, r.tagged_by, r.tag_pending, r.tag_attempts,\n               r.rater_kind, r.user_id, r.web_name, r.is_judge, host(r.ip) AS ip, r.user_agent,\n               to_char(r.ts AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"rated_at!\",\n               c.interface, c.confidence, c.source, c.private, c.question, c.retired_reason\n        FROM feedback_queue q\n        JOIN ratings r ON r.call_id = q.call_id AND r.user_id = q.user_id\n        JOIN calls c ON c.id = q.call_id\n        WHERE q.id = $1\n        ",
   "describe": {
     "columns": [
       {
@@ -128,6 +128,28 @@
       },
       {
         "ordinal": 13,
+        "name": "tag_pending",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "ratings",
+            "name": "tag_pending"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "tag_attempts",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "ratings",
+            "name": "tag_attempts"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
         "name": "rater_kind",
         "type_info": "Text",
         "origin": {
@@ -138,7 +160,7 @@
         }
       },
       {
-        "ordinal": 14,
+        "ordinal": 16,
         "name": "user_id",
         "type_info": "Text",
         "origin": {
@@ -149,7 +171,7 @@
         }
       },
       {
-        "ordinal": 15,
+        "ordinal": 17,
         "name": "web_name",
         "type_info": "Text",
         "origin": {
@@ -160,7 +182,7 @@
         }
       },
       {
-        "ordinal": 16,
+        "ordinal": 18,
         "name": "is_judge",
         "type_info": "Bool",
         "origin": {
@@ -171,13 +193,13 @@
         }
       },
       {
-        "ordinal": 17,
+        "ordinal": 19,
         "name": "ip",
         "type_info": "Text",
         "origin": "Expression"
       },
       {
-        "ordinal": 18,
+        "ordinal": 20,
         "name": "user_agent",
         "type_info": "Text",
         "origin": {
@@ -188,13 +210,13 @@
         }
       },
       {
-        "ordinal": 19,
+        "ordinal": 21,
         "name": "rated_at!",
         "type_info": "Text",
         "origin": "Expression"
       },
       {
-        "ordinal": 20,
+        "ordinal": 22,
         "name": "interface",
         "type_info": "Text",
         "origin": {
@@ -205,7 +227,7 @@
         }
       },
       {
-        "ordinal": 21,
+        "ordinal": 23,
         "name": "confidence",
         "type_info": "Text",
         "origin": {
@@ -216,7 +238,7 @@
         }
       },
       {
-        "ordinal": 22,
+        "ordinal": 24,
         "name": "source",
         "type_info": "Text",
         "origin": {
@@ -227,7 +249,7 @@
         }
       },
       {
-        "ordinal": 23,
+        "ordinal": 25,
         "name": "private",
         "type_info": "Bool",
         "origin": {
@@ -238,7 +260,7 @@
         }
       },
       {
-        "ordinal": 24,
+        "ordinal": 26,
         "name": "question",
         "type_info": "Text",
         "origin": {
@@ -249,7 +271,7 @@
         }
       },
       {
-        "ordinal": 25,
+        "ordinal": 27,
         "name": "retired_reason",
         "type_info": "Text",
         "origin": {
@@ -281,6 +303,8 @@
       true,
       false,
       false,
+      false,
+      false,
       true,
       false,
       null,
@@ -294,5 +318,5 @@
       true
     ]
   },
-  "hash": "de17d39f2f4238cdf9dba09430e40622e9492cd469b103c90939b4c2e35ccf66"
+  "hash": "0361b13909e166d4f6d7d55731bef7b62f8cd4fb6a93e149cf500826126833d0"
 }

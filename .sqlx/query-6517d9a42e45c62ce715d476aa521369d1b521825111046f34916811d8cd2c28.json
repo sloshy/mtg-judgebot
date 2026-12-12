@@ -1,0 +1,100 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            WITH claimed AS (\n                UPDATE ratings r\n                SET tag_tried_at = now()\n                FROM calls c\n                WHERE c.id = r.call_id\n                  AND (r.call_id, r.user_id) = (\n                        SELECT p.call_id, p.user_id FROM ratings p\n                        WHERE p.tag_pending AND p.tag_attempts < $1\n                          AND (p.tag_tried_at IS NULL OR p.tag_tried_at < now() - make_interval(\n                                secs => CASE WHEN p.tag_attempts < $2 THEN $3::float8 ELSE $4::float8 END))\n                          AND (SELECT count(*) FROM tag_sends s\n                                WHERE s.user_id = p.user_id\n                                  AND s.sent_at > now() - interval '1 hour') < $5\n                          AND (SELECT count(*) FROM tag_sends s\n                                WHERE s.sent_at > now() - interval '1 hour') < $6\n                        ORDER BY p.commented_at\n                        LIMIT 1\n                        FOR UPDATE SKIP LOCKED)\n                RETURNING r.call_id, r.user_id, r.score, r.comment,\n                          to_char(r.commented_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS commented_at,\n                          c.question, c.answer\n            ), sent AS (\n                INSERT INTO tag_sends (user_id) SELECT user_id FROM claimed\n            )\n            SELECT call_id AS \"call!\", user_id AS \"user!\", score AS \"score!\",\n                   comment AS \"comment!\", commented_at AS \"commented_at!\",\n                   question AS \"question!\", answer AS \"answer!\"\n            FROM claimed\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "call!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "ratings",
+            "name": "call_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "user!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ratings",
+            "name": "user_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "score!",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "ratings",
+            "name": "score"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "comment!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ratings",
+            "name": "comment"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "commented_at!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "question!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "calls",
+            "name": "question"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "answer!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "calls",
+            "name": "answer"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "Int2",
+        "Float8",
+        "Float8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      null,
+      false,
+      false
+    ]
+  },
+  "hash": "6517d9a42e45c62ce715d476aa521369d1b521825111046f34916811d8cd2c28"
+}

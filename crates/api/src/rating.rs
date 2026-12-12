@@ -11,8 +11,10 @@
 //! client did before ([`plan`]). A comment sent for the session's own
 //! Correct is written onto it alone (`CallStore::comment`): when the
 //! Correct has none it replaces nothing and needs no confirmation; over a
-//! comment it asks first; and a bare Correct with `replace: true` takes the
-//! comment off.
+//! comment it asks first. A comment is taken off only by a request that
+//! says so: `comment: ""` with `replace: true`. A Correct that names no
+//! comment changes nothing, so a confirmation answered late cannot drop a
+//! comment written since.
 //!
 //! What a web rating stores besides the rating and its comment: the name
 //! the rater signed the comment with, if any, and the address
@@ -139,7 +141,9 @@ pub struct FeedbackRequest {
     /// The rating.
     pub score: ScoreName,
     /// What the rater has to say about the answer (at most 2000
-    /// characters): what is wrong, or what it should also have said.
+    /// characters): what is wrong, or what it should also have said. Left
+    /// out, the rating has no comment to add. Given and blank, with
+    /// `replace: true`, it takes the comment off the session's Correct.
     #[serde(default)]
     pub comment: Option<String>,
     /// A name to sign the comment with (at most 100 characters), shown to
@@ -202,7 +206,9 @@ pub enum FeedbackReply {
     },
 }
 
-/// The rating a valid request asks for, or the message for a 400.
+/// The rating a valid request asks for and the name signing its comment,
+/// or the message for a 400. Whether the request means to take a comment
+/// off is [`withdraws`].
 ///
 /// # Errors
 /// A comment or name over its limit or holding a control character, or a
@@ -227,6 +233,14 @@ pub fn rating(m: &Messages, req: &FeedbackRequest) -> Result<(Rating, Option<Web
         return Err(m.name_needs_comment.to_owned());
     }
     Ok((Rating::new(req.score.into(), comment), name))
+}
+
+/// Whether the request asks to take the comment off: a `comment` that is
+/// given and blank, confirmed with `replace`. A request that names no
+/// comment asks for nothing of the kind.
+#[must_use]
+pub fn withdraws(req: &FeedbackRequest) -> bool {
+    req.replace && req.comment.as_deref().is_some_and(|c| c.trim().is_empty())
 }
 
 /// The body, read as JSON with axum's own status when it cannot be (not
@@ -341,8 +355,7 @@ pub(crate) async fn feedback_route(
             .and_then(|v| v.to_str().ok())
             .and_then(UserAgent::keep),
     };
-    let replaced = earlier.as_ref().map(|e| e.score.into());
-    let recorded = |commented: bool| {
+    let recorded = |commented: bool, replaced: Option<&Earlier>| {
         tracing::info!(
             %call,
             %ip,
@@ -361,15 +374,16 @@ pub(crate) async fn feedback_route(
             FeedbackReply::Rated {
                 message,
                 score: rating.score.into(),
-                replaced,
+                replaced: replaced.map(|e| e.score.into()),
             },
         )
     };
-    match plan(&rating, earlier.as_ref(), req.replace) {
+    let withdraw = withdraws(&req);
+    match plan(&rating, earlier.as_ref(), req.replace, withdraw) {
         Plan::AlreadyRated => already_rated(m),
         Plan::Confirm(e) => confirm(m, &rating, &e),
         Plan::Replace => match app.store().rate(call, &rater, &rating).await {
-            Ok(Rated::Recorded) => recorded(rating.comment.is_some()),
+            Ok(Rated::Recorded) => recorded(rating.comment.is_some(), earlier.as_ref()),
             Ok(Rated::CallGone) => error(StatusCode::NOT_FOUND, m.call_not_found),
             Err(e) => failed(m, &e),
         },
@@ -377,16 +391,16 @@ pub(crate) async fn feedback_route(
         // from the same session that raced this one past the read above is
         // answered as if it had seen the rating, never written over it.
         Plan::First => match app.store().rate_if_new(call, &rater, &rating).await {
-            Ok(RatedNew::Recorded) => recorded(rating.comment.is_some()),
+            Ok(RatedNew::Recorded) => recorded(rating.comment.is_some(), None),
             // The read above missed a rating that is there (a request from
             // the same session won the race): decide again against it. What
             // the rater confirmed still counts; nothing else is replaced.
-            Ok(RatedNew::Taken(e)) => match plan(&rating, Some(&e), req.replace) {
+            Ok(RatedNew::Taken(e)) => match plan(&rating, Some(&e), req.replace, withdraw) {
                 Plan::AlreadyRated => already_rated(m),
                 Plan::Confirm(e) => confirm(m, &rating, &e),
-                Plan::Comment => comment(&app, m, call, &rater, &rating).await,
+                Plan::Comment => comment(&app, m, call, &rater, &rating, req.replace).await,
                 Plan::Replace => match app.store().rate(call, &rater, &rating).await {
-                    Ok(Rated::Recorded) => recorded(rating.comment.is_some()),
+                    Ok(Rated::Recorded) => recorded(rating.comment.is_some(), Some(&e)),
                     Ok(Rated::CallGone) => error(StatusCode::NOT_FOUND, m.call_not_found),
                     Err(e) => failed(m, &e),
                 },
@@ -396,7 +410,7 @@ pub(crate) async fn feedback_route(
             Ok(RatedNew::CallGone) => error(StatusCode::NOT_FOUND, m.call_not_found),
             Err(e) => failed(m, &e),
         },
-        Plan::Comment => comment(&app, m, call, &rater, &rating).await,
+        Plan::Comment => comment(&app, m, call, &rater, &rating, req.replace).await,
     }
 }
 
@@ -421,16 +435,24 @@ enum Plan {
 
 /// The server's decision. A rating or a comment is replaced only with
 /// `replace`; a comment added to a Correct that has none replaces nothing,
-/// so it needs no confirmation; a bare Correct over a Correct with a
-/// comment changes nothing unless `replace` says to take the comment off.
-fn plan(rating: &Rating, earlier: Option<&Earlier>, replace: bool) -> Plan {
+/// so it needs no confirmation; a Correct over a Correct with a comment
+/// changes nothing unless the request says to take the comment off
+/// (`withdraw`, [`withdraws`]).
+fn plan(rating: &Rating, earlier: Option<&Earlier>, replace: bool, withdraw: bool) -> Plan {
     let Some(e) = earlier else {
         return Plan::First;
     };
     match (next_step(rating.score, Some(e)), rating.comment.is_some()) {
+        // The words on record sent again (a retry whose reply was lost):
+        // nothing to replace, so nothing to ask. The store writes nothing.
+        (Next::AlreadyRecorded, true)
+            if e.comment.as_deref() == rating.comment.as_ref().map(AsRef::<str>::as_ref) =>
+        {
+            Plan::Comment
+        }
         (Next::AlreadyRecorded, true) if e.commented() && !replace => Plan::Confirm(e.clone()),
         (Next::AlreadyRecorded, true) => Plan::Comment,
-        (Next::AlreadyRecorded, false) if e.commented() && replace => Plan::Comment,
+        (Next::AlreadyRecorded, false) if e.commented() && withdraw => Plan::Comment,
         (Next::AlreadyRecorded, false) => Plan::AlreadyRated,
         (Next::Confirm(e), _) if !replace => Plan::Confirm(e),
         (Next::Confirm(_) | Next::Record | Next::Form, _) => Plan::Replace,
@@ -463,13 +485,17 @@ fn confirm(m: &Messages, rating: &Rating, earlier: &Earlier) -> Response {
 
 /// Write `rating`'s comment (or, with none, remove the one there) onto the
 /// session's Correct, only while it is still Correct: the rating itself is
-/// not written again.
+/// not written again. Without `replace` it is written only where there is
+/// no other comment, so the decision [`plan`] made on its read holds at
+/// the write: a comment that arrived in between is asked about, not
+/// replaced.
 async fn comment(
     app: &App,
     m: &Messages,
     call: CallId,
     rater: &Rater,
     rating: &Rating,
+    replace: bool,
 ) -> Response {
     let done = |message: String| {
         reply(
@@ -483,7 +509,7 @@ async fn comment(
     };
     match app
         .store()
-        .comment(call, rater, rating.score, rating.comment.as_ref())
+        .comment(call, rater, rating.score, rating.comment.as_ref(), replace)
         .await
     {
         Ok(Commented::Set) => {

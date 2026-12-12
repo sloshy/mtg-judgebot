@@ -37,8 +37,10 @@
 //! A form (a modal) has an id of its own, read by [`Form::parse`]:
 //!
 //! * [`FormId`], a rating's: `rate-form:<call uuid>:<1|3>[:r]`, the verdict
-//!   the comment is for. `:r` when the rater chose Replace before the form
-//!   opened: only then may its submission write over a rating.
+//!   the comment is for. `:r` when the rater has seen or confirmed what the
+//!   form's submission would replace: the Incorrect form after Replace, the
+//!   Correct form when it opened holding the comment already there. Only
+//!   then may it write over a rating or a comment.
 //! * `reply-form:<call uuid>`: the reply to that call.
 //!
 //! Each step carries the call (and a rating its score), so any process
@@ -161,10 +163,16 @@ pub struct FormId {
     pub call: CallId,
     /// The verdict: the Incorrect form, or the comment on a Correct.
     pub score: Score,
-    /// The form followed Replace on "you already rated this…": its
-    /// submission may write over the rater's earlier rating. Without it a
-    /// submission writes a first rating only, so one made since the form
-    /// opened (on another device) is not replaced unasked.
+    /// The rater has seen or confirmed what the submission would replace.
+    /// The Incorrect form: it followed Replace on "you already rated
+    /// this…", and may write over the earlier rating; without it, it
+    /// writes a first rating only. The Correct form: it opened holding the
+    /// comment on record, and may change or remove it; without it, it adds
+    /// a comment only where there is none. A form without it never
+    /// replaces what was written since it opened (on another device). One
+    /// with it is the rater's last word when it is sent: it carries
+    /// nothing of what it opened on, so it replaces what is on record
+    /// then, the rater's own later change included.
     pub replace: bool,
 }
 

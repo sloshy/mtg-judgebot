@@ -1061,6 +1061,7 @@ mod tests {
             _rater: &judge_core::Rater,
             _score: Score,
             _comment: Option<&judge_core::FeedbackText>,
+            _replace: bool,
         ) -> Result<judge_core::Commented, JudgeError> {
             Ok(judge_core::Commented::Unchanged)
         }
@@ -2379,6 +2380,7 @@ mod tests {
             rater: &judge_core::Rater,
             score: Score,
             comment: Option<&judge_core::FeedbackText>,
+            replace: bool,
         ) -> Result<judge_core::Commented, JudgeError> {
             use judge_core::Commented;
             let mut all = self
@@ -2396,6 +2398,10 @@ mod tests {
             }
             let done = match (&on_record.comment, comment) {
                 (None, None) => return Ok(Commented::Unchanged),
+                (Some(old), Some(new)) if old == new => return Ok(Commented::Set),
+                (Some(_), _) if !replace => {
+                    return Ok(Commented::Refused(Some(earlier(on_record))));
+                }
                 (_, Some(_)) => Commented::Set,
                 (Some(_), None) => Commented::Removed,
             };
@@ -2658,6 +2664,9 @@ mod tests {
             stored(),
             Some((Score::Correct, Some("also 702.19b".to_owned())))
         );
+        // The same words again (a retry) replace nothing: no question.
+        let (status, j) = post_rating(&app, ONE, &add("also 702.19b", false), &[]).await?;
+        assert_eq!((status, kind(&j)), (StatusCode::OK, Some("rated")), "{j}");
         // Another comment over it is a change: asked about, then written.
         let (status, j) = post_rating(&app, ONE, &add("and 702.19c", false), &[]).await?;
         assert_eq!(
@@ -2687,8 +2696,27 @@ mod tests {
             stored(),
             Some((Score::Correct, Some("and 702.19c".to_owned())))
         );
-        // …unless it says to: that is how a comment is taken back.
+        // …nor does one that only confirms (a Replace answered late, after
+        // the comment was written): it names no comment to take off.
         let (status, j) = post_rating(&app, ONE, &replace, &[]).await?;
+        assert_eq!(
+            (status, kind(&j)),
+            (StatusCode::OK, Some("already_rated")),
+            "{j}"
+        );
+        // A blank comment unconfirmed changes nothing either.
+        let (status, j) = post_rating(&app, ONE, &add("  ", false), &[]).await?;
+        assert_eq!(
+            (status, kind(&j)),
+            (StatusCode::OK, Some("already_rated")),
+            "{j}"
+        );
+        assert_eq!(
+            stored(),
+            Some((Score::Correct, Some("and 702.19c".to_owned())))
+        );
+        // A comment is taken back by saying so: blank, and confirmed.
+        let (status, j) = post_rating(&app, ONE, &add("", true), &[]).await?;
         assert_eq!((status, kind(&j)), (StatusCode::OK, Some("rated")), "{j}");
         assert_eq!(stored(), Some((Score::Correct, None)));
         Ok(())
@@ -2742,6 +2770,33 @@ mod tests {
             (StatusCode::OK, Some("already_rated")),
             "{j}"
         );
+        // Comments race the same way: of two sent for the same bare Correct,
+        // the second is asked about, not written over the first.
+        let comment = |text: &str| serde_json::json!({"session_id": SESSION, "score": "correct", "comment": text});
+        let (status, j) = post_rating(&app, ONE, &comment("also 702.19b"), &[]).await?;
+        assert_eq!((status, kind(&j)), (StatusCode::OK, Some("rated")), "{j}");
+        let (status, j) = post_rating(&app, ONE, &comment("and 702.19c"), &[]).await?;
+        assert_eq!(
+            (status, kind(&j)),
+            (StatusCode::CONFLICT, Some("confirm")),
+            "{j}"
+        );
+        assert_eq!(
+            store
+                .of(call, web_rater())
+                .and_then(|(_, g)| g.comment)
+                .map(|c| c.to_string())
+                .as_deref(),
+            Some("also 702.19b")
+        );
+        // A confirmed replace found by the write, not the read, says what it
+        // replaced.
+        let back = serde_json::json!({
+            "session_id": SESSION, "score": "incorrect", "replace": true,
+        });
+        let (status, j) = post_rating(&app, ONE, &back, &[]).await?;
+        assert_eq!(status, StatusCode::OK, "{j}");
+        assert_eq!(j.get("replaced"), Some(&serde_json::json!("correct")));
         Ok(())
     }
 

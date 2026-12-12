@@ -11,8 +11,10 @@
 //! on, and leaves one with a note or a "fixed by" in place (`db::calls`).
 //!
 //! A comment's tags ([`judge_core::FeedbackTag`]) sort the queue. An item
-//! whose comment is tagged spam, harassment or junk is left out of the list
-//! unless the filter asks for it.
+//! whose comment is tagged nothing but spam, harassment or junk is left out
+//! of the list unless the filter asks for it, and is what [`discard`]
+//! deletes when the operator has set it to. A comment that is also tagged
+//! something else is feedback: it is listed, and never deleted for its tags.
 //!
 //! A web rating keeps the address and user agent it came from for
 //! [`IpDays`] (`FEEDBACK_IP_DAYS`, default 90): [`sweep`] clears both on
@@ -136,6 +138,318 @@ pub struct Swept {
     pub days: u16,
     /// Ratings whose address and user agent it cleared.
     pub ratings: u64,
+    /// Comments it deleted for their tags (`JUDGE_FEEDBACK_DELETE`), their
+    /// ratings kept. Absent from a run recorded before 3.0.
+    #[serde(default)]
+    pub discarded_comments: u64,
+    /// Ratings it deleted with their comments
+    /// (`JUDGE_FEEDBACK_DELETE_RATINGS`).
+    #[serde(default)]
+    pub discarded_ratings: u64,
+}
+
+/// `JUDGE_FEEDBACK_DELETE`: which of spam, harassment and junk the sweep
+/// deletes.
+pub const DELETE_ENV: &str = "JUDGE_FEEDBACK_DELETE";
+/// `JUDGE_FEEDBACK_DELETE_DAYS`: how long after it was tagged.
+pub const DELETE_DAYS_ENV: &str = "JUDGE_FEEDBACK_DELETE_DAYS";
+/// `JUDGE_FEEDBACK_DELETE_RATINGS`: whether the rating goes with its comment.
+pub const DELETE_RATINGS_ENV: &str = "JUDGE_FEEDBACK_DELETE_RATINGS";
+/// [`DELETE_DAYS_ENV`]'s default.
+pub const DEFAULT_DELETE_DAYS: u16 = 30;
+/// The longest [`DELETE_DAYS_ENV`] takes: ten years.
+pub const MAX_DELETE_DAYS: u16 = 3650;
+/// [`DELETE_ENV`]'s value for "delete none of them".
+pub const DELETE_NONE: &str = "none";
+
+/// What the sweep deletes of the comments tagged spam, harassment or junk
+/// ([`FeedbackTag::UNWANTED`]), and when: the operator's choice
+/// (`JUDGE_FEEDBACK_DELETE`, `JUDGE_FEEDBACK_DELETE_DAYS`,
+/// `JUDGE_FEEDBACK_DELETE_RATINGS`). Only those three tags can be named, and
+/// [`discard`] takes a comment only when it has no other tag, so no setting
+/// deletes a comment that is also feedback on an answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Discard {
+    /// The tags whose comments go: any of the three, none for "keep all".
+    tags: Vec<FeedbackTag>,
+    /// How many days after it was tagged a comment goes: the operator's
+    /// time to look, and to retag one the model got wrong.
+    after: NonZeroU16,
+    /// Whether the rating is deleted with the comment. Off, the verdict
+    /// stays and counts as any other.
+    ratings: bool,
+}
+
+impl Default for Discard {
+    fn default() -> Self {
+        Self {
+            tags: FeedbackTag::UNWANTED.to_vec(),
+            after: NonZeroU16::new(DEFAULT_DELETE_DAYS).unwrap_or(NonZeroU16::MIN),
+            ratings: false,
+        }
+    }
+}
+
+/// A [`Discard`] setting that does not read: the variable and its value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BadDiscard {
+    /// The variable.
+    pub var: &'static str,
+    /// The value as set.
+    pub value: String,
+}
+
+impl Discard {
+    /// Parse the three settings, each blank meaning its default: all three
+    /// tags, [`DEFAULT_DELETE_DAYS`], ratings kept. `delete` is `none` or
+    /// tags separated by commas or spaces.
+    ///
+    /// # Errors
+    /// [`BadDiscard`] for the first that does not read: a tag that is not
+    /// spam, harassment or junk (or `none` beside a tag), days that are not
+    /// a whole number from 1 to [`MAX_DELETE_DAYS`], a `ratings` that is not
+    /// a boolean.
+    pub fn parse(
+        delete: Option<&str>,
+        days: Option<&str>,
+        ratings: Option<&str>,
+    ) -> Result<Self, BadDiscard> {
+        let set = |v: Option<&str>| {
+            v.map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_owned)
+        };
+        let default = Self::default();
+        let tags = match set(delete) {
+            None => default.tags,
+            Some(raw) => {
+                let lower = raw.to_ascii_lowercase();
+                let named: Vec<&str> = lower
+                    .split(|c: char| c == ',' || c.is_whitespace())
+                    .filter(|t| !t.is_empty())
+                    .collect();
+                if named == [DELETE_NONE] {
+                    vec![]
+                } else if named.is_empty() {
+                    // Separators and nothing else: not a way to say "none".
+                    return Err(BadDiscard {
+                        var: DELETE_ENV,
+                        value: raw,
+                    });
+                } else {
+                    let mut tags = named
+                        .iter()
+                        .map(|t| FeedbackTag::parse(t).filter(|t| t.unwanted()))
+                        .collect::<Option<Vec<_>>>()
+                        .ok_or(BadDiscard {
+                            var: DELETE_ENV,
+                            value: raw,
+                        })?;
+                    tags.sort_unstable();
+                    tags.dedup();
+                    tags
+                }
+            }
+        };
+        let after = match set(days) {
+            None => default.after,
+            Some(raw) => raw
+                .parse::<u16>()
+                .ok()
+                .filter(|d| *d <= MAX_DELETE_DAYS)
+                .and_then(NonZeroU16::new)
+                .ok_or(BadDiscard {
+                    var: DELETE_DAYS_ENV,
+                    value: raw,
+                })?,
+        };
+        let ratings = match set(ratings) {
+            None => default.ratings,
+            Some(raw) => match raw.to_ascii_lowercase().as_str() {
+                "true" | "1" | "yes" | "on" => true,
+                "false" | "0" | "no" | "off" => false,
+                _ => {
+                    return Err(BadDiscard {
+                        var: DELETE_RATINGS_ENV,
+                        value: raw,
+                    });
+                }
+            },
+        };
+        Ok(Self {
+            tags,
+            after,
+            ratings,
+        })
+    }
+
+    /// What this process's environment sets. `Config::load` refuses a bad
+    /// value at startup, so a process that got this far has none; one that
+    /// did not load a `Config` is told, and deletes nothing.
+    #[must_use]
+    pub fn from_env() -> Self {
+        let var = |name| judge_llm::env::process(name);
+        Self::parse(
+            var(DELETE_ENV).as_deref(),
+            var(DELETE_DAYS_ENV).as_deref(),
+            var(DELETE_RATINGS_ENV).as_deref(),
+        )
+        .unwrap_or_else(|bad| {
+            tracing::warn!(
+                var = bad.var,
+                value = %bad.value,
+                "a comment-deletion setting does not read; deleting nothing"
+            );
+            Self {
+                tags: vec![],
+                ..Self::default()
+            }
+        })
+    }
+
+    /// The tags whose comments are deleted, in the list's order.
+    #[must_use]
+    pub fn tags(&self) -> &[FeedbackTag] {
+        &self.tags
+    }
+
+    /// How many days after it was tagged a comment is deleted.
+    #[must_use]
+    pub const fn days(&self) -> u16 {
+        self.after.get()
+    }
+
+    /// Whether the rating is deleted with its comment.
+    #[must_use]
+    pub const fn ratings(&self) -> bool {
+        self.ratings
+    }
+}
+
+/// What [`discard`] deleted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Discarded {
+    /// Comments deleted, their ratings kept.
+    pub comments: u64,
+    /// Ratings deleted with their comments.
+    pub ratings: u64,
+}
+
+/// Delete what `policy` says of the comments that are nothing but spam,
+/// harassment or junk, once they have been tagged so for its days (counted
+/// from when they were tagged: a comment the operator retags starts again).
+///
+/// A comment is taken only when every tag on it is one of the three and at
+/// least one is a tag `policy` names. A comment that is also tagged
+/// something else (a correction that abuses someone) is feedback on an
+/// answer: it is never deleted here, whatever is set.
+///
+/// * Ratings kept: the comment goes, with the name a web rater signed it
+///   with, and its queue item unless the operator wrote on that. The
+///   rating stays, with its tags as the record of what its comment was.
+/// * Ratings deleted too: the row goes, and its queue item with it, unless
+///   the operator wrote on the item. Then only the comment goes, as above:
+///   the operator's own writing is never deleted by a sweep.
+///
+/// A row another writer holds is skipped, never waited for; the next sweep
+/// takes it.
+///
+/// # Errors
+/// The database.
+pub async fn discard(pool: &PgPool, policy: &Discard) -> Result<Discarded, sqlx::Error> {
+    if policy.tags.is_empty() {
+        return Ok(Discarded::default());
+    }
+    let tags: Vec<String> = policy.tags.iter().map(|t| t.id().to_owned()).collect();
+    let days = i32::from(policy.days());
+    let ratings = if policy.ratings {
+        // A rating whose comment an earlier sweep deleted goes too: its tags
+        // still say what it was. In two statements, because a row lock
+        // cannot be taken on an item that is not there.
+        //
+        // With an item: the item is locked with the rating, so an operator
+        // who is writing on it at this moment is not written over. Their
+        // lock makes this statement skip the pair (the next sweep sees the
+        // note), and this statement's lock makes them wait and find the
+        // item gone.
+        let with_item = sqlx::query!(
+            r#"
+            DELETE FROM ratings
+            WHERE (call_id, user_id) IN (
+                SELECT r.call_id, r.user_id FROM ratings r
+                JOIN feedback_queue q ON q.call_id = r.call_id AND q.user_id = r.user_id
+                WHERE r.tags <@ $3::text[] AND r.tags && $1::text[]
+                  AND r.tagged_at < now() - make_interval(days => $2)
+                  AND q.note IS NULL AND q.fixed_by IS NULL
+                FOR UPDATE OF r, q SKIP LOCKED
+            )
+            "#,
+            &tags,
+            days,
+            &unwanted_ids(),
+        )
+        .execute(pool)
+        .await?
+        .rows_affected();
+        // With none (its comment went earlier, and the bare item with it).
+        let without = sqlx::query!(
+            r#"
+            DELETE FROM ratings
+            WHERE (call_id, user_id) IN (
+                SELECT r.call_id, r.user_id FROM ratings r
+                WHERE r.tags <@ $3::text[] AND r.tags && $1::text[]
+                  AND r.tagged_at < now() - make_interval(days => $2)
+                  AND NOT EXISTS (
+                        SELECT 1 FROM feedback_queue q
+                        WHERE q.call_id = r.call_id AND q.user_id = r.user_id)
+                FOR UPDATE OF r SKIP LOCKED
+            )
+            "#,
+            &tags,
+            days,
+            &unwanted_ids(),
+        )
+        .execute(pool)
+        .await?
+        .rows_affected();
+        with_item + without
+    } else {
+        0
+    };
+    // What is left: every such comment when ratings are kept, and with
+    // ratings deleted the ones whose item the operator wrote on.
+    let comments = sqlx::query_scalar!(
+        r#"
+        WITH gone AS (
+            UPDATE ratings
+            SET comment = NULL, commented_at = NULL, web_name = NULL,
+                tag_pending = false
+            WHERE (call_id, user_id) IN (
+                SELECT call_id, user_id FROM ratings
+                WHERE comment IS NOT NULL
+                  AND tags <@ $3::text[] AND tags && $1::text[]
+                  AND tagged_at < now() - make_interval(days => $2)
+                FOR UPDATE SKIP LOCKED
+            )
+            RETURNING call_id, user_id
+        ), items AS (
+            DELETE FROM feedback_queue q
+            USING gone
+            WHERE q.call_id = gone.call_id AND q.user_id = gone.user_id
+              AND q.note IS NULL AND q.fixed_by IS NULL
+        )
+        SELECT count(*) AS "n!" FROM gone
+        "#,
+        &tags,
+        days,
+        &unwanted_ids(),
+    )
+    .fetch_one(pool)
+    .await?;
+    Ok(Discarded {
+        comments: u64::try_from(comments).unwrap_or_default(),
+        ratings,
+    })
 }
 
 /// A score as the admin surfaces name it.
@@ -179,14 +493,30 @@ pub struct QueueFilter {
     pub status: Option<QueueStatus>,
     /// Only items whose comment has this tag.
     pub tag: Option<FeedbackTag>,
-    /// Also the items tagged spam, harassment or junk, which a page
-    /// otherwise leaves out, whatever else they are tagged. Naming one of
-    /// the three as `tag` asks for them too.
+    /// Also the items tagged nothing but spam, harassment or junk, which
+    /// a page otherwise leaves out. Naming one of the three as `tag` asks
+    /// for them too.
     pub unwanted: bool,
     /// Only items on calls asked through this interface.
     pub asked: Option<Asked>,
     /// Only items from this kind of rater.
     pub rater: Option<RaterKind>,
+}
+
+/// Where a comment stands with the tagging model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TagWait {
+    /// Not waiting: it is tagged, or no model is to tag it (tagging is
+    /// off, or there is no comment).
+    None,
+    /// Waiting for the tagging model. Meanwhile it is not shown on the
+    /// public pages.
+    Pending,
+    /// Waiting for the operator: the tagging model was given up on (its
+    /// answers could not be used). It is not shown on the public pages
+    /// until the operator tags it.
+    Failed,
 }
 
 /// One queue item: the rating and its comment, the operator's state, and
@@ -222,6 +552,8 @@ pub struct QueueItem {
     /// Who tagged it: the model, the operator, or (a rating from before
     /// 3.0) the rater. `None` until it is tagged.
     pub tagged_by: Option<TaggedBy>,
+    /// Whether the comment is waiting to be tagged, and for whom.
+    pub tag_wait: TagWait,
     /// A Discord user or a web session.
     pub rater_kind: RaterKind,
     /// The rater: a Discord user id, or `web:<session uuid>`.
@@ -294,6 +626,8 @@ struct Row {
     commented_at: Option<String>,
     tags: Option<Vec<String>>,
     tagged_by: Option<String>,
+    tag_pending: bool,
+    tag_attempts: i16,
     rater_kind: String,
     user_id: String,
     web_name: Option<String>,
@@ -347,6 +681,11 @@ impl Row {
                 .as_deref()
                 .map(|t| stored(t, "ratings.tagged_by", TaggedBy::parse))
                 .transpose()?,
+            tag_wait: match (self.tag_pending, self.tag_attempts) {
+                (false, _) => TagWait::None,
+                (true, n) if n >= crate::tagging::MAX_ATTEMPTS => TagWait::Failed,
+                (true, _) => TagWait::Pending,
+            },
             rater_kind: stored(&self.rater_kind, "ratings.rater_kind", RaterKind::parse)?,
             rater: self.user_id,
             rater_name: self.web_name,
@@ -394,7 +733,7 @@ pub async fn list(
                to_char(q.resolved_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS resolved_at,
                q.note, q.fixed_by, r.score, r.comment,
                to_char(r.commented_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS commented_at,
-               r.tags, r.tagged_by,
+               r.tags, r.tagged_by, r.tag_pending, r.tag_attempts,
                r.rater_kind, r.user_id, r.web_name, r.is_judge, host(r.ip) AS ip, r.user_agent,
                to_char(r.ts AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "rated_at!",
                c.interface, c.confidence, c.source, c.private, c.question, c.retired_reason
@@ -403,10 +742,11 @@ pub async fn list(
         JOIN calls c ON c.id = q.call_id
         WHERE ($1::text IS NULL OR q.status = $1)
           AND ($2::text IS NULL OR coalesce($2 = ANY(r.tags), false))
-          -- Nothing tagged spam, harassment or junk unless asked for
-          -- (`$8`), whatever else it is tagged. An untagged comment has no
-          -- array to overlap, hence the coalesce.
-          AND ($8::boolean OR NOT coalesce(r.tags && $9::text[], false))
+          -- Nothing tagged only spam, harassment or junk unless asked for
+          -- (`$8`). One that is also something else is feedback, and is
+          -- listed. An untagged comment has no array to compare, hence the
+          -- coalesce.
+          AND ($8::boolean OR NOT coalesce(r.tags <@ $9::text[], false))
           AND ($3::text IS NULL OR c.interface = $3)
           AND ($4::text IS NULL OR r.rater_kind = $4)
           AND ($5::bigint IS NULL
@@ -456,7 +796,7 @@ pub async fn item(pool: &PgPool, id: Uuid) -> Result<Option<QueueItem>, JudgeErr
                to_char(q.resolved_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS resolved_at,
                q.note, q.fixed_by, r.score, r.comment,
                to_char(r.commented_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS commented_at,
-               r.tags, r.tagged_by,
+               r.tags, r.tagged_by, r.tag_pending, r.tag_attempts,
                r.rater_kind, r.user_id, r.web_name, r.is_judge, host(r.ip) AS ip, r.user_agent,
                to_char(r.ts AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "rated_at!",
                c.interface, c.confidence, c.source, c.private, c.question, c.retired_reason
@@ -573,7 +913,7 @@ pub async fn retag(
     let tagged = sqlx::query_scalar!(
         r#"
         UPDATE ratings r
-        SET tags = $2, tagged_by = 'operator', tagged_at = now()
+        SET tags = $2, tagged_by = 'operator', tagged_at = now(), tag_pending = false
         FROM feedback_queue q
         WHERE q.id = $1 AND r.call_id = q.call_id AND r.user_id = q.user_id
           AND r.comment IS NOT NULL
@@ -604,7 +944,8 @@ pub async fn retag(
 /// How many items there are per tag and status, every tag listed (a zero
 /// row included) in [`FeedbackTag::ALL`]'s order, then the items with no
 /// tag when there are any. An item with two tags is counted under both, so
-/// the rows add up to more than the items there are.
+/// the rows add up to more than the items there are. A row's count is what
+/// [`list`] shows for that tag.
 /// Items under a tag this build does not know are left out of the counts,
 /// with a WARN; an item unreadable for another reason (its call's
 /// interface, its rater's kind) is still counted, though [`list`] leaves it
@@ -1310,8 +1651,9 @@ mod tests {
         ] {
             assert_eq!(only(f).await?, [on_discord.into_inner()], "{f:?}");
         }
-        // Under a wanted tag, an item that is also unwanted stays out unless
-        // asked for.
+        // A comment that is spam and also about the wrong card is feedback:
+        // it is listed like any other, under each of its tags, and counted
+        // under both.
         retag(
             &pool,
             item_on(spammed).await?,
@@ -1319,19 +1661,35 @@ mod tests {
             None,
         )
         .await?;
-        let wrong_card = QueueFilter {
-            tag: Some(FeedbackTag::WrongCard),
-            ..QueueFilter::default()
-        };
-        assert_eq!(only(wrong_card).await?, [on_discord.into_inner()]);
+        let both = [spammed.into_inner(), on_discord.into_inner()];
+        for tag in [FeedbackTag::WrongCard, FeedbackTag::Spam] {
+            let f = QueueFilter {
+                tag: Some(tag),
+                ..QueueFilter::default()
+            };
+            let want: &[Uuid] = if tag == FeedbackTag::Spam {
+                &both[..1]
+            } else {
+                &both
+            };
+            assert_eq!(only(f).await?, want, "{tag}");
+        }
         assert_eq!(
-            only(QueueFilter {
-                unwanted: true,
-                ..wrong_card
-            })
-            .await?,
-            [spammed.into_inner(), on_discord.into_inner()]
+            only(QueueFilter::default()).await?,
+            [
+                spammed.into_inner(),
+                on_web.into_inner(),
+                on_discord.into_inner()
+            ],
+            "in the default view too"
         );
+        let mixed = counts(&pool).await?;
+        let of = |t| mixed.iter().find(|n| n.tag == Some(t)).map(|n| n.open);
+        assert_eq!(
+            (of(FeedbackTag::WrongCard), of(FeedbackTag::Spam)),
+            (Some(2), Some(1))
+        );
+        // Back to spam and nothing else for the rest.
         retag(
             &pool,
             item_on(spammed).await?,
@@ -1439,7 +1797,6 @@ mod tests {
             );
         }
         assert_eq!(of(FeedbackTag::Junk).map(|n| n.open), Some(0));
-
         // Past a page: the cursor picks up where it ended. These are not
         // tagged yet, and are counted as such.
         for n in 0..u64::try_from(PAGE_SIZE)? {
@@ -1524,7 +1881,7 @@ mod tests {
         let also = FeedbackText::try_new("also 702.19b")?;
         assert_eq!(
             store
-                .comment(c, &no_longer, Score::Correct, Some(&also))
+                .comment(c, &no_longer, Score::Correct, Some(&also), true)
                 .await?,
             Commented::Set
         );
@@ -1553,7 +1910,7 @@ mod tests {
         };
         assert_eq!(
             store
-                .comment(c, &no_longer, Score::Correct, Some(&also))
+                .comment(c, &no_longer, Score::Correct, Some(&also), true)
                 .await?,
             Commented::Set
         );
@@ -1562,9 +1919,28 @@ mod tests {
             [FeedbackTag::AdditionalContext]
         );
         let other = FeedbackText::try_new("and 702.19c")?;
+        // Other words over a comment are written only when the rater has
+        // confirmed replacing it; unconfirmed, the one on record comes back.
+        let on_record = Earlier {
+            score: Score::Correct,
+            comment: Some("also 702.19b".to_owned()),
+        };
+        for unconfirmed in [Some(&other), None] {
+            assert_eq!(
+                store
+                    .comment(c, &no_longer, Score::Correct, unconfirmed, false)
+                    .await?,
+                Commented::Refused(Some(on_record.clone())),
+                "{unconfirmed:?}"
+            );
+        }
+        assert_eq!(
+            only_item(&pool).await?.tags,
+            [FeedbackTag::AdditionalContext]
+        );
         assert_eq!(
             store
-                .comment(c, &no_longer, Score::Correct, Some(&other))
+                .comment(c, &no_longer, Score::Correct, Some(&other), true)
                 .await?,
             Commented::Set
         );
@@ -1586,28 +1962,34 @@ mod tests {
         };
         assert_eq!(
             store
-                .comment(c, &no_longer, Score::Correct, Some(&also))
+                .comment(c, &no_longer, Score::Correct, Some(&also), true)
                 .await?,
             Commented::Refused(Some(incorrect.clone()))
         );
         assert_eq!(
-            store.comment(c, &no_longer, Score::Correct, None).await?,
+            store
+                .comment(c, &no_longer, Score::Correct, None, true)
+                .await?,
             Commented::Refused(Some(incorrect))
         );
         assert_eq!(
             store
-                .comment(c, &discord(99), Score::Correct, Some(&also))
+                .comment(c, &discord(99), Score::Correct, Some(&also), true)
                 .await?,
             Commented::Refused(None),
             "no rating to comment on"
         );
         // Taken off again: the item nobody wrote on goes with it.
         assert_eq!(
-            store.comment(c, &no_longer, Score::Incorrect, None).await?,
+            store
+                .comment(c, &no_longer, Score::Incorrect, None, true)
+                .await?,
             Commented::Removed
         );
         assert_eq!(
-            store.comment(c, &no_longer, Score::Incorrect, None).await?,
+            store
+                .comment(c, &no_longer, Score::Incorrect, None, true)
+                .await?,
             Commented::Unchanged
         );
         assert!(
@@ -1630,7 +2012,7 @@ mod tests {
             .await?;
         assert_eq!(
             store
-                .comment(w, &web(5), Score::Correct, Some(&also))
+                .comment(w, &web(5), Score::Correct, Some(&also), true)
                 .await?,
             Commented::Set
         );
@@ -1662,7 +2044,22 @@ mod tests {
             ..QueueFilter::default()
         };
 
-        // Rated again with the same words, as Correct this time.
+        // The same rating sent again: nothing is new.
+        store.rate(c, &discord(1), &spam).await?;
+        let again = list(&pool, shown, None).await?.items;
+        let [again] = again.as_slice() else {
+            anyhow::bail!("{} items", again.len());
+        };
+        assert_eq!(again.status, QueueStatus::Dismissed, "not reopened");
+        assert_eq!(
+            (again.tags.as_slice(), again.tagged_by),
+            (&[FeedbackTag::Spam][..], Some(TaggedBy::Operator))
+        );
+        assert_eq!(again.commented_at, item.commented_at, "the same comment");
+
+        // The same words under the other verdict are still those words:
+        // their tags stay, and the item the operator dismissed stays
+        // dismissed, so its comment does not come back to the public pages.
         store
             .rate(
                 c,
@@ -1670,17 +2067,14 @@ mod tests {
                 &commented(Score::Correct, "cheap cards at example.com"),
             )
             .await?;
-        let again = list(&pool, shown, None).await?.items;
-        let [again] = again.as_slice() else {
-            anyhow::bail!("{} items", again.len());
+        let turned = list(&pool, shown, None).await?.items;
+        let [turned] = turned.as_slice() else {
+            anyhow::bail!("{} items", turned.len());
         };
-        assert_eq!(again.score, "correct");
-        assert_eq!(again.status, QueueStatus::Dismissed, "not reopened");
-        assert_eq!(
-            (again.tags.as_slice(), again.tagged_by),
-            (&[FeedbackTag::Spam][..], Some(TaggedBy::Operator))
-        );
-        assert_eq!(again.commented_at, item.commented_at, "the same comment");
+        assert_eq!(turned.score, "correct");
+        assert_eq!(turned.status, QueueStatus::Dismissed, "not reopened");
+        assert_eq!(turned.tags, [FeedbackTag::Spam]);
+        assert_eq!(turned.commented_at, item.commented_at);
 
         // Other words: a new comment, untagged, and work for the queue.
         store
@@ -1746,6 +2140,275 @@ mod tests {
             retag(&pool, now.id, &spam, Some("not a time")).await?,
             Retag::Replaced
         );
+        Ok(())
+    }
+
+    /// The deletion settings: all three tags after 30 days with the
+    /// rating kept, unless set otherwise; only spam, harassment and junk
+    /// can be named, so no setting deletes feedback on an answer.
+    #[test]
+    fn only_unwanted_tags_can_be_set_for_deletion() {
+        let parsed = Discard::parse;
+        let default = parsed(None, None, None).unwrap_or_default();
+        assert_eq!(default, Discard::default());
+        assert_eq!(default.tags(), FeedbackTag::UNWANTED);
+        assert_eq!((default.days(), default.ratings()), (30, false));
+        assert_eq!(
+            parsed(Some("  "), Some(""), Some(" ")),
+            Ok(Discard::default())
+        );
+
+        let tags = |delete: &str| parsed(Some(delete), None, None).map(|d| d.tags().to_vec());
+        assert_eq!(tags("none"), Ok(vec![]));
+        assert_eq!(tags(" NONE "), Ok(vec![]));
+        assert_eq!(tags("spam"), Ok(vec![FeedbackTag::Spam]));
+        assert_eq!(
+            tags("junk, Spam junk"),
+            Ok(vec![FeedbackTag::Spam, FeedbackTag::Junk]),
+            "in the list's order, each once"
+        );
+        assert_eq!(
+            tags("harassment,junk,spam"),
+            Ok(FeedbackTag::UNWANTED.to_vec())
+        );
+        for bad in [
+            "other",
+            "spam,correction",
+            "all",
+            "none,spam",
+            "spam;junk",
+            "true",
+            ",",
+            ", ,",
+        ] {
+            assert_eq!(
+                tags(bad),
+                Err(BadDiscard {
+                    var: DELETE_ENV,
+                    value: bad.to_owned()
+                }),
+                "{bad}"
+            );
+        }
+
+        let days = |d: &str| parsed(None, Some(d), None).map(|d| d.days());
+        assert_eq!(days("1"), Ok(1));
+        assert_eq!(days(" 3650 "), Ok(3650));
+        for bad in ["0", "3651", "-1", "30d", "1.5", "never"] {
+            assert_eq!(
+                days(bad),
+                Err(BadDiscard {
+                    var: DELETE_DAYS_ENV,
+                    value: bad.to_owned()
+                }),
+                "{bad}"
+            );
+        }
+
+        let ratings = |r: &str| parsed(None, None, Some(r)).map(|d| d.ratings());
+        assert_eq!(ratings("true"), Ok(true));
+        assert_eq!(ratings("OFF"), Ok(false));
+        assert_eq!(
+            ratings("maybe"),
+            Err(BadDiscard {
+                var: DELETE_RATINGS_ENV,
+                value: "maybe".to_owned()
+            })
+        );
+    }
+
+    /// The sweep deletes what the operator set, and nothing else: a comment
+    /// tagged with one of the chosen tags, once it has been tagged that for
+    /// the chosen days. The rating stays unless the setting says it goes.
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    async fn the_sweep_deletes_unwanted_comments_as_the_operator_set(
+        pool: PgPool,
+    ) -> anyhow::Result<()> {
+        let store = PgCallStore::new(pool.clone());
+        let c = call(&pool, "discord", 0).await?;
+        // Six raters; each comment tagged, some of them long ago.
+        for (user, text) in [
+            (1, "cheap cards at example.com"),
+            (2, "you are all idiots"),
+            (3, "asdf"),
+            (4, "702.19b says otherwise"),
+            (5, "more cheap cards"),
+            (6, "702.19b says otherwise, and buy cards at example.com"),
+        ] {
+            store
+                .rate(c, &discord(user), &commented(Score::Incorrect, text))
+                .await?;
+        }
+        let items = list(
+            &pool,
+            QueueFilter {
+                unwanted: true,
+                ..QueueFilter::default()
+            },
+            None,
+        )
+        .await?
+        .items;
+        let item_of = |user: &str| {
+            items
+                .iter()
+                .find(|i| i.rater == user)
+                .map(|i| i.id)
+                .ok_or_else(|| anyhow::anyhow!("no item for {user}"))
+        };
+        for (user, tag) in [
+            ("1", FeedbackTag::Spam),
+            ("2", FeedbackTag::Harassment),
+            ("3", FeedbackTag::Junk),
+            ("4", FeedbackTag::Correction),
+            ("5", FeedbackTag::Spam),
+        ] {
+            retag(&pool, item_of(user)?, &tags(&[tag])?, None).await?;
+        }
+        // Rater 6's is spam and a correction: feedback, whatever else it is.
+        retag(
+            &pool,
+            item_of("6")?,
+            &tags(&[FeedbackTag::Spam, FeedbackTag::Correction])?,
+            None,
+        )
+        .await?;
+        // The operator wrote on the harassment item before it was deleted.
+        close(&pool, item_of("2")?, &resolve("reported to the mods")?).await?;
+        // All but rater 5's were tagged 31 days ago.
+        sqlx::query(
+            "UPDATE ratings SET tagged_at = now() - interval '31 days' WHERE user_id <> '5'",
+        )
+        .execute(&pool)
+        .await?;
+        let left = || {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_as::<_, (String, Option<String>, Option<Vec<String>>)>(
+                    "SELECT user_id, comment, tags FROM ratings ORDER BY user_id",
+                )
+                .fetch_all(&pool)
+                .await
+            }
+        };
+        let items_left = || {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, String>(
+                    "SELECT user_id FROM feedback_queue ORDER BY user_id",
+                )
+                .fetch_all(&pool)
+                .await
+            }
+        };
+
+        // Nothing set for deletion: nothing goes.
+        let none =
+            Discard::parse(Some("none"), None, None).map_err(|b| anyhow::anyhow!("{b:?}"))?;
+        assert_eq!(discard(&pool, &none).await?, Discarded::default());
+        // Spam only, after 60 days: not old enough yet.
+        let later =
+            Discard::parse(Some("spam"), Some("60"), None).map_err(|b| anyhow::anyhow!("{b:?}"))?;
+        assert_eq!(discard(&pool, &later).await?, Discarded::default());
+        assert!(
+            left()
+                .await?
+                .iter()
+                .all(|(_, comment, _)| comment.is_some())
+        );
+
+        // Spam and junk after 30 days: two comments go, their ratings stay
+        // with the tag as the record; harassment was not set, the
+        // correction is not one of the three, the comment that is spam and
+        // a correction is feedback, rater 5's spam is too new.
+        let some =
+            Discard::parse(Some("spam, junk"), None, None).map_err(|b| anyhow::anyhow!("{b:?}"))?;
+        assert_eq!(
+            discard(&pool, &some).await?,
+            Discarded {
+                comments: 2,
+                ratings: 0
+            }
+        );
+        let rows = left().await?;
+        let gone: Vec<&str> = rows
+            .iter()
+            .filter(|(_, comment, _)| comment.is_none())
+            .map(|(user, _, _)| user.as_str())
+            .collect();
+        assert_eq!(gone, ["1", "3"]);
+        assert!(
+            rows.iter().all(|(_, _, tags)| tags.is_some()),
+            "the tags stay: {rows:?}"
+        );
+        assert_eq!(items_left().await?, ["2", "4", "5", "6"]);
+        assert_eq!(discard(&pool, &some).await?, Discarded::default(), "once");
+        let standing: i32 = sqlx::query_scalar("SELECT n FROM calls_rated WHERE call_id = $1")
+            .bind(c.into_inner())
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(standing, 6, "every rating still counts");
+
+        // The default (all three, ratings kept): the harassment goes too,
+        // and the item the operator wrote on stays, without the words.
+        assert_eq!(
+            discard(&pool, &Discard::default()).await?,
+            Discarded {
+                comments: 1,
+                ratings: 0
+            }
+        );
+        assert_eq!(items_left().await?, ["2", "4", "5", "6"]);
+        let noted = item(&pool, item_of("2")?)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("the noted item"))?;
+        assert_eq!(
+            (noted.comment.as_deref(), noted.note.as_deref()),
+            (None, Some("reported to the mods"))
+        );
+
+        // With ratings set to go: every rating tagged nothing but the three
+        // for long enough is deleted, those whose comment went earlier
+        // included, and their items with them. Not one whose item the
+        // operator wrote on: there the comment goes and the rating stays,
+        // so the operator's own writing is never deleted by a sweep.
+        store
+            .rate(c, &discord(7), &commented(Score::Incorrect, "idiots, all"))
+            .await?;
+        let seventh: Uuid = sqlx::query_scalar("SELECT id FROM feedback_queue WHERE user_id = '7'")
+            .fetch_one(&pool)
+            .await?;
+        retag(&pool, seventh, &tags(&[FeedbackTag::Harassment])?, None).await?;
+        close(&pool, seventh, &resolve("banned")?).await?;
+        sqlx::query(
+            "UPDATE ratings SET tagged_at = now() - interval '31 days' WHERE user_id = '7'",
+        )
+        .execute(&pool)
+        .await?;
+        let whole =
+            Discard::parse(None, None, Some("true")).map_err(|b| anyhow::anyhow!("{b:?}"))?;
+        assert_eq!(
+            discard(&pool, &whole).await?,
+            Discarded {
+                comments: 1,
+                ratings: 2
+            }
+        );
+        let rows = left().await?;
+        let users: Vec<&str> = rows.iter().map(|(user, _, _)| user.as_str()).collect();
+        assert_eq!(
+            users,
+            ["2", "4", "5", "6", "7"],
+            "the two the operator wrote on, the correction, the new spam, the mixed one"
+        );
+        assert!(
+            rows.iter()
+                .filter(|(user, _, _)| user == "2" || user == "7")
+                .all(|(_, comment, _)| comment.is_none()),
+            "{rows:?}"
+        );
+        assert_eq!(items_left().await?, ["2", "4", "5", "6", "7"]);
+        assert_eq!(discard(&pool, &whole).await?, Discarded::default(), "once");
         Ok(())
     }
 
@@ -1910,6 +2573,10 @@ mod tests {
         .fetch_one(&pool)
         .await?;
         assert_eq!(old, 0);
+        // The rest of 3.0's migrations, which the queue's reads need.
+        for m in crate::MIGRATOR.iter().filter(|m| m.version > THIS) {
+            sqlx::raw_sql(m.sql.clone()).execute(&pool).await?;
+        }
         // The items came through, and read: with the rater's tag, and the
         // one whose rater wrote nothing with no comment.
         let items = list(&pool, QueueFilter::default(), None).await?.items;

@@ -2552,7 +2552,7 @@ mod lookup_tests {
         for score in [Score::Incorrect, Score::Correct] {
             let public = rated(Locale::En, score, true, false, &offer, &op, true);
             assert!(
-                public.contains("public web page without your name"),
+                public.contains("public web page, without your name"),
                 "{public}"
             );
             let bare = rated(Locale::En, score, false, false, &offer, &op, true);
@@ -2607,6 +2607,15 @@ mod lookup_tests {
         assert_eq!(
             replace_prompt(Locale::En, &bare, Score::Correct),
             "You already rated this answer **Incorrect**. Replace it with **Correct**?"
+        );
+        // The same verdict again changes the comment, not the rating.
+        assert_eq!(
+            replace_prompt(Locale::En, &earlier, Score::Incorrect),
+            "You already rated this answer **Incorrect**, with a comment. Replace your comment?"
+        );
+        assert_eq!(
+            replace_prompt(Locale::En, &bare, Score::Incorrect),
+            "You already rated this answer **Incorrect**. Rate it again, with a comment?"
         );
     }
 

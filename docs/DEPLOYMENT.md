@@ -547,8 +547,8 @@ tracked `judge.example.toml` only so that the mount has a source. Nothing reads 
 the setup stays the `.env` one. Three consequences:
 
 - **The `api_key_env` of every provider a stage names must be set in `.env`**, including
-  for `refresh`. Each binary resolves all three stages (`[models.extract]`,
-  `[models.synth]`, `[models.embed]`) at load. A missing chat key therefore fails
+  for `refresh`. Each binary resolves every stage (`[models.extract]`,
+  `[models.synth]`, `[models.tag]` or its default unless `JUDGE_FEEDBACK_TAGGING=false`, `[models.embed]`) at load. A missing chat key therefore fails
   `refresh`'s `embed` step, even though `refresh` never uses it, because a binary does
   not start on a `judge.toml` it cannot fully resolve. A provider table no stage names
   is parsed but its key is never read. `.env` is the `env_file` for both services, so
@@ -576,7 +576,7 @@ the setup stays the `.env` one. Three consequences:
   of this: embeddings are Voyage or OpenAI-compatible, never a cloud endpoint. None of it
   goes in `.env.deploy`, which `judgebot` does not read.
 - **The startup log tells you what resolved.**
-  - Every binary logs one `config=... extract=... synth=... embed=... cap=$...` line.
+  - Every binary logs one `config=... extract=... synth=... tag=... embed=... cap=$...` line.
   - `judgebot` (with a serving role), `eval` and `judge-cli` make chat calls, so they then log
     `cloud credentials resolved` per cloud provider. The chain is probed once at
     startup, so a host with no credentials exits there, naming the provider and the
@@ -667,8 +667,8 @@ A shell on the host can use the same tools without the network:
 
 This step is optional. The `--admin` role serves the operator's pages: every stored
 call, private ones included, with who asked, its ratings and their raters, its run's
-models and cost; the feedback queue, where every rating given a reason waits to be
-resolved or dismissed (D38); the failed calls; and the usage and spend (D37). It listens on a port
+models and cost; the feedback queue, where every rating given a comment waits to be
+tagged, resolved or dismissed (D38, D50); the failed calls; and the usage and spend (D37). It listens on a port
 of its own that the public never reaches:
 
 - inside the container on `0.0.0.0:8789` (`ADMIN_ADDR`, set by compose);
@@ -756,8 +756,9 @@ token is the guard on that path, which is one reason it must be long and its own
 
 **Agents.** The same reads are MCP tools (`admin_calls`, `admin_call`, `admin_failures`,
 `admin_usage`) and `judge-cli` subcommands (`calls`, `call`, `failures`, `stats`), and
-so is the feedback queue (`queue_list`, `queue_show`, `queue_resolve`, `queue_dismiss`;
-`judge-cli queue`, `queue-show`, `queue-resolve`, `queue-dismiss`). The
+so is the feedback queue (`queue_list`, `queue_show`, `queue_tag`, `queue_resolve`,
+`queue_dismiss`; `judge-cli queue`, `queue-show`, `queue-tag`, `queue-resolve`,
+`queue-dismiss`). The
 recommended route for an agent on another machine is stdio `judge-mcp` over SSH. It
 needs no token and no open port, because whoever can run it already holds the database:
 
@@ -985,6 +986,16 @@ command that embeds. They bill to the same meter and the same `spend_days` rows,
 `judge-cli stats` shows them combined. At the cap a question is still answered without
 vector search if its chat calls fit, and its call is stored without a vector for the next
 `embed` to fill.
+
+It also covers the call that tags a rater's comment (§7, Comments). No tagging call is
+sent while less than $0.50 of the cap is left, so tagging is never what uses up the
+budget a question needs, and it is not counted among the questions the cap refused. A
+rating is still stored then, and its comment waits untagged until there is budget. A web
+visitor can cause at most one such call per rating with a comment, within the rating
+limit of 30 per ten minutes per address. A comment that is rewritten is sent at most
+once in ten minutes, a rater has at most 20 sends an hour, and the instance as a whole
+120, whoever the raters are. Comments past a limit wait and are tagged later.
+`JUDGE_FEEDBACK_TAGGING=false` turns the call off.
 
 ### At Cloudflare
 
@@ -1241,9 +1252,11 @@ steps, in order:
 4. `prune`: deletes calls older than `JUDGE_CALL_RETENTION_DAYS`, with their ratings
    (see Retention below). Skipped when the variable is unset or `0`.
 5. `sweep`: clears the address and user agent of web ratings older than
-   `FEEDBACK_IP_DAYS` (default 90), keeping the ratings and their reasons. Every rating
+   `FEEDBACK_IP_DAYS` (default 90), keeping the ratings and their comments. Every rating
    written does the same, so this step is what clears them on an instance nobody rates
-   on.
+   on. It then deletes the comments tagged nothing but spam, harassment or junk
+   that `JUDGE_FEEDBACK_DELETE` names, once they have been tagged for
+   `JUDGE_FEEDBACK_DELETE_DAYS` (see Comments below).
 6. `retire`: re-checks every stored call's citations against the data just loaded (see
    below).
 7. `embed`: only rows whose text changed. The CR loader nulls the embedding of those
@@ -1282,6 +1295,53 @@ by hand. With `JUDGE_REFRESH_HOURS=0`, cron one of the two.
 - **Failed calls** have their own bound: 30 days or the newest 500.
 
 A value out of range stops every binary that loads the configuration.
+
+### Comments
+
+A rating can carry a comment, and each comment is filed under tags (D50). Four settings
+in `.env` say what happens to them. All are optional, and a bad value stops every binary
+that loads the configuration.
+
+| Variable | Default | What it does |
+|---|---|---|
+| `JUDGE_FEEDBACK_TAGGING` | `true` | Whether a model tags each comment. `false`: comments stay untagged until you tag them in the queue, and `[models.tag]` is not read. |
+| `JUDGE_FEEDBACK_DELETE` | all three | Which comments the `sweep` step deletes: any of `spam`, `harassment`, `junk`, separated by commas or spaces, or `none`. No other tag can be named. |
+| `JUDGE_FEEDBACK_DELETE_DAYS` | `30` | How many days after it was tagged such a comment is deleted (1 to 3650). |
+| `JUDGE_FEEDBACK_DELETE_RATINGS` | `false` | `true` deletes the rating with its comment. `false` deletes the comment and keeps the rating. |
+
+- **Tagging** is one small model call per comment, on the `[models.tag]` stage
+  (`claude-haiku-5-5` by default on Anthropic's own API, else the extract stage as
+  configured) and on the spend cap. Every process with a serving role tags the comments
+  it stores and looks for untagged ones every five minutes.
+  - An answer the model gives that cannot be used counts against the comment: three
+    tries ten minutes apart, then one a day, and after ten the comment stays untagged
+    for you. The admin page marks it *Could not be tagged*.
+  - A provider that does not answer (unreachable, an error, a call past two minutes)
+    counts against nothing. The comments wait and the next sweep tries again, so a
+    wrong model id or an outage uses up none of a comment's tries.
+  - With less than $0.50 of the spend cap left, comments wait until there is budget.
+- **Turning tagging off** (`JUDGE_FEEDBACK_TAGGING=false`) releases the comments that
+  were waiting for tags when the process starts: they are untagged, and the public
+  pages show them. Comments written while it is off are not tagged when it is turned
+  on again.
+- **The queue** leaves items tagged nothing but spam, harassment or junk out of a page
+  unless you ask for them (the checkbox on the admin page, `judge-cli queue
+  --unwanted`). An item that is also tagged something else is listed like any other.
+  Your own tags replace the model's and stay until the rater writes a new comment.
+- **Deletion** takes a comment only when every tag on it is spam, harassment or junk
+  and at least one of them is named in `JUDGE_FEEDBACK_DELETE`. A comment that is also
+  tagged something else is never deleted. The period counts from when the comment was
+  tagged, so retagging it restarts the period, and tagging it as something else keeps
+  it. With the rating kept, the comment and the name a web rater signed it with go, and
+  the queue item goes unless you wrote a note on it. With
+  `JUDGE_FEEDBACK_DELETE_RATINGS=true` the rating and its item are deleted, and the
+  call's score changes with it. A rating whose item you wrote a note on is kept even
+  then, without its comment.
+- **The public pages** (`JUDGE_PUBLIC_FEEDBACK=true`) show a comment only once it is
+  tagged, and never one tagged spam, harassment or junk or one whose item you
+  dismissed. With tagging off they show comments as they arrive.
+- Deletion runs in the refresh, so with `JUDGE_REFRESH_HOURS=0` it runs when your own
+  cron runs `scripts/refresh-data.sh`.
 
 ### Schedule
 

@@ -123,7 +123,8 @@ pub struct Messages {
     /// The comment on the Correct on record was taken off.
     pub comment_removed: &'static str,
     /// "You already rated this…": the earlier rating's label, whether it
-    /// has a comment (which replacing it drops), and the new rating's.
+    /// has a comment (which replacing it drops), and the new rating's. The
+    /// two labels are equal when only the comment would change.
     pub confirm_replace: fn(&str, bool, &str) -> String,
     /// The caller's address rated too many answers in its window.
     pub feedback_rate_limited: &'static str,
@@ -214,26 +215,32 @@ tagged: reload to read the new one.",
     rated_public: |label| {
         format!(
             "Recorded your rating: {label}. The operator reads your comment beside the answer, and \
-it is shown on this answer's public page, without your name."
+it can be shown on this answer's public page, without your name."
         )
     },
     already_rated: "You already rated this answer Correct. Nothing changed.",
     comment_saved: |public| {
         if public {
-            "Saved your comment. The operator reads it beside the answer, and it is shown on this \
-answer's public page, without your name."
+            "Saved your comment. The operator reads it beside the answer, and it can be shown on \
+this answer's public page, without your name."
                 .to_owned()
         } else {
             "Saved your comment. The operator reads it beside the answer.".to_owned()
         }
     },
     comment_removed: "Removed your comment. Your rating stands.",
-    confirm_replace: |earlier, commented, new| {
-        if commented {
+    confirm_replace: |earlier, commented, new| match (earlier == new, commented) {
+        // The verdict stays: what would change is the comment.
+        (true, true) => {
             format!(
-                "You already rated this answer {earlier}, with a comment. Replace both with {new}?"
+                "You already rated this answer {earlier}, with a comment. Replace your comment?"
             )
-        } else {
+        }
+        (true, false) => format!("You already rated this answer {earlier}. Rate it again?"),
+        (false, true) => format!(
+            "You already rated this answer {earlier}, with a comment. Replace both with {new}?"
+        ),
+        (false, false) => {
             format!("You already rated this answer {earlier}. Replace it with {new}?")
         }
     },

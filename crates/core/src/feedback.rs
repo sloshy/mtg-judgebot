@@ -40,11 +40,14 @@ pub const FIXED_BY_MAX_CHARS: usize = 200;
 /// user id is all digits, so the two can never collide.
 pub const WEB_RATER_PREFIX: &str = "web:";
 
-/// What a rater's comment is about, or what kind of text it is (D50). A
-/// comment carries one or more ([`Tags`]): the tagging model's reading of
-/// it, or the operator's. Exhaustive: the stored `ratings.tags`, the
-/// queue's filter and the model's output schema are all this list, and
-/// each variant's description is what the model reads.
+// A comment carries one or more of these ([`Tags`]): the tagging model's
+// reading of it, or the operator's (D50). Exhaustive: the stored
+// `ratings.tags`, the queue's filter and the model's output schema are all
+// this list. The doc comments here and on each variant are that schema's
+// descriptions, and the tagging prompt's list (`judge_bot::tagging`): the
+// model reads them, so they say what a tag means and nothing about the code.
+/// What a reader's comment on an answer is about, or what kind of text it
+/// is.
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
 )]
@@ -98,9 +101,12 @@ impl FeedbackTag {
         Self::Other,
     ];
 
-    /// The three that say a comment is not feedback on the answer: the
-    /// queue leaves them out unless asked, and the public pages never show
-    /// them.
+    /// The three that say a comment is not feedback on the answer. A
+    /// comment with any of them is never shown on the public pages. One
+    /// with nothing but them ([`Tags::only_unwanted`]) is left out of the
+    /// queue unless asked for, and is what the operator may have deleted
+    /// (`JUDGE_FEEDBACK_DELETE`). A comment that is also something else (a
+    /// correction that abuses someone) is feedback, and is treated as it.
     pub const UNWANTED: [Self; 3] = [Self::Spam, Self::Harassment, Self::Junk];
 
     /// The stored id (an entry of `ratings.tags`), equal to the serde name.
@@ -168,10 +174,18 @@ impl Tags {
         self.0.iter().map(|t| t.id()).collect()
     }
 
-    /// Whether any is [`FeedbackTag::unwanted`].
+    /// Whether any is [`FeedbackTag::unwanted`]: such a comment is not
+    /// shown publicly.
     #[must_use]
     pub fn unwanted(&self) -> bool {
         self.0.iter().any(|t| t.unwanted())
+    }
+
+    /// Whether every one is [`FeedbackTag::unwanted`]: the comment is no
+    /// feedback on the answer at all.
+    #[must_use]
+    pub fn only_unwanted(&self) -> bool {
+        self.0.iter().all(|t| t.unwanted())
     }
 }
 
@@ -646,8 +660,13 @@ mod tests {
             Some(vec!["correction", "junk"])
         );
         assert_eq!(tags.as_ref().map(Tags::unwanted), Some(true));
+        // A correction that is also junk is still feedback.
+        assert_eq!(tags.as_ref().map(Tags::only_unwanted), Some(false));
+        let noise = Tags::new([FeedbackTag::Spam, FeedbackTag::Junk]);
+        assert_eq!(noise.as_ref().map(Tags::only_unwanted), Some(true));
         let fine = Tags::new([FeedbackTag::Other]);
         assert_eq!(fine.as_ref().map(Tags::unwanted), Some(false));
+        assert_eq!(fine.as_ref().map(Tags::only_unwanted), Some(false));
         let json = fine.and_then(|t| serde_json::to_value(t).ok());
         assert_eq!(json, Some(serde_json::json!(["other"])));
     }

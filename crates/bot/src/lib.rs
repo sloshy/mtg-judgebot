@@ -30,6 +30,7 @@ pub mod serving;
 pub mod session;
 pub mod shutdown;
 pub mod synth;
+pub mod tagging;
 pub(crate) mod unread;
 
 use std::sync::Arc;
@@ -62,6 +63,9 @@ pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 pub struct Models {
     extract: Arc<dyn ChatModel>,
     synth: Arc<dyn ChatModel>,
+    /// The model that tags raters' comments ([`tagging`]): the extraction
+    /// model unless [`Self::with_tagger`] named another.
+    tag: Arc<dyn ChatModel>,
     meter: SpendMeter,
 }
 
@@ -75,6 +79,10 @@ impl std::fmt::Debug for Models {
             .field(
                 "synth",
                 &format_args!("{}/{}", self.synth.provider(), self.synth.model()),
+            )
+            .field(
+                "tag",
+                &format_args!("{}/{}", self.tag.provider(), self.tag.model()),
             )
             .field("meter", &self.meter)
             .finish()
@@ -90,6 +98,7 @@ impl Models {
         let model: Arc<dyn ChatModel> = Arc::new(Metered::new(model, meter.clone())?);
         Ok(Self {
             extract: Arc::clone(&model),
+            tag: Arc::clone(&model),
             synth: model,
             meter,
         })
@@ -104,8 +113,10 @@ impl Models {
         extract: A,
         synth: B,
     ) -> Result<Self, LlmError> {
+        let extract: Arc<dyn ChatModel> = Arc::new(Metered::new(extract, meter.clone())?);
         Ok(Self {
-            extract: Arc::new(Metered::new(extract, meter.clone())?),
+            tag: Arc::clone(&extract),
+            extract,
             synth: Arc::new(Metered::new(synth, meter.clone())?),
             meter,
         })
@@ -122,11 +133,23 @@ impl Models {
         synth: B,
         synth_price: Price,
     ) -> Self {
+        let extract: Arc<dyn ChatModel> =
+            Arc::new(Metered::priced(extract, meter.clone(), extract_price));
         Self {
-            extract: Arc::new(Metered::priced(extract, meter.clone(), extract_price)),
+            tag: Arc::clone(&extract),
+            extract,
             synth: Arc::new(Metered::priced(synth, meter.clone(), synth_price)),
             meter,
         }
+    }
+
+    /// `self` with `tag` at `price` as the model that tags raters'
+    /// comments, behind the same meter as the other stages: what
+    /// [`config::Config::models`] builds from `[models.tag]` or its default.
+    #[must_use]
+    pub fn with_tagger<T: Backend + 'static>(mut self, tag: T, price: Price) -> Self {
+        self.tag = Arc::new(Metered::priced(tag, self.meter.clone(), price));
+        self
     }
 
     /// The extraction/classification model (cheap, low effort).
@@ -141,7 +164,13 @@ impl Models {
         Arc::clone(&self.synth)
     }
 
-    /// The spend counters both models bill to.
+    /// The model that tags raters' comments (the cheapest call there is).
+    #[must_use]
+    pub fn tag(&self) -> Arc<dyn ChatModel> {
+        Arc::clone(&self.tag)
+    }
+
+    /// The spend counters every model bills to.
     #[must_use]
     pub fn meter(&self) -> &SpendMeter {
         &self.meter

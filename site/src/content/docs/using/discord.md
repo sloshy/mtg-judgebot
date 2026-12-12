@@ -97,37 +97,44 @@ Both post in the channel.
 
 ## Rating buttons
 
-Every answer has three rating buttons: **Incorrect**, **Partially correct**, **Correct**
-(and a [Reply](#replies) button after them where replies are on). A
+Every answer has two rating buttons, **Incorrect** and **Correct** (and a
+[Reply](#replies) button after them where replies are on). A
 rating's score changes only which past answers are shown to the model as examples when
 a similar question comes in. Scores are smoothed (a Bayesian mean with a
-prior of "partially correct" and a weight of three votes), so one early vote cannot
+prior halfway between the two and a weight of three votes), so one early vote cannot
 swing an answer's standing. Answers rated below 1.5 with at least five votes are
 excluded, and so is one a judge rated *Incorrect* (see below) or one about a card that was
-not out yet when it was answered.
+not out yet when it was answered. *Incorrect* counts 1 and *Correct* 3.
 
-- **Correct** is recorded at once.
-- **Partially correct** and **Incorrect** open a short form, which only you see:
-  - *What kind of problem?* (required): wrong conclusion, missed part of the question, a
-    citation doesn't support it, wrong card, misread the question, shouldn't have
-    refused, outdated, or other.
-  - *What's wrong* and *The right answer* (both optional, up to 1000 characters each).
-
-  Submitting it records the rating with its reason. Closing the form records nothing.
-- The reason goes to the operator's feedback queue, beside the question, the answer,
+- **Correct** is recorded at once. Its confirmation, which only you see, has an **Add a
+  comment** button for something the answer should also have said.
+- **Incorrect** opens a short form, which only you see, with one optional text of up to
+  2000 characters: what the answer got wrong and what it should have said. Submitting
+  the form records the rating, with or without a comment. Closing it records nothing.
+- A comment goes to the operator's feedback queue, beside the question, the answer,
   its citations and cards, so they can fix what went wrong (a card note, a nickname, a
-  prompt). The model never reads it. When the operator sets
-  `JUDGE_PUBLIC_FEEDBACK=true`, the reason is also shown on the answer's public web
-  page, without your name; the form's hints and the confirmation say so. A reason the
-  operator dismisses is taken off the public page.
+  prompt). The model that answers questions never reads it. Unless the operator turned
+  it off, a separate small model reads each comment and files it under tags
+  (a correction, additional context, a citation that does not support the answer,
+  spam and so on) so the operator can sort the queue. A tag never changes your rating.
+- When the operator sets `JUDGE_PUBLIC_FEEDBACK=true`, a comment can also be shown on
+  the answer's public web page, without your name; the form's hint and the confirmation
+  say so. It appears once it has been tagged. A comment tagged spam, harassment or junk
+  is never shown, and one the operator dismisses is taken off the page.
 - Rating an answer you already rated asks first: "You already rated this answer
-  **Partially correct** (Wrong card). Replace it with **Incorrect**?" **Replace** goes on
-  to the new rating's form, or records Correct; **Keep** changes nothing and says what is
-  on record. Pressing
-  **Correct** again on an answer you rated Correct says it is already recorded.
+  **Correct**, with a comment. Replace both with **Incorrect**?" **Replace** goes on
+  to the *Incorrect* form, or records *Correct*; **Keep** changes nothing and says what
+  is on record. Pressing **Incorrect** again on an answer you rated *Incorrect* asks
+  the same way before the form opens.
+- Pressing **Correct** again on an answer you rated *Correct* says it is already
+  recorded, with **Add a comment** or, when it has one, **Edit your comment**. The form
+  opens on the comment you wrote. Saving it changes the comment alone, and saving it
+  empty removes the comment and keeps the rating.
+- An answer posted before the bot was upgraded to 3.0 still shows a **Partially
+  correct** button. It rates the answer *Incorrect*.
 
 After an **Incorrect** rating, the confirmation names the operator, who reads every
-reason given. When the instance's source is on GitHub, it also links that repository's
+comment given. When the instance's source is on GitHub, it also links that repository's
 *Wrong or unhelpful ruling* issue form, for a wrong answer the project should hear about.
 
 Members holding the server's judge role (`JUDGE_ROLE`, default `Judge`) rate with an

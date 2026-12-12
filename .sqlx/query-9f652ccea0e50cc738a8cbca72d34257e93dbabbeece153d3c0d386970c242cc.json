@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE ratings r\n        SET tags = $2, tagged_by = 'operator', tagged_at = now(), tag_pending = false\n        FROM feedback_queue q\n        WHERE q.id = $1 AND r.call_id = q.call_id AND r.user_id = q.user_id\n          AND r.comment IS NOT NULL\n          AND ($3::text IS NULL\n               OR to_char(r.commented_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') = $3)\n        RETURNING q.id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "feedback_queue",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "TextArray",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "9f652ccea0e50cc738a8cbca72d34257e93dbabbeece153d3c0d386970c242cc"
+}

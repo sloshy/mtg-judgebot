@@ -132,7 +132,7 @@ pub struct Messages {
     pub already_rated: &'static str,
     /// "You already rated this…": the earlier rating's label, whether it
     /// has a comment (which replacing it drops), and the new rating's
-    /// label.
+    /// label. The two labels are equal when only the comment would change.
     pub replace_prompt: fn(&str, bool, &str) -> String,
     /// The Reply button's label, under an answer where replies are on.
     pub reply_label: &'static str,
@@ -452,7 +452,7 @@ answer."
         let who = if as_judge { " as a judge ruling" } else { "" };
         format!(
             "Recorded your rating{who}: {label}. The operator reads your comment beside the \
-answer, and it is shown on the answer's public web page without your name."
+answer, and it can be shown on the answer's public web page, without your name."
         )
     },
     comment_label: "Add a comment",
@@ -460,8 +460,8 @@ answer, and it is shown on the answer's public web page without your name."
     no_comment: "The comment was empty, so nothing was added. Your rating stands.",
     comment_saved: |public| {
         if public {
-            "Saved your comment. The operator reads it beside the answer, and it is shown on the \
-answer's public web page without your name."
+            "Saved your comment. The operator reads it beside the answer, and it can be shown on \
+the answer's public web page, without your name."
                 .to_owned()
         } else {
             "Saved your comment. The operator reads it beside the answer.".to_owned()
@@ -475,13 +475,19 @@ recorded. Please rate the answer again.",
     rate_failed: "Sorry, I couldn't record that rating. Please try again.",
     call_gone: "This answer is no longer stored, so it can't be rated.",
     already_rated: "You already rated this answer **Correct**. Nothing changed.",
-    replace_prompt: |earlier, commented, new| {
-        if commented {
-            format!(
-                "You already rated this answer **{earlier}**, with a comment. Replace both with \
+    replace_prompt: |earlier, commented, new| match (earlier == new, commented) {
+        // The verdict stays: what would change is the comment.
+        (true, true) => format!(
+            "You already rated this answer **{earlier}**, with a comment. Replace your comment?"
+        ),
+        (true, false) => {
+            format!("You already rated this answer **{earlier}**. Rate it again, with a comment?")
+        }
+        (false, true) => format!(
+            "You already rated this answer **{earlier}**, with a comment. Replace both with \
 **{new}**?"
-            )
-        } else {
+        ),
+        (false, false) => {
             format!("You already rated this answer **{earlier}**. Replace it with **{new}**?")
         }
     },
@@ -508,7 +514,7 @@ recorded. Please rate the answer again.",
         Score::Incorrect => "Optional. What did it get wrong, and what should it have said?",
         Score::Correct => "Optional. Something the answer should also have said.",
     },
-    form_comment_hint_public: "Optional. Shown on the public web page, without your name.",
+    form_comment_hint_public: "Optional. It can be shown on the public web page, without your name.",
     form_bad_text: "The comment contained a control character, so nothing was recorded. Please try \
 again.",
     form_too_long: |limit| {
@@ -588,7 +594,7 @@ it, and it is stored for the operator only.\n\n\
 - A rating from a member with the server's judge role overrides the others.",
     help_stored: "**What is stored.**\n\
 - Each question and answer, the channel it was asked in, and your user id and username.\n\
-- Your ratings and the comments you give.\n\
+- Your ratings and the comments you give. A model may sort a comment by kind for the operator.\n\
 - A question whose answer failed, kept for debugging.\n\
 - `/forget` deletes your ratings and comments and removes your id and username from your questions. \
 It also removes the text of your private and failed questions.",

@@ -127,8 +127,9 @@ pricing = "free"                       # local: the spend cap never reserves for
 # api_key_env = "VOYAGE_API_KEY"       # (default: VOYAGE_API_KEY)
 
 # ---------------------------------------------------------------------------
-# Models: one per stage. Both chat stages are required. Embed is optional
-# (absent = the vector search is off, and the bot still works).
+# Models: one per stage. The extract and synth stages are required. Tag and
+# embed are optional (no tag = a default, below; no embed = the vector search
+# is off, and the bot still works).
 # ---------------------------------------------------------------------------
 
 [models.extract]                       # entity extraction + classification: cheap, low effort
@@ -164,6 +165,23 @@ max_tokens = 16000                     # (default: 16000) Reasoning tokens count
 # output = 20.0
 # cache_read = 0.2
 # cache_write = 5.0
+
+# Tagging: one small call per comment a rater writes with a rating, which files
+# the comment under tags for the feedback queue (correction, additional
+# context, spam, harassment, junk and so on). Not used when
+# JUDGE_FEEDBACK_TAGGING=false. Without this table the stage runs on the
+# extract stage's provider: claude-haiku-5-5 when that is Anthropic's own API
+# (endpoint = "direct" at Anthropic's address, the extract stage at the
+# built-in price), else the extract stage as it is configured. The cheapest
+# model that follows a schema is enough. `effort` defaults to low and takes
+# the values [models.extract] lists.
+# [models.tag]
+# provider = "anthropic"
+# model = "claude-haiku-5-5"
+# max_tokens = 1000                    # (default: 1000)
+# [models.tag.pricing]                 # as for [models.synth.pricing]
+# input = 1.0
+# output = 5.0
 
 [models.embed]
 provider = "voyage"                    # a kind = "voyage" or kind = "openai" provider   (default: voyage)

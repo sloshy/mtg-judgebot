@@ -10,7 +10,6 @@ import { BotMessage, Message, Notice, PersonAvatar, Typing } from "../Chat";
 import {
   type AdminQueueFilter,
   FEEDBACK_TAGS,
-  type FeedbackTag,
   href,
   navigate,
   QUEUE_STATUSES,
@@ -203,7 +202,7 @@ function Row(props: { ctx: AdminContext; item: QueueItem }) {
         <span class="row-question">{i().question}</span>
         <span class="row-facts">
           <span class={`tag-status tag-status-${i().status}`}>{m().statusName[i().status]}</span>
-          <Tags ctx={props.ctx} tags={i().tags} />
+          <Tags ctx={props.ctx} item={i()} />
           <span>{m().scoreName[i().score]}</span>
           <span>{m().raterName[i().rater_kind]}</span>
           <span>{m().interfaceName[i().interface]}</span>
@@ -214,12 +213,18 @@ function Row(props: { ctx: AdminContext; item: QueueItem }) {
   );
 }
 
-/** A comment's tags as badges, or that it has none. */
-function Tags(props: { ctx: AdminContext; tags: FeedbackTag[] }) {
+/** A comment's tags as badges, or that it has none: not yet, while the
+ * tagging model has it; not from the model, which was given up on; or not
+ * at all. */
+function Tags(props: { ctx: AdminContext; item: QueueItem }) {
   const m = () => props.ctx.m;
+  const none = () => {
+    if (props.item.tag_wait === "failed") return m().tagFailed;
+    return props.item.tag_wait === "pending" ? m().tagPending : m().noTags;
+  };
   return (
-    <Show when={props.tags.length > 0} fallback={<span class="badge">{m().noTags}</span>}>
-      <For each={props.tags}>{(tag) => <span class="badge">{m().tagName[tag]}</span>}</For>
+    <Show when={props.item.tags.length > 0} fallback={<span class="badge">{none()}</span>}>
+      <For each={props.item.tags}>{(tag) => <span class="badge">{m().tagName[tag]}</span>}</For>
     </Show>
   );
 }
@@ -285,7 +290,7 @@ function Item(props: { ctx: AdminContext; view: ItemView; changed: (item: QueueI
           name={m().raterText(i().rater_kind, i().rater, i().rater_name)}
           header={
             <>
-              <Tags ctx={props.ctx} tags={i().tags} />
+              <Tags ctx={props.ctx} item={i()} />
               <Show when={i().tagged_by}>
                 {(by) => <span class="admin-note">{m().taggedBy[by()]}</span>}
               </Show>

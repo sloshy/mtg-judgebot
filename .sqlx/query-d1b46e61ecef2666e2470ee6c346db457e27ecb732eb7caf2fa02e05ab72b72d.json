@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH gone AS (\n            UPDATE ratings\n            SET comment = NULL, commented_at = NULL, web_name = NULL,\n                tag_pending = false\n            WHERE (call_id, user_id) IN (\n                SELECT call_id, user_id FROM ratings\n                WHERE comment IS NOT NULL\n                  AND tags <@ $3::text[] AND tags && $1::text[]\n                  AND tagged_at < now() - make_interval(days => $2)\n                FOR UPDATE SKIP LOCKED\n            )\n            RETURNING call_id, user_id\n        ), items AS (\n            DELETE FROM feedback_queue q\n            USING gone\n            WHERE q.call_id = gone.call_id AND q.user_id = gone.user_id\n              AND q.note IS NULL AND q.fixed_by IS NULL\n        )\n        SELECT count(*) AS \"n!\" FROM gone\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "n!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "Int4",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "d1b46e61ecef2666e2470ee6c346db457e27ecb732eb7caf2fa02e05ab72b72d"
+}

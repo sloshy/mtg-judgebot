@@ -302,6 +302,7 @@ mod tests {
             _r: &judge_core::Rater,
             _s: judge_core::Score,
             _t: Option<&judge_core::FeedbackText>,
+            _replace: bool,
         ) -> Result<judge_core::Commented, JudgeError> {
             Ok(judge_core::Commented::Unchanged)
         }

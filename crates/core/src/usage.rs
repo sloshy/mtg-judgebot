@@ -37,15 +37,20 @@ pub enum Stage {
     /// An embedding request: the question's vector search, or the stored
     /// call's vector.
     Embedding,
+    /// The call that files a rater's comment under tags (D50). It belongs
+    /// to no run: a tagging is not a question, so nothing stores a charge
+    /// with it, and its cost is on the spend ledger alone.
+    Tagging,
 }
 
 impl Stage {
     /// Every variant, in declaration order.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Extraction,
         Self::Synthesis,
         Self::ToolRound,
         Self::Embedding,
+        Self::Tagging,
     ];
 
     /// The stored id, equal to the serde name.
@@ -56,6 +61,7 @@ impl Stage {
             Self::Synthesis => "synthesis",
             Self::ToolRound => "tool_round",
             Self::Embedding => "embedding",
+            Self::Tagging => "tagging",
         }
     }
 }

@@ -1233,8 +1233,8 @@ pub struct Usage {
     /// The rated calls with the lowest effective score, worst first,
     /// whatever the range.
     pub lowest_rated: Vec<RatedCall>,
-    /// The feedback queue, whatever the range: items per category by
-    /// status, every category listed ([`crate::feedback::counts`]).
+    /// The feedback queue, whatever the range: items per tag by status,
+    /// every tag listed ([`crate::feedback::counts`]).
     pub feedback: Vec<crate::feedback::QueueCount>,
     /// The latest data refresh runs ([`RECENT_RUNS`]), newest first,
     /// whatever the range.

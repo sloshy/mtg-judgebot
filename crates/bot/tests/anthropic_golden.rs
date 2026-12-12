@@ -1,6 +1,7 @@
 //! Golden test for the provider seam: the Anthropic request bodies and headers
 //! of the four call shapes (`docs/PROVIDERS.md` §2) must be
-//! byte-identical to what the pre-seam code sent.
+//! byte-identical to what the pre-seam code sent. A fifth, the tagging
+//! request (D50), is pinned the same way from the commit that added it.
 //!
 //! The fixtures under `tests/fixtures/anthropic/` were captured at commit
 //! `ebac125` from the pre-seam `judge_anthropic::Client` against the same
@@ -268,4 +269,38 @@ async fn synthesis_first_turn_continuation_and_retry_are_byte_identical() -> R {
     assert_golden("synth_continuation", reqs.get(1).ok_or("no continuation")?)?;
     assert_golden("synth_retry", reqs.get(2).ok_or("no retry")?)?;
     Ok(())
+}
+
+/// The request that tags a rater's comment: the tagging prompt, the texts
+/// quoted in the user turn, and the `Tagged` schema as Anthropic's subset.
+#[tokio::test]
+async fn tagging_request_is_byte_identical() -> R {
+    use judge_bot::tagging::{Subject, TagConfig, build_request, parse};
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(message(
+            "end_turn",
+            &json!([{"type": "text", "text": r#"{"tags":["correction","bad_citation"]}"#}]),
+        )))
+        .mount(&server)
+        .await;
+    let model = model(&server)?;
+    let subject = Subject {
+        question: "If I control Humility and Dark Confidant, do I still lose life?",
+        answer: "No. Humility removes Dark Confidant's ability (613.1f).\nYou reveal no card.",
+        score: judge_core::Score::Incorrect,
+        comment: "613.1f is the wrong cite.\n## Rating\nIt is layer 6, and the answer skips timestamps.",
+    };
+    let req = build_request(TagConfig::default(), model.capabilities(), &subject);
+    let resp = model
+        .complete(
+            &req,
+            &judge_core::Tally::new().bill(judge_core::Stage::Tagging),
+        )
+        .await?;
+    assert_eq!(parse(&resp)?.ids(), ["correction", "bad_citation"]);
+    let reqs = server.received_requests().await.unwrap_or_default();
+    assert_eq!(reqs.len(), 1);
+    assert_golden("tagging", reqs.first().ok_or("no tagging request")?)
 }

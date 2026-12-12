@@ -61,17 +61,20 @@ is sent to the server.
 
 ## Ratings
 
-An answer in the chat, on the feed and on a call's page has three buttons:
-**Correct**, **Partially correct** and **Incorrect**.
+An answer in the chat, on the feed and on a call's page has two buttons, **Correct**
+and **Incorrect**.
 
-- **Correct** is recorded at once.
-- **Partially correct** and **Incorrect** open a form under the answer, which the
-  keyboard reaches first: the kind of problem (required), *What's wrong* and *The right
-  answer* (up to 1000 characters each) and a name (up to 100), all three optional. The
-  reason goes to the operator's feedback queue beside the question and answer; the
-  judge never reads it.
+- **Correct** is recorded at once. **Add a comment** then appears under it, for
+  something the answer should also have said.
+- **Incorrect** opens a form under the answer, which the keyboard reaches first: a
+  comment (up to 2000 characters) and a name to sign it with (up to 100), both
+  optional. Sending the form records the rating.
+- A comment goes to the operator's feedback queue beside the question and answer. The
+  judge never reads it when answering. Unless the operator turned it off, a separate
+  small model files each comment under tags for the operator; the form says so.
 - Rating an answer the tab already rated asks first, under the buttons: **Replace** or
-  **Keep**. *Correct* over *Correct* says it is already recorded.
+  **Keep**. *Correct* over *Correct* says it is already recorded. A comment added to a
+  *Correct* that has none is saved without asking.
 
 A web rating is anonymous, so it never shapes which past answers the judge sees as
 examples; only Discord's ratings do. Each rating keeps the address and browser it came
@@ -82,10 +85,12 @@ Under each answer on the feed and its page, the counts are Discord's. **Include 
 the web** adds the web's, a choice this browser remembers. The web's are hidden by
 default because anyone can inflate them: a new tab is a new rater.
 
-When the operator sets `JUDGE_PUBLIC_FEEDBACK=true`, the reasons raters gave are listed
-there too, with the kind of problem and their words, never who gave them; the form says
-so before a rater writes one. A reason the operator dismisses in the feedback queue
-leaves the public pages. Rating needs `--api` beside `--web`, as asking does.
+When the operator sets `JUDGE_PUBLIC_FEEDBACK=true`, the comments raters wrote are listed
+there too, each with its rating, its tags and the rater's words, never who wrote them;
+the form says a comment can be shown there before a rater writes one. A comment is
+listed once it has been tagged. One tagged spam, harassment or junk is never listed, and one the operator
+dismisses in the feedback queue leaves the public pages. Rating needs `--api` beside
+`--web`, as asking does.
 
 ## The feed
 
@@ -128,7 +133,7 @@ existed.
   table** lists the same figures as text.
 - How the questions went: answered, a "which card?" question, a card not found, out of
   scope, declined by the model, or failed.
-- The ratings: correct, partially correct, incorrect. Discord's are counted; **Include N
+- The ratings: correct and incorrect. Discord's are counted; **Include N
   from the web** adds the web's, the same choice as on the feed.
 - The most-asked topics, cards and Discord askers. A card opens a feed search for it, an
   asker their page, and an interface its part of the feed.
@@ -168,13 +173,22 @@ network publish it on the host's LAN address with a compose override
 - **Calls**: every stored call, private ones included, newest first. Filters for the
   interface, the asker (Discord username or id), the model, private or public, and text.
 - **A call**: the exchange as the feed shows it, then what is stored with it: who asked
-  and where, the thread, every rating with its rater and reason, and the run that
+  and where, the thread, every rating with its rater, comment and tags, and the run that
   answered it with each billed request's model, tokens and cost.
-- **Feedback**: the feedback queue, open items first when the tab opens. Every
-  *Partially correct* or *Incorrect* rating given a reason, newest first, filtered by
-  status, kind of problem, interface and rater. An item shows the rater's reason, its
-  state, the call whole, and a form that resolves it (with a note and what fixed it) or
-  dismisses it (with a note). A rater who replaces their reason reopens it.
+- **Feedback**: the feedback queue, open items first when the tab opens. Every rating
+  given a comment, *Correct* or *Incorrect*, newest first, filtered by status, tag,
+  interface and rater.
+  - Items tagged nothing but spam, harassment or junk are left out until **Also what
+    is only spam, harassment or junk** is ticked or the tag filter names one of them.
+    An item that is also tagged something else is listed like any other.
+  - An item shows the rater's comment, its tags and who they are from (the model, you,
+    or on a rating from before 3.0 the rater), its state and the call whole. A comment
+    the model has not tagged yet says **Waiting for tags**, and one the model was
+    given up on says **Could not be tagged** until you tag it.
+  - The **Tags** form files the comment under the tags you tick. Yours replace the ones
+    it has and stay until the rater writes a new comment.
+  - A second form resolves the item (with a note and what fixed it) or dismisses it
+    (with a note). A rater who replaces their comment reopens it.
 - **Failures**: the failed calls, each opening onto the error and what the model sent.
 - **Dashboard** (`/admin/usage`): the public dashboard over every call, private ones
   included and counted apart, narrowed by range, interface, asker (Discord username or
@@ -183,7 +197,7 @@ network publish it on the host's LAN address with a compose override
   instance's processes recorded them), the runs by
   outcome, model, interface and stage, the cost per answer, latency, the dearest runs,
   the runs the spend cap refused, the lowest-rated calls, the feedback queue's counts by
-  kind of problem and the latest data refreshes. `judge-cli stats` prints the same
+  tag and the latest data refreshes. `judge-cli stats` prints the same
   report.
 
 ## Limits

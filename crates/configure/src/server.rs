@@ -974,7 +974,10 @@ mod tests {
                 let res =
                     tower::ServiceExt::oneshot(app, req.body(axum::body::Body::empty())?).await?;
                 let status = res.status();
-                let bytes = axum::body::to_bytes(res.into_body(), 1 << 16).await?;
+                // The last request is admitted and answers with the whole
+                // state (the form's schema and every setting's help), which
+                // is tens of kilobytes and grows with each setting.
+                let bytes = axum::body::to_bytes(res.into_body(), 1 << 20).await?;
                 Ok::<_, Box<dyn std::error::Error>>((status, String::from_utf8(bytes.to_vec())?))
             }
         };

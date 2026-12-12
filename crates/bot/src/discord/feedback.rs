@@ -81,12 +81,12 @@ pub enum FormProblem {
 /// The comment field's value in a modal submission's `data.components`,
 /// whether the field sits in a Label (`{"type":18,"component":{…}}`), an
 /// action row (`{"type":1,"components":[…]}`) or bare; `None` when the
-/// submission has no such field.
+/// submission has no such field. A field that is there with no `value`
+/// (or a null one) was left empty: blank, not missing.
 fn field(components: &Value) -> Option<&str> {
     fn value(c: &Value) -> Option<&str> {
         (c.get("custom_id").and_then(Value::as_str) == Some(COMMENT_FIELD))
-            .then(|| c.get("value").and_then(Value::as_str))
-            .flatten()
+            .then(|| c.get("value").and_then(Value::as_str).unwrap_or_default())
     }
     components.as_array()?.iter().find_map(|c| {
         if let Some(inner) = c.get("component") {
@@ -141,7 +141,7 @@ mod tests {
         // With comments public, the hint says so, for either verdict.
         for score in [Score::Incorrect, Score::Correct] {
             let public = modal(Locale::En, form(score), None, true).to_string();
-            assert!(public.contains("Shown on the public web page"), "{public}");
+            assert!(public.contains("shown on the public web page"), "{public}");
         }
         // The comment on record is in the field, cut to what the field
         // takes (one merged from a 2.x rating may be two characters past
@@ -196,6 +196,16 @@ mod tests {
                 "type": TEXT_INPUT, "custom_id": COMMENT_FIELD, "value": value } }])
         };
         assert_eq!(comment(&submitted("  \n ")), Ok(None));
+        // The field left empty, however Discord sends that: blank, and a
+        // rating with no comment, never a form to refuse.
+        for empty in [
+            json!({ "type": TEXT_INPUT, "custom_id": COMMENT_FIELD }),
+            json!({ "type": TEXT_INPUT, "custom_id": COMMENT_FIELD, "value": null }),
+            json!({ "type": TEXT_INPUT, "custom_id": COMMENT_FIELD, "value": "" }),
+        ] {
+            let components = json!([{ "type": LABEL, "component": empty }]);
+            assert_eq!(comment(&components), Ok(None), "{components}");
+        }
         // In an action row, or bare, the field reads the same.
         let row = json!([{ "type": 1, "components": [
             { "type": TEXT_INPUT, "custom_id": COMMENT_FIELD, "value": "in a row" } ] }]);

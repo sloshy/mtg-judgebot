@@ -60,8 +60,8 @@ you cloned or changed, use `scripts/deploy.sh --build` instead (minutes, about 4
 RAM).
 
 Open <http://localhost:8787>. The web app runs the same pipeline as the bot. Its ratings
-are anonymous, so they never shape later answers, and the reasons given with them reach
-your feedback queue.
+are anonymous, so they never shape later answers, and the comments written with them
+reach your feedback queue.
 
 By default each address may ask 4 questions per 5 minutes. That suits a public page but
 will stop you quickly while testing. To ask more, raise `API_RATE_LIMIT` (or shorten

@@ -97,7 +97,7 @@ export type AdminMessages = {
   /** A run's lead line: its outcome, length and the retry / tool round. */
   runLine: (outcome: string, ms: number, retried: boolean, toolRound: boolean) => string;
   /** A billed request's line: stage, provider/model, tokens. */
-  stageName: Record<"extraction" | "synthesis" | "tool_round" | "embedding", string>;
+  stageName: Record<"extraction" | "synthesis" | "tool_round" | "embedding" | "tagging", string>;
   tokens: (input: number | null, output: number | null) => string;
 
   feedbackTitle: string;
@@ -116,6 +116,10 @@ export type AdminMessages = {
   scoreName: Record<Rating, string>;
   /** A comment with no tag yet, or an item whose comment is gone. */
   noTags: string;
+  /** A comment the tagging model has not tagged yet. */
+  tagPending: string;
+  /** A comment the tagging model could not tag: the operator's to tag. */
+  tagFailed: string;
   /** Who a comment's tags are from. */
   taggedBy: Record<"rater" | "model" | "operator", string>;
   /** Who rated: a Discord user id, or a web session with the name given. */
@@ -334,6 +338,7 @@ export const en = {
     synthesis: "Synthesis",
     tool_round: "Tool round",
     embedding: "Embedding",
+    tagging: "Tagging",
   },
   tokens: (input, output) =>
     input === null || output === null
@@ -342,12 +347,12 @@ export const en = {
 
   feedbackTitle: "Feedback",
   feedbackIntro:
-    "Ratings that came with a comment, newest first. Spam, harassment and junk are left out unless you ask for them.",
+    "Ratings that came with a comment, newest first. Comments that are only spam, harassment or junk are left out unless you ask for them.",
   feedbackEmpty: "No feedback matches.",
   loadMoreFeedback: "Show older feedback",
   filterStatus: "Status",
   filterTag: "Tag",
-  filterUnwanted: "Also spam, harassment and junk",
+  filterUnwanted: "Also what is only spam, harassment or junk",
   filterRater: "Rater",
   statusName: { open: "Open", resolved: "Resolved", dismissed: "Dismissed" },
   tagName: {
@@ -366,6 +371,8 @@ export const en = {
   raterName: { discord: "Discord", web: "Web" },
   scoreName: { correct: "Correct", incorrect: "Incorrect" },
   noTags: "Not tagged",
+  tagPending: "Waiting for tags",
+  tagFailed: "Could not be tagged",
   taggedBy: {
     rater: "chosen by the rater",
     model: "tagged by the model",

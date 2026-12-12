@@ -1769,7 +1769,11 @@ impl Data {
 
     /// Replace on "you already rated this": the new rating's flow, shown in
     /// place of the prompt. What it writes may replace the earlier rating:
-    /// the rater has just said so.
+    /// the rater has just said so. A prompt stays clickable after the
+    /// rating it asked about changed, so the rating is read again: a
+    /// Correct asked for when Correct is already on record (through another
+    /// prompt, since) changes nothing, and so cannot drop the comment that
+    /// Correct has gained.
     async fn on_replace(
         &self,
         http: &Rest,
@@ -1779,6 +1783,22 @@ impl Data {
         call: CallId,
         score: Score,
     ) -> anyhow::Result<()> {
+        let m = catalog::messages(locale);
+        let Ok(earlier) = self.current_rating(ack, call, c.user.id).await else {
+            let failed = Body::default().content(m.rate_failed).components(vec![]);
+            return respond(http, c, ack, Response::Update(failed))
+                .await
+                .context("say the rating could not be read");
+        };
+        if next_step(score, earlier.as_ref()) == Next::AlreadyRecorded {
+            let commented = earlier.is_some_and(|e| e.commented());
+            let already = Body::default()
+                .content(m.already_rated)
+                .components(vec![comment_row(locale, call, commented)]);
+            return respond(http, c, ack, Response::Update(already))
+                .await
+                .context("say the rating is already recorded");
+        }
         match replace_step(score) {
             Next::Form => {
                 let form = FormId {
@@ -1811,10 +1831,12 @@ impl Data {
         let m = catalog::messages(locale);
         match self.current_rating(ack, call, c.user.id).await {
             Ok(Some(now)) if now.score == Score::Correct => {
+                // Opened on a comment, the form may change or remove it:
+                // the rater is shown the words it would replace.
                 let form = FormId {
                     call,
                     score: Score::Correct,
-                    replace: false,
+                    replace: now.commented(),
                 };
                 self.ask_comment(http, c, ack, locale, form, now.comment.as_deref())
                     .await
@@ -1917,8 +1939,9 @@ impl Data {
     /// * The Correct form changes the comment alone, and only while the
     ///   rating on record is still Correct ([`CallStore::comment`]): a form
     ///   left open cannot bring back a Correct the rater has since
-    ///   replaced, nor make an old rating a judge's newest. Sent back
-    ///   empty it removes the comment the form opened with.
+    ///   replaced, nor make an old rating a judge's newest. Opened on a
+    ///   comment, it changes that comment, or sent back empty removes it;
+    ///   opened empty, it adds one only where there is still none.
     async fn on_rating_form(
         &self,
         http: &Rest,
@@ -1949,7 +1972,7 @@ impl Data {
             .context("acknowledge the rating form")?;
         let text = match form.score {
             Score::Correct => {
-                self.comment_on(locale, f, form.call, comment.as_ref())
+                self.comment_on(locale, f, form.call, comment.as_ref(), form.replace)
                     .await
             }
             Score::Incorrect => {
@@ -1981,15 +2004,20 @@ impl Data {
         f: &ModalInteraction,
         call: CallId,
         comment: Option<&judge_core::FeedbackText>,
+        replace: bool,
     ) -> String {
         let m = catalog::messages(locale);
         let rater = Rater::Discord {
             user: f.user.id.into(),
             judge: false,
         };
+        // `replace`: the form opened on the comment that was there, so
+        // sending it is the rater's own change to words they were shown.
+        // A form that opened empty only adds: a comment written since (on
+        // another device) comes back instead of being written over.
         match self
             .store
-            .comment(call, &rater, Score::Correct, comment)
+            .comment(call, &rater, Score::Correct, comment, replace)
             .await
         {
             Ok(Commented::Set) => {
@@ -4700,6 +4728,30 @@ mod tests {
             form.pointer("/data/components/0/component/value"),
             Some(&json!("also 702.15b"))
         );
+        // Opened on a comment, the form may change it (`:r`). The one that
+        // opened empty may not: sent again (it was left open elsewhere), it
+        // does not write over the comment made since.
+        assert_eq!(
+            form.pointer("/data/custom_id"),
+            Some(&json!(format!("rate-form:{root}:3:r")))
+        );
+        data.dispatch(
+            &rest,
+            &rating_form_submitted(correct, "typed into the old form")?,
+            &ack,
+        )
+        .await;
+        assert_eq!(
+            on_record().await?,
+            Some((3, Some("also 702.15b".to_owned()))),
+            "not written over"
+        );
+        let editing = form_id(Score::Correct, true);
+        for words in ["also 702.15c", "also 702.15b"] {
+            data.dispatch(&rest, &rating_form_submitted(editing, words)?, &ack)
+                .await;
+            assert_eq!(on_record().await?, Some((3, Some(words.to_owned()))));
+        }
         data.dispatch(&rest, &click(&format!("rate:{root}:3"))?, &ack)
             .await;
         let already = last(sent_to(&server, "/interactions/11/t/callback").await);
@@ -4707,6 +4759,19 @@ mod tests {
         assert_eq!(
             already.pointer("/data/components/0/components/0/label"),
             Some(&json!("Edit your comment"))
+        );
+
+        // A Replace prompt left over from when the rating was something
+        // else ("replace it with Correct?") changes nothing now that Correct
+        // is on record: it cannot write a bare Correct over the comment.
+        data.dispatch(&rest, &click(&format!("rate-replace:{root}:3"))?, &ack)
+            .await;
+        let stale = last(sent_to(&server, "/interactions/11/t/callback").await);
+        assert_eq!(stale.get("type"), Some(&json!(7)), "in place: {stale}");
+        assert!(content(&stale).contains("Nothing changed"), "{stale}");
+        assert_eq!(
+            on_record().await?,
+            Some((3, Some("also 702.15b".to_owned())))
         );
 
         // The Partially correct button of an answer posted before 3.0 is

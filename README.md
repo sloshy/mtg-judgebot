@@ -43,8 +43,9 @@ More answers, copied verbatim from a published evaluation run, are on the
    with a note on what failed. One that fails again is never shown.
 5. **Learn from ratings.** Ratings decide which past answers the model sees as examples.
    A member with the Judge role outranks the crowd, and the rules always outrank past
-   answers. *Partially correct* and *Incorrect* come with a reason, which the operator
-   works through in a feedback queue.
+   answers. An answer is rated *Correct* or *Incorrect*, and either rating can come with
+   a comment. Comments go to a feedback queue the operator works through, where a small
+   model call has sorted them by kind.
 
 An operator can also turn on **replies** (`JUDGE_REPLY_DEPTH`): anyone can reply to an
 answer, with the Reply button under it on Discord and on the web, or on Discord by
@@ -153,7 +154,8 @@ details.
 ### Choosing a model
 
 With only `.env`, the judge uses Anthropic's API with `claude-opus-5-5` for both
-steps, and Voyage `voyage-3.5` for semantic search if `VOYAGE_API_KEY` is set. The
+steps, `claude-haiku-5-5` to tag raters' comments, and Voyage `voyage-3.5` for semantic
+search if `VOYAGE_API_KEY` is set. The
 [results below](#results) were measured on that setup.
 
 A `judge.toml` can pick a different model for each step: Anthropic directly, through a
@@ -334,7 +336,8 @@ crates/
   openai     OpenAI-compatible chat completions as a judge-llm backend: strict-schema transform, dialect settings
   embed      Voyage and OpenAI-compatible embeddings, each tagged with its vector Space
   bot        Postgres adapters (resolver / retriever / call store), the Scryfall + Comprehensive Rules loaders
-             and embedder, the refresh schedule, judge.toml loader, prompts, Discord (own wire types, REST, gateway)
+             and embedder, the refresh schedule, judge.toml loader, prompts, comment tagging, Discord (own wire
+             types, REST, gateway)
   api        HTTP adapter (axum): the JSON API, the web app, the /mcp transport and the admin listener
   judgebot   the one long-running binary: --discord --api --web --mcp --admin --jobs as launch-time roles, and
              `judgebot ingest` (init, refresh, cards, rules, embed, …) over the loaders (bin)

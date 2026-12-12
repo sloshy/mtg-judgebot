@@ -860,7 +860,9 @@ async fn refresh_step(
 
 /// Clear the web raters' addresses older than this process's
 /// `FEEDBACK_IP_DAYS` (the call store does it on every rating too, so this
-/// step is what clears them on an instance nobody rates on).
+/// step is what clears them on an instance nobody rates on), then delete
+/// what the operator has set of the comments tagged spam, harassment or
+/// junk (`JUDGE_FEEDBACK_DELETE` and its days, [`crate::feedback::discard`]).
 ///
 /// # Errors
 /// The database.
@@ -874,9 +876,30 @@ pub async fn sweep(lease: &mut RefreshLease) -> Result<crate::feedback::Swept> {
         ratings,
         "web raters' addresses past the window cleared"
     );
+    // The record of what was sent for tagging is an hour's. The tagging
+    // sweep clears it; this does where tagging has since been turned off.
+    sqlx::query!("DELETE FROM tag_sends WHERE sent_at < now() - interval '1 hour'")
+        .execute(lease.pool())
+        .await
+        .context("clearing old tagging sends")?;
+    let policy = crate::feedback::Discard::from_env();
+    let discarded = crate::feedback::discard(lease.pool(), &policy)
+        .await
+        .context("deleting unwanted comments")?;
+    if !policy.tags().is_empty() {
+        tracing::info!(
+            tags = ?policy.tags().iter().map(|t| t.id()).collect::<Vec<_>>(),
+            days = policy.days(),
+            comments = discarded.comments,
+            ratings = discarded.ratings,
+            "unwanted comments past their days deleted"
+        );
+    }
     Ok(crate::feedback::Swept {
         days: days.get(),
         ratings,
+        discarded_comments: discarded.comments,
+        discarded_ratings: discarded.ratings,
     })
 }
 

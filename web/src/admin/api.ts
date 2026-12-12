@@ -169,7 +169,7 @@ function isCallsPage(v: unknown): v is CallsPage {
 
 /** One billed request of a run (`judge_bot::admin::ChargeRow`). */
 export interface Charge {
-  stage: "extraction" | "synthesis" | "tool_round" | "embedding";
+  stage: "extraction" | "synthesis" | "tool_round" | "embedding" | "tagging";
   provider: string;
   model: string;
   input_tokens: number | null;
@@ -419,6 +419,10 @@ export interface QueueItem {
   /** Empty until the comment is tagged. */
   tags: FeedbackTag[];
   tagged_by: TaggedBy | null;
+  /** Whether the comment waits to be tagged, held back from the public
+   * pages meanwhile: for the tagging model (`pending`), or for the operator
+   * once the model was given up on (`failed`). */
+  tag_wait: "none" | "pending" | "failed";
   rater_kind: RaterKind;
   rater: string;
   rater_name: string | null;

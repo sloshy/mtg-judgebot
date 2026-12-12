@@ -124,7 +124,7 @@ The source offer and the operator contact as JSON: `program`, `repository`, `com
 built from it. `locale` is the instance's language (`JUDGE_LOCALE`), which `notice` is
 written in, and `locales` every language its replies can be in. `feed` says whether this
 listener serves the feed, `ratings` whether it takes ratings
-(`POST /api/calls/{id}/feedback`) and `public_feedback` whether raters' reasons are shown
+(`POST /api/calls/{id}/feedback`) and `public_feedback` whether raters' comments are shown
 on the public pages (`JUDGE_PUBLIC_FEEDBACK`). `stats` is `null` where the dashboard is not served, and
 otherwise says what it shows beyond the counts: `{"cost": false, "models": false}`
 (`JUDGE_PUBLIC_COST`, `JUDGE_PUBLIC_MODELS`). `reply_depth` is how many calls one
@@ -163,8 +163,8 @@ curl 'http://localhost:8787/api/feed?interface=discord'
   "asker": "alice", "question": "…", "answer": "…", "confidence": "high", "source": "cr",
   "cr_version": "20260925", "citations": [{"kind": "rule", "label": "702.19b", "url": "…", "quote": "…"}],
   "cards": [{"name": "…", "url": "…", "status": "released"}],
-  "ratings": {"discord": {"correct": 2, "partial": 0, "incorrect": 0},
-              "web": {"correct": 1, "partial": 0, "incorrect": 3}, "judge": null},
+  "ratings": {"discord": {"correct": 2, "incorrect": 0},
+              "web": {"correct": 1, "incorrect": 3}, "judge": null},
   "retired": null}],
  "next": "1760788800000000.0d3f…"}
 ```
@@ -183,13 +183,27 @@ The query parameters are all optional:
 `asker` is `null` for an anonymous call. Asker ids are never sent. `ratings` counts
 Discord's and the web's ratings apart: only Discord's shape later answers, and the web
 app shows the web's only when its reader asks. `ratings.judge` is the latest rating by a
-member with the judge role (`correct`, `partial`, `incorrect`), or `null`. With
-`JUDGE_PUBLIC_FEEDBACK=true` an entry also has `reasons`, oldest first:
-`[{"rater_kind": "discord" | "web", "score": "partial" | "incorrect", "category", "wrong",
-"right"}]`, never who gave them. The rater's words are as written except that user and
-role mentions become `@…`, channel mentions `#…`, and `@everyone` / `@here` carry a
-zero-width space after the `@`. A reason whose queue item the operator dismissed is left
-out. Without the setting there is no `reasons` field. Web counts are anonymous and
+member with the judge role (`correct` or `incorrect`), or `null`. With
+`JUDGE_PUBLIC_FEEDBACK=true` an entry also has `comments`, oldest first, never with who
+wrote them:
+
+```json
+"comments": [{"rater_kind": "discord", "score": "incorrect",
+              "comment": "Bob here is Dark Confidant, not Bob Jr.",
+              "tags": ["correction", "wrong_card"]}]
+```
+
+- `rater_kind` is `discord` or `web`, and `score` is `correct` or `incorrect`.
+- `tags` are what the comment is filed under: `correction`, `additional_context`,
+  `bad_citation`, `wrong_card`, `misread_question`, `wrong_refusal`, `outdated` or
+  `other`. It is empty for a comment nothing has tagged, which happens only where the
+  operator turned tagging off.
+- `comment` is as written except that user and role mentions become `@…`, channel
+  mentions `#…`, and `@everyone` / `@here` carry a zero-width space after the `@`.
+- Left out: a comment still waiting for its tags, one tagged `spam`, `harassment` or
+  `junk`, and one whose queue item the operator dismissed.
+
+Without the setting there is no `comments` field. Web counts are anonymous and
 trivially inflated (any new session is a new rater), which is why the web app hides them
 by default. `retired` is why the call no longer serves as an example, or `null`.
 
@@ -234,8 +248,8 @@ curl 'http://localhost:8787/api/stats?days=90&interface=discord'
              "agent_session": 0, "agent": 0}, …],
  "outcomes": {"answered": 41, "ambiguous": 6, "not_found": 2, "out_of_scope": 1,
               "refused": 0, "failed": 1},
- "ratings": {"discord": {"correct": 9, "partial": 2, "incorrect": 1},
-             "web": {"correct": 3, "partial": 0, "incorrect": 4}},
+ "ratings": {"discord": {"correct": 9, "incorrect": 3},
+             "web": {"correct": 3, "incorrect": 4}},
  "categories": [{"category": "combat", "name": "Combat",
                  "label": "Combat: attacking, blocking, damage assignment", "questions": 9}, …],
  "cards": [{"id": "…", "name": "Blood Moon", "questions": 4}, …],
@@ -282,45 +296,73 @@ Rate a call, anonymously, as a browser session. Served wherever `POST /api/judge
 
 ```sh
 curl -s http://localhost:8787/api/calls/0d3f…/feedback -H 'Content-Type: application/json' -d '{
-  "session_id": "6f1c…", "score": "incorrect", "category": "wrong_card",
-  "wrong": "It read Bob as Bob Jr.", "right": "…"
+  "session_id": "6f1c…", "score": "incorrect",
+  "comment": "It read Bob as Bob Jr. The trigger is on Dark Confidant."
 }'
+```
+
+```json
+{"kind": "rated", "score": "incorrect", "replaced": null,
+ "message": "Recorded your rating: Incorrect. The operator reads your comment beside the answer."}
 ```
 
 | Field | Type | |
 | --- | --- | --- |
 | `session_id` | UUID, required | The rater. One rating per call and session; the web app sends the tab's session id. |
-| `score` | `correct`, `partial` or `incorrect`, required | |
-| `category` | string | Required for `partial` and `incorrect`, refused for `correct`: `wrong_conclusion`, `missed_part`, `bad_citation`, `wrong_card`, `misread_question`, `wrong_refusal`, `outdated`, `other`. |
-| `wrong`, `right` | string, optional | What's wrong and the right answer, at most 1000 characters each, no control characters but line breaks and tabs. Blank is none. Refused for `correct`. |
-| `name` | string, optional | A name the operator sees, at most 100 characters. Refused for `correct`. |
-| `replace` | boolean, optional | `true` confirms replacing the session's earlier rating. |
+| `score` | `correct` or `incorrect`, required | |
+| `comment` | string, optional | What the rater has to say, on either score: at most 2000 characters, no control characters but line breaks and tabs. Blank is none, with one exception: a blank `comment` with `"replace": true` removes the comment from the session's own `correct`. |
+| `name` | string, optional | A name to sign the comment with, which the operator sees, at most 100 characters. Refused without a comment. |
+| `replace` | boolean, optional | `true` confirms replacing what the session has on the call. |
 | `locale` | string, optional | As `/api/judge`'s. |
 
-Unknown fields are refused, and the body may be at most 16 KiB.
+Unknown fields are refused, and the body may be at most 32 KiB.
 
 | `kind` | Status | Fields | Meaning |
 | --- | --- | --- | --- |
-| `rated` | 200 | `message`, `score`, `replaced` | Stored. `replaced` is the score it replaced, or `null`. |
-| `already_rated` | 200 | `message` | `correct` over `correct`: nothing changed. |
-| `confirm` | 409 | `message`, `earlier` (`{"score", "category"}`) | The session already rated the call otherwise. Nothing was written; send the same body with `"replace": true` to replace it. The server decides this, and without `replace` its write only ever adds a first rating, so even two requests racing from one session cannot replace each other unasked. |
+| `rated` | 200 | `message`, `score`, `replaced` | Stored. `replaced` is the score of the rating it replaced, or `null`. A comment added to, changed on or removed from the session's own `correct` answers `"replaced": null`: the rating was not written again. |
+| `already_rated` | 200 | `message` | `correct` over `correct` with nothing to change: nothing was written. |
+| `confirm` | 409 | `message`, `earlier` (`{"score", "commented"}`) | The request would change what the session has on the call. Nothing was written; send the same body with `"replace": true` to do it. `earlier` is the rating on record: its `score`, and whether it has a comment. |
 | `error` | 400, 404, 413, 415 | `message` | A body that does not read or breaks a rule above (400), a call that is private, older than `JUDGE_FEED_DAYS` or missing (one 404), a body over the limit (413). |
 | `rate_limited` | 429 | `message` | 30 ratings per address per ten minutes, a window of its own. |
 | `error` | 500 | `message` | The rating could not be stored or checked just now; nothing changed. Try again. |
 | `maintenance` | 503 | `message`, `retry_after_secs` | As `/api/judge`'s. |
 
+The server decides what a request does from the rating the session already has:
+
+| On record | Request | Without `replace` | With `"replace": true` |
+| --- | --- | --- | --- |
+| nothing | any | `rated` | `rated` |
+| `correct`, no comment | `correct`, no comment | `already_rated` | `already_rated` |
+| `correct`, no comment | `correct` with a comment | `rated`: the comment is added | the same |
+| `correct` with a comment | `correct`, no `comment` field | `already_rated` | `already_rated` |
+| `correct` with a comment | `correct`, `"comment": ""` | `already_rated` | `rated`: the comment is removed |
+| `correct` with a comment | `correct` with the same comment | `rated`: nothing is written | the same |
+| `correct` with a comment | `correct` with another comment | `confirm` | `rated`: the comment is replaced |
+| `correct` | `incorrect` | `confirm` | `rated`, `"replaced": "correct"` |
+| `incorrect` | `correct` or `incorrect` | `confirm` | `rated`, `"replaced": "incorrect"` |
+
+Without `replace` a first rating is written only if the session still has none, so two
+requests racing from one session cannot replace each other unasked. A comment for a
+`correct` is written onto the rating alone, and only while it is still `correct`. A
+comment is removed from a `correct` only by a request that says so, a blank `comment`
+with `"replace": true`: a `correct` that names no comment changes nothing, so a
+confirmation sent late cannot drop a comment written since. A comment that repeats
+the one on record word for word needs no confirmation, so a request sent again after
+a lost reply gets the same `rated`.
+
 The rating stores the address the limits bucket on (`API_CLIENT_IP`; never
 `X-Forwarded-For`) and the `User-Agent`, both cleared after `FEEDBACK_IP_DAYS`. A
-`partial` or `incorrect` rating opens an item in the operator's feedback queue. Web
+rating with a comment opens an item in the operator's feedback queue, and unless the
+operator turned it off a model files the comment under tags. Web
 ratings never count toward the examples later answers see. `JUDGE_FEED=false` does not
 turn rating off: the id of an answer reaches only whoever asked it. `GET /api/about`
 says `"ratings": true` where the route is served, and `"public_feedback": true` when
-reasons are shown publicly, so a form can tell the rater. The `rated` message says so
+comments are shown publicly, so a form can tell the rater. The `rated` message says so
 too.
 
 ## Admin API
 
-The operator's reads, and the feedback queue's two writes, are served by the `--admin`
+The operator's reads, and the feedback queue's three writes, are served by the `--admin`
 listener only (`ADMIN_ADDR`, loopback), never on this one, which answers `/admin` paths
 `404`. Every route takes `Authorization: Bearer <ADMIN_TOKEN>` and answers `401` without
 it; replies carry `Cache-Control: no-store`, and an error is the same
@@ -330,13 +372,42 @@ it; replies carry `Cache-Control: no-store`, and an error is the same
 | --- | --- |
 | `GET /admin/api/about` | `{locale, locales}`: the instance's language (`JUDGE_LOCALE`), which the admin pages speak when the browser's languages have none of `locales`, as these routes' messages do (`Accept-Language`, then `JUDGE_LOCALE`). |
 | `GET /admin/api/calls?cursor&interface&asker&model&private&q` | `{calls, next, models}`: every stored call, private ones included, newest first, 50 a page. `asker` is a Discord username or user id, `private` is `true` or `false`, `models` lists every chat model a run has billed. |
-| `GET /admin/api/calls/{id}` | One call whole, its citations labelled as an answer's are, with `ratings` (rater, kind, score, judge, and a fault's `category`, `wrong`, `right`) and `runs` (outcome, retry, tool round, `charges`). `404` for an id with no call. |
-| `GET /admin/api/queue?cursor&status&category&interface&rater` | `{items, next}`: the feedback queue, every rating given a reason, newest first (by when each was opened or reopened), 50 a page. `status` is `open`, `resolved` or `dismissed`; `category` a feedback category id; `rater` `discord` or `web`. |
+| `GET /admin/api/calls/{id}` | One call whole, its citations labelled as an answer's are, with `ratings` (`user`, `kind`, `name`, `score`, `judge`, `at`, `comment`, `tags`, `tagged_by`) and `runs` (outcome, retry, tool round, `charges`). `404` for an id with no call. |
+| `GET /admin/api/queue?cursor&status&tag&unwanted&interface&rater` | `{items, next}`: the feedback queue, every rating given a comment, newest first (by when each was opened or reopened), 50 a page. `status` is `open`, `resolved` or `dismissed`; `tag` a tag id (below); `rater` `discord` or `web`. Items tagged nothing but `spam`, `harassment` or `junk` are left out unless `unwanted=true` or `tag` names one of the three; an item also tagged something else is listed. |
 | `GET /admin/api/queue/{id}` | `{item, call}`: one item and its call whole, as above. `404` for an id with no item. |
 | `POST /admin/api/queue/{id}/resolve` | Body `{"note": "…", "fixed_by": "…"}` (`note` 1 to 2000 characters, `fixed_by` optional, up to 200): the item closed as fixed, as it now stands. `400` for a bad body, `404` for no item. |
 | `POST /admin/api/queue/{id}/dismiss` | The same body: the item closed with nothing to fix. |
+| `POST /admin/api/queue/{id}/tags` | Body `{"tags": ["correction", "wrong_card"], "seen": "2026-12-12T09:30:00.000001Z"}`: the item, its comment filed under these tags in place of the ones it had, `tagged_by` `operator`. `tags` needs at least one. `seen` is optional: the item's `commented_at` as you read it, and the tags are written only if the comment is still that one. `400` for a bad body, `404` for no item, `409` when the item has no comment or the comment was replaced since `seen`. |
 | `GET /admin/api/failures?limit` | `{failures}`: the newest failed calls (default 50, at most 100). |
 | `GET /admin/api/usage?days&from&to&interface&asker&model` | The report `judge-cli stats` prints: the dashboard's fields over every call, private ones included, with `by_day[].private`, `cost` and `models` always present; then `days`, `private`, `failed_calls`, `usd`, `spend_by_day`, `spend_by_month` (the ledger: every process, chat and embeddings, unfiltered), `budget` (`period`, `cap_usd`, `recorded_at`, `period_start`, `spent_usd`, `left_usd`: the period and cap the instance's ledger-keeping processes last recorded, all `null` when none has; the last three `null` for a `process` cap), `run_stats` (`runs`, `usd`, `outcomes` by id, `refused_at_cap`, `by_model`, `by_interface`, `by_stage`, `usd_per_answer`, `latency`, `most_expensive`; `null` with `asker`), `retired_calls`, `lowest_rated`, `feedback`, `refresh_runs`. The range and filters are the public route's, `asker` a Discord username or user id. A report that runs past a minute is a `503` `error`. |
+
+A queue item:
+
+```json
+{"id": "…", "call": "…", "status": "open", "opened_at": "2026-12-12T09:30:00Z",
+ "resolved_at": null, "note": null, "fixed_by": null,
+ "score": "incorrect", "comment": "It read Bob as Bob Jr.",
+ "commented_at": "2026-12-12T09:30:00.000001Z",
+ "tags": ["correction", "wrong_card"], "tagged_by": "model", "tag_wait": "none",
+ "rater_kind": "web", "rater": "web:6f1c…", "rater_name": null, "judge": false,
+ "ip": "203.0.113.7", "user_agent": "…", "rated_at": "2026-12-12T09:30:00Z",
+ "interface": "web", "private": false, "question": "…", "retired": null}
+```
+
+- `tags` are from `correction`, `additional_context`, `bad_citation`, `wrong_card`,
+  `misread_question`, `wrong_refusal`, `outdated`, `spam`, `harassment`, `junk` and
+  `other`, and empty until the comment is tagged.
+- `tagged_by` is `model`, `operator` or, on a rating from before 3.0, `rater`; `null`
+  until the comment is tagged.
+- `tag_wait` is `pending` while the comment waits for the tagging model, `failed` once
+  the model was given up on (the comment then waits for your tags), and `none`
+  otherwise. A comment that waits is not shown on the public pages.
+- `comment` is `null` once the rater rated again without one (an item with your note
+  stays), and on a rating from before 3.0 that chose a category and wrote nothing.
+- `usage`'s `feedback` counts the items per tag: `[{"tag", "open", "resolved",
+  "dismissed"}]`, every tag listed, then a `"tag": null` row for untagged items when
+  there are any. An item with two tags is in both rows, so the rows
+  add up to more than the items there are.
 
 They answer `503` `maintenance` while a major upgrade migrates. The pages that read them
 are the [web app's admin pages](../../using/web/#admin-pages).

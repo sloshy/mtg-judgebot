@@ -56,8 +56,10 @@ A Discord question asked with `/judge-private` is stored too, but only the opera
 see it: it is never shown to anyone else, never read as another question's history and
 never used as an example. A failed call is kept with what the model sent, until a later
 failure finds it older than 30 days, so the operator can diagnose it. When someone
-presses a rating button, the instance stores their Discord user id, the score and, for
-*Partially correct* or *Incorrect*, the reason they give in its form. A rating given in
+presses a rating button, the instance stores their Discord user id, the score (*Correct*
+or *Incorrect*) and the comment they write with it, if any. Unless the operator turned
+it off, a model reads each comment, with the question and answer it is about, to
+file it under tags for the operator. A rating given in
 the web app stores the browser tab's session id instead of a user id, the name the rater
 typed if any, and the address and browser it came from, which are cleared after
 `FEEDBACK_IP_DAYS` (default 90). It stores nothing else. The bot receives its own
@@ -69,7 +71,7 @@ Every answered question not asked private is listed on the web app's public feed
 the Discord asker's username, unless the operator turns it off (`JUDGE_FEED=false`).
 Servers and channels are never shown there.
 
-`/forget` deletes a user's ratings and reasons and removes their id and username from every question
+`/forget` deletes a user's ratings and comments and removes their id and username from every question
 they asked. A private question loses its text too, and so does a failed one. A public
 question keeps its text, which the channel saw. A question from the web app or an agent
 has no user id.

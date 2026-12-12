@@ -66,10 +66,18 @@ Operators should know these properties. The reasoning behind each is in
 - **Public calls are published.** Under `--web`, unless `JUDGE_FEED=false`, the feed
   (`/feed`, `GET /api/feed`, `GET /api/calls/{id}`) and the dashboard (`GET /api/stats`)
   show every call not asked private, within `JUDGE_FEED_DAYS` when set, with the Discord
-  asker's username, and never the asker's id, the server or the channel. Raters' reasons
-  (without who gave them), the cost and the models are added only by
+  asker's username, and never the asker's id, the server or the channel. Raters' comments
+  (without who wrote them), the cost and the models are added only by
   `JUDGE_PUBLIC_FEEDBACK`, `JUDGE_PUBLIC_COST` and `JUDGE_PUBLIC_MODELS`, all off by
-  default.
+  default. A comment is published only once it is tagged, and never one tagged spam,
+  harassment or junk or one whose queue item the operator dismissed.
+- **A rater's comment is read by a model.** Unless `JUDGE_FEEDBACK_TAGGING=false`, each
+  comment is sent to the tagging model's provider with the question and answer it
+  is about, a private call's included, to be filed under tags for the operator (D50).
+  The comment is treated as untrusted text: it is quoted in the request, the reply can
+  only be tags from a fixed list, and a tag never changes a rating's score or what a
+  later question is answered from. The model that answers questions never reads a
+  comment.
 - **Secrets never live in tracked files.** `judge.toml` names environment variables.
   `.env` holds the keys `judgebot` reads. `.env.deploy` holds the tunnel and backup
   credentials that only `cloudflared`, the `backup` service and the backup script read;
@@ -89,15 +97,19 @@ Operators should know these properties. The reasoning behind each is in
   - the question and answer text of every call, private ones included
   - the Discord thread or web session id it was asked in, and the interface
   - for a Discord question, the asker's user id and username at asking time
-  - the Discord user id of anyone who presses a rating button, the score, and for a
-    *Partially correct* or *Incorrect* rating the reason they give in its form (a
-    category and up to two texts of 1000 characters), which the operator reads in the
-    feedback queue (`feedback_queue`, with the operator's note on it)
+  - the Discord user id of anyone who presses a rating button, the score (*Correct* or
+    *Incorrect*), and the comment they write with it, if any (up to 2000 characters),
+    with the tags it is filed under. The operator reads comments in the feedback queue
+    (`feedback_queue`, with the operator's note on it)
   - for a rating given on the web: the browser tab's session id (the one its questions
-    share history under), the reason, the name the rater gave, and the address and user
-    agent it came from. Address and user agent are cleared once the rating is
+    share history under), the comment, the name the rater signed it with, and the address
+    and user agent it came from. Address and user agent are cleared once the rating is
     `FEEDBACK_IP_DAYS` old (default 90, at most 3650, never kept for good) by every
-    rating written and by each refresh's `sweep` step; the rating and its reason stay.
+    rating written and by each refresh's `sweep` step; the rating and its comment stay.
+  - a comment tagged nothing but spam, harassment or junk is deleted by the refresh as
+    the operator set (`JUDGE_FEEDBACK_DELETE`, by default all three, 30 days after
+    tagging), with or without its rating (`JUDGE_FEEDBACK_DELETE_RATINGS`, by default
+    without)
   - for a call that failed (`failed_calls`): the question, the error, the model's answer
     text and, for a Discord question, the asker's user id and username. Pruned to 30
     days / 500 rows when a later failure is recorded.
@@ -111,9 +123,10 @@ Operators should know these properties. The reasoning behind each is in
   Calls are kept until the operator's `JUDGE_CALL_RETENTION_DAYS` (unset: kept), then
   deleted with their ratings by the next refresh.
 
-  `/forget` deletes the user's ratings with their reasons and feedback-queue items (the
-  operator's notes on them included), and removes their id and username from their calls
-  and failed calls. A private call loses its question, answer, citations and card ids too,
+  `/forget` deletes the user's ratings with their comments and feedback-queue items (the
+  operator's notes on them included), and removes their id and username from their
+  calls and failed calls, and their id from the record of when their comments were sent
+  for tagging (`tag_sends`: a user id and a time, kept about an hour). A private call loses its question, answer, citations and card ids too,
   and a failed one its text. A public call keeps its text, which the channel saw.
 
   To answer messages (questions by mention, and Discord replies where replies are on)
@@ -122,6 +135,8 @@ Operators should know these properties. The reasoning behind each is in
   commands, buttons and forms. Otherwise Discord sends it every message of the channels
   it can see, with the text of those that mention it (of all of them with
   `DISCORD_MESSAGE_CONTENT=true`). It reads a message only when it names the bot or is a
-  reply to one of its own answers, and stores one only when it answers it, as a question. Process logs at `info` record each rating with the user id and its
-  reason's category (never the reason's text). The compose file rotates them at 30 MB per
+  reply to one of its own answers, and stores one only when it answers it, as a question. Process logs at `info` record each rating with the user id and whether
+  it has a comment, and each tagging with the call, the user id and the tags, never the
+  comment's text. A tagging whose reply does not parse logs that reply at `warn`, cut
+  to 200 characters on one line, and a model may have repeated part of the comment in it. The compose file rotates them at 30 MB per
   container. Shipping or dropping them is up to the operator.

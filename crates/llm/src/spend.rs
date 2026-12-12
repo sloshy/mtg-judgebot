@@ -32,7 +32,10 @@
 //! process has one total whatever it calls. Their requests and refusals are
 //! counted apart from the chat calls ([`SpendMeter::embedding_calls`],
 //! [`SpendMeter::embedding_refusals`]), so a chat call count and the
-//! "questions are being refused" alert mean what they always did.
+//! "questions are being refused" alert mean what they always did. A chat
+//! call billed as [`Stage::Tagging`] is refused apart too
+//! ([`SpendMeter::tagging_refusals`]): it tags a rater's comment in the
+//! background, and no question waits on it.
 //!
 //! The worst-case input term is sized from the serialized *neutral* request,
 //! not the wire body the backend builds afterwards; it is a few percent
@@ -48,7 +51,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use judge_core::{Bill, Cost, Tokens};
+use judge_core::{Bill, Cost, Stage, Tokens};
 
 use crate::{
     Backend, Capabilities, ChatModel, ChatRequest, ChatResponse, LlmError, Usage, types::sealed,
@@ -236,6 +239,9 @@ struct Spend {
     /// Embedding requests refused by the cap. Not news by themselves: a
     /// question still answers without its vector search.
     embedding_refusals: AtomicU64,
+    /// Tagging calls refused by the cap. No question was refused: the
+    /// comment waits for budget.
+    tagging_refusals: AtomicU64,
 }
 
 impl Spend {
@@ -322,6 +328,7 @@ impl SpendMeter {
             adjustment_micro_usd: AtomicI64::new(0),
             refusals: AtomicU64::new(0),
             embedding_refusals: AtomicU64::new(0),
+            tagging_refusals: AtomicU64::new(0),
         }))
     }
 
@@ -457,6 +464,14 @@ impl SpendMeter {
     #[must_use]
     pub fn embedding_refusals(&self) -> u64 {
         self.0.embedding_refusals.load(Ordering::Relaxed)
+    }
+
+    /// Tagging calls ([`Stage::Tagging`]) the cap has refused since the
+    /// process started. Not among [`Self::refusals`]: no question was
+    /// refused.
+    #[must_use]
+    pub fn tagging_refusals(&self) -> u64 {
+        self.0.tagging_refusals.load(Ordering::Relaxed)
     }
 
     /// What is left under the cap: the cap less [`Self::counted_usd`],
@@ -633,9 +648,17 @@ impl<B: Backend> Metered<B> {
             Price::PerToken(pricing) => (Rate::flat(pricing), false),
         };
         let micro = estimate_micro(req, &rate);
+        // A tagging refused is not a question refused, which is what
+        // `refusals` tells the operator about.
+        let refused = match bill.stage() {
+            Stage::Tagging => &self.meter.0.tagging_refusals,
+            Stage::Extraction | Stage::Synthesis | Stage::ToolRound | Stage::Embedding => {
+                &self.meter.0.refusals
+            }
+        };
         self.meter
             .0
-            .reserve(micro, &self.meter.0.refusals)
+            .reserve(micro, refused)
             .inspect_err(|_| bill.cap_refused())?;
         Ok(Some(ChatReservation {
             rate,
@@ -1049,6 +1072,19 @@ mod tests {
             "{refused:?}"
         );
         assert!(capped.was_capped() && capped.charges().is_empty());
+        // A tagging the cap refuses is counted apart: no question was
+        // refused, so the count the questions alert watches does not move.
+        let questions_refused = meter.refusals();
+        let tagging = Tally::new();
+        assert!(matches!(
+            m.complete(&req(16_000_000), &tagging.bill(Stage::Tagging))
+                .await,
+            Err(LlmError::SpendCapExceeded { .. })
+        ));
+        assert_eq!(
+            (meter.refusals(), meter.tagging_refusals()),
+            (questions_refused, 1)
+        );
         // A run whose caller went away sends nothing more and reserves nothing.
         let gone = Tally::new();
         gone.abandon();

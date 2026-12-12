@@ -1211,6 +1211,7 @@ mod tests {
             commented_at: Some(SEEN.into()),
             tags: vec![FeedbackTag::WrongCard],
             tagged_by: Some(judge_core::TaggedBy::Model),
+            tag_wait: judge_bot::feedback::TagWait::None,
             rater_kind: RaterKind::Discord,
             rater: "42".into(),
             rater_name: None,

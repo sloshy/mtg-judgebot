@@ -501,9 +501,9 @@ export const en = {
   rateName: "Your name",
   rateOptional: "(optional)",
   rateFormNote:
-    "Your comment goes to whoever runs this site, beside the question and answer. The judge never reads it.",
+    "Your comment goes to whoever runs this site, beside the question and answer, and a model may sort it by kind. It is never used to answer questions.",
   rateFormNotePublic:
-    "Your comment goes to whoever runs this site, and is shown under this answer on the public pages, without your name. The judge never reads it.",
+    "Your comment goes to whoever runs this site, and can be shown under this answer on the public pages, without your name. A model may sort it by kind. It is never used to answer questions.",
   rateSend: "Send",
   rateCancel: "Cancel",
   rateSending: "Sending…",

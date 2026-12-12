@@ -10,10 +10,10 @@ version for someone new to the ideas.
 A Discord bot that answers Magic: The Gathering rules questions. Users reference
 cards by full name, partial name, or nickname ("bob" → Dark Confidant). Every
 answer cites its sources: Comprehensive Rules (CR) sections, Scryfall rulings,
-and/or prior rated calls. Answers and user-submitted calls are rated 1–3
-(incorrect / partially correct / correct), the two that find fault with a reason for the
-operator's feedback queue. Ratings feed back into retrieval as examples and never
-outrank the CR; reasons never reach the model.
+and/or prior rated calls. Answers are rated *Correct* or *Incorrect*, and either
+rating can carry a comment for the operator's feedback queue (D50). Ratings feed back
+into retrieval as examples and never outrank the CR. A comment never reaches the model
+that answers; a separate small call files it under tags for the operator.
 
 ## 2. Entity-first hybrid retrieval
 
@@ -176,7 +176,8 @@ Discord message (+ last N Q&A in the same thread)
 ```
 
 The two model calls ([1] and [5]) and the vector search of [4] reach their providers through
-one seam (`docs/PROVIDERS.md`).
+one seam (`docs/PROVIDERS.md`). So does a third call outside the pipeline: the one that
+tags a rater's comment (`judge_bot::tagging`, the `[models.tag]` stage, D50).
 
 - `crates/llm` holds the provider-neutral request and response, the spend cap and the
   one-tool-round typestate. `ChatRequest` has system blocks, turns, tools, an output
@@ -374,18 +375,31 @@ Three interfaces share this pipeline through the same composition root
   - Every interface runs a question through `judge_bot::run::run` (D33): judge, store
     the call or the failed call, and record the run in `judge_runs` with its charges.
     It returns the context the answer was judged from, the run's `Outcome` and cost.
-  - A rating click (D38) reads the rater's earlier rating of the call
+  - A rating click (D38, D50) reads the rater's earlier rating of the call
     (`CallStore::earlier_rating`, bounded at 1.5 s from arrival, nothing deferred before it) and
     `judge_core::feedback::next_step` decides: the same Correct again is "already
     recorded", any other earlier rating gets a private Replace / Keep prompt, else
-    Correct is recorded (deferred, then the judge-role lookup and `CallStore::rate`) and
-    a fault asks its reason: one modal, written as JSON (`discord::feedback::modal`:
-    the category menu and both texts in Label components), its values read from the
-    interaction's components as Discord sent them, however it was delivered (D43). A
-    category menu (`rate-cat:`) an older build sent over the gateway still opens a
-    modal of the texts in action rows, the category in its id (`ids::FormId`). The submission defers, looks the role up and
-    stores the rating with its reason (`Rating::faulted`). Every step's id carries the
-    call and the score; maintenance answers each with the maintenance reply.
+    Correct is recorded (deferred, then the judge-role lookup and
+    `CallStore::rate_if_new`) and confirmed with an **Add a comment** button, and
+    Incorrect opens the form: one modal, written as JSON (`discord::feedback::modal`:
+    one optional text in a Label component), its value read from the interaction's
+    components as Discord sent them, however it was delivered (D43). The submission
+    defers, looks the role up and stores the rating with its comment. It replaces an
+    earlier rating only when the form followed the Replace prompt (`ids::FormId`'s
+    `replace`); otherwise it is written only as a first rating.
+    - **Add a comment** (`rate-comment:<call>`) reads the rating again and opens the
+      form on the comment the Correct already has. Its submission goes to
+      `CallStore::comment`, which writes the comment alone and only while the rating is
+      still Correct: it never changes the score, the rating's time or `is_judge`.
+      A form that opened on a comment carries `:r` in its id and may change or remove
+      that comment. One that opened empty only adds a comment where there is still none.
+    - Replace reads the rating again too, so a prompt left over from an earlier state
+      changes nothing once Correct is on record.
+    - A message posted before 3.0 keeps its *Partially correct* button, whose id
+      (`rate:<call>:2`) rates Incorrect. A form with no comment field (one a 2.x
+      process opened) is refused.
+    - Every step's id carries the call and the score; maintenance answers each with the
+      maintenance reply.
   - `/judge-private` is `Audience::Private`: acknowledged ephemerally, no history
     read, persisted private (with rating buttons), so it is never a prior call and
     never another question's history. A call that fails is recorded in
@@ -476,18 +490,24 @@ Three interfaces share this pipeline through the same composition root
     bot cannot start without `JUDGE_OPERATOR_DISCORD`, and the network roles
     cannot start without `JUDGE_OPERATOR_EMAIL`, whichever of them it opens. A local
     `judge-cli` or stdio `judge-mcp` holds a plain `Operator` and needs neither.
-  - `POST /api/calls/{id}/feedback` (`judge_api::rating`, beside `/api/judge`, D38)
+  - `POST /api/calls/{id}/feedback` (`judge_api::rating`, beside `/api/judge`, D38, D50)
     rates a public call within the feed window as the tab's session (`Rater::Web`,
     `user_id` `web:<session uuid>`), with the address from `client_ip` and the user
-    agent. The server is authoritative on replacing: an earlier rating without
-    `replace: true` is a 409 `confirm` and nothing is written. Its own limiter
-    (`rating::LIMIT`), a 16 KiB body, unknown fields refused. `calls_rated` never
-    counts a web rating, because anonymous callers are not accountable identities.
+    agent. The body is a `score` (`correct` or `incorrect`) and an optional `comment`.
+    The server is authoritative on replacing (`rating::plan`): a request that would
+    change the session's earlier verdict or comment without `replace: true` is a 409
+    `confirm` and nothing is written. A comment for the session's own bare Correct
+    replaces nothing, so it is written without one, through `CallStore::comment`. A
+    comment is taken off a Correct only by a blank `comment` with `replace: true`; a
+    Correct that names no comment changes nothing. Its
+    own limiter (`rating::LIMIT`), a 32 KiB body, unknown fields refused. `calls_rated`
+    never counts a web rating, because anonymous callers are not accountable identities.
   - `/api/judge`'s answer carries `call` (the stored call's id). The feed's `ratings`
-    count Discord's and the web's apart; `reasons` appear only with
-    `JUDGE_PUBLIC_FEEDBACK=true`, without the raters' identity, a dismissed queue
-    item's left out. Without `replace` the route writes with `rate_if_new` (insert
-    only), so a race from one session ends in a 409, never a silent replace.
+    count Discord's and the web's apart; `comments` appear only with
+    `JUDGE_PUBLIC_FEEDBACK=true`, without the raters' identity, each with its tags. A
+    comment still waiting for its tags, one tagged spam, harassment or junk, and a
+    dismissed queue item's are left out. A first rating is written with `rate_if_new`
+    (insert only), so a race from one session ends in a 409, never a silent replace.
   - Ambiguity is returned as data and resolved statelessly. The client re-asks
     with `pins: [{span, name}]`, which the server rewrites to `[[Full Name]]`
     with the same `pin_card` used by the Discord buttons.
@@ -502,16 +522,19 @@ Three interfaces share this pipeline through the same composition root
   - `/admin/api/*` behind `ADMIN_TOKEN` (constant-time bearer, `no-store`): `about`
     (`JUDGE_LOCALE`, the pages' language when the browser's has no catalog), `calls`
     (every call, private ones included, filtered by interface, asker, model, visibility
-    and text; keyset pages), `calls/{id}` (origin, ratings with raters and reasons, runs
+    and text; keyset pages), `calls/{id}` (origin, ratings with raters, comments and tags, runs
     with charges), `failures`, `usage` (the operator's dashboard, D39:
     `stats::usage`, every call counted, with the spend ledger by day and month, the
     budget (the period and cap the ledger-keeping processes record in `budget_setting`
     on each sync), the runs by model, interface and stage, cost per answer, latency, the dearest
     runs and the failed calls; the same range and filters as the public one, the asker
-    by name or id), and the feedback queue (D38): `queue` (filtered
-    by status, category, interface and rater kind; keyset pages), `queue/{id}` (the item
-    with its call whole) and its two writes, `POST queue/{id}/resolve` and `…/dismiss`
-    with `{note, fixed_by}`. The queries are `judge_bot::admin`, `judge_bot::feedback`
+    by name or id), and the feedback queue (D38, D50): `queue` (filtered
+    by status, tag, interface and rater kind; items tagged nothing but spam,
+    harassment or junk only with `unwanted=true` or such a tag; keyset pages), `queue/{id}` (the item
+    with its call whole) and its writes: `POST queue/{id}/resolve` and `…/dismiss`
+    with `{note, fixed_by}`, and `POST queue/{id}/tags` with `{tags, seen}`, which files
+    the comment under the operator's tags only if it is still the comment read (`seen`,
+    the item's `commented_at`; a 409 otherwise). The queries are `judge_bot::admin`, `judge_bot::feedback`
     and `db::stats`. The network roles' listener answers `/admin` paths 404.
   - `/admin` and below serve the web app, whose admin pages are a chunk of their own.
     The page takes the token from the address's `#token=` (`judge-cli admin-url`), keeps
@@ -546,9 +569,9 @@ Three interfaces share this pipeline through the same composition root
     serves nothing and warns.
   - The operator's reads are operations too (D37): `admin_calls`, `admin_call`,
     `admin_failures`, `admin_usage` (`judge-cli calls`, `call`, `failures`,
-    `stats`), and the feedback queue's (D38): `queue_list`, `queue_show`,
-    `queue_resolve`, `queue_dismiss` (`judge-cli queue`, `queue-show`, `queue-resolve`,
-    `queue-dismiss`). Each takes an `admin::Admin`, which `judge_agent` constructs only beside a
+    `stats`), and the feedback queue's (D38, D50): `queue_list`, `queue_show`,
+    `queue_tag`, `queue_resolve`, `queue_dismiss` (`judge-cli queue`, `queue-show`,
+    `queue-tag`, `queue-resolve`, `queue-dismiss`). Each takes an `admin::Admin`, which `judge_agent` constructs only beside a
     standalone toolbox (`Toolbox::from_env` returns `Local`) and in
     `mcp::admin_http_service`; an instance toolbox (`Client::instance`) gets none.
     What a connection may call is its handler's type: `JudgeMcp<Public>` (what
@@ -729,8 +752,8 @@ pictures, from one set of names:
 | Reply claims | one row per Discord reply taken to answer; pruned to a day on write | `reply_claims` (message_id, claimed_at) |
 | Failed calls | on each operator failure; pruned to 30 days / 500 rows on write | `failed_calls` (thread_id, interface, asker_id, asker_name, private, question, error, first_rejection, attempts) |
 | Judge runs | one row per built-in pipeline run, any outcome (D33) | `judge_runs` (started_at, finished_at, interface, private, outcome, retried, tool_round, call_id, failed_call_id) + `judge_run_charges` (run_id, seq, stage, provider, model, tokens, micro_usd, cost_estimated) |
-| Ratings | continuous; a web rating's address and user agent cleared past `FEEDBACK_IP_DAYS` by every rating write and the refresh's `sweep` step (D38) | `ratings` (call_id, user_id, score, is_judge, ts, rater_kind `discord`/`web`, category, what_wrong, right_answer, web_name, ip, user_agent) |
-| Feedback queue | one item per rating given a reason; reopened by a replaced reason | `feedback_queue` (id, call_id + user_id → ratings, status `open`/`resolved`/`dismissed`, note, fixed_by, opened_at, resolved_at) |
+| Ratings | continuous; a web rating's address and user agent cleared past `FEEDBACK_IP_DAYS` by every rating write and the refresh's `sweep` step (D38); a comment tagged nothing but spam, harassment or junk deleted by that step as `JUDGE_FEEDBACK_DELETE` and its two companions say (D50) | `ratings` (call_id, user_id, score 1 or 3, is_judge, ts, rater_kind `discord`/`web`, comment, commented_at, tags, tagged_by `rater`/`model`/`operator`, tagged_at, tag_pending, tag_attempts, tag_tried_at, web_name, ip, user_agent) |
+| Feedback queue | one item per rating given a comment; reopened by a replaced comment, not by the same comment sent again, whatever the verdict | `feedback_queue` (id, call_id + user_id → ratings, status `open`/`resolved`/`dismissed`, note, fixed_by, opened_at, resolved_at) |
 | Refresh runs | one row per refresh, scheduled or `judgebot ingest refresh` | `refresh_runs` (started_at, finished_at, trigger, process, cr_before, cr_after, steps jsonb, ok) |
 
 The loaders in the table (cards, rulings, the CR, symbols, nicknames, notes) and the
@@ -839,8 +862,37 @@ Rating aggregation: Bayesian-smoothed mean (prior 2.0, weight 3) over Discord ra
 only (`calls_rated` reads `rater_kind = 'discord'`). A rating with
 `is_judge = true` (operator-assigned role) dominates crowd votes. It is used for
 labeling and ordering among prior calls, and for exclusion (< 1.5, with ≥ 5
-votes unless a judge rated it). It never ranks prior calls above CR chunks. A rating's reason is read by the
-operator's queue alone.
+votes unless a judge rated it). It never ranks prior calls above CR chunks. A rating
+is Correct (3) or Incorrect (1), so the prior sits between the two. A rating's comment
+is read by the operator's queue and by the tagging model alone, and its tags never
+change a score.
+
+Comment tagging (`judge_bot::tagging`, D50): `PgCallStore` stores a new or changed
+comment with `tag_pending` set and queues it once its transaction commits. The tagger
+takes a slot, claims the comment (`tag_tried_at`, ten minutes), sends the question,
+the answer, the verdict and the comment to the `[models.tag]` model with `Tagged` as
+the output schema, cut off at two minutes, and stores the tags only if the comment is
+still pending and `commented_at` is unchanged. Every serving process sweeps for
+pending comments every five minutes, except while the instance is closed for a major
+upgrade, and a sweep stops between comments on shutdown.
+
+- An unusable answer (a refusal, a truncation, tags that do not parse) is an attempt:
+  three ten minutes apart, then one a day, and after ten the comment is left pending
+  for the operator (`tag_wait` `failed` on its queue item).
+- A call cut off at two minutes is an attempt too and ends the sweep. A request the
+  provider refuses as a request (400, 413, 422) is an attempt and the sweep goes on. A
+  provider that does not answer (unreachable, any other error status) is not an
+  attempt and ends the sweep.
+- Nothing is sent while less than $0.50 of the spend cap is left, and a rating's
+  comment is sent at most once in ten minutes however often it is rewritten.
+- Each send is recorded for an hour in `tag_sends`. A rater has at most 20 sends an
+  hour and the instance 120. `/forget` takes the rater's id off the rows and leaves
+  them in the instance's count.
+- A tagging call the cap refuses is counted in `SpendMeter::tagging_refusals`, not
+  among the questions refused.
+- `JUDGE_FEEDBACK_TAGGING=false` builds no tagger and does not resolve `[models.tag]`.
+  Comments are stored untagged and not pending, and a process that starts so releases
+  the comments that were waiting for tags, at its start and again ten minutes later.
 
 ## 5. Domain model
 

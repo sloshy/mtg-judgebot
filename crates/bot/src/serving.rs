@@ -17,6 +17,7 @@ use crate::{
     db::{PgCallStore, Vectors},
     maintenance::Availability,
     shutdown::{FLUSH_LIMIT, Shutdown},
+    tagging::{self, Tagger},
 };
 
 /// The process's shared composition. Made only by [`Serving::start`], which
@@ -72,6 +73,27 @@ impl Serving {
         let mut store = PgCallStore::new(pool.clone());
         if let Some(v) = &vectors {
             store = store.with_vectors(Arc::clone(v));
+        }
+        // Raters' comments are tagged by a model unless the operator turned
+        // that off. The store queues each comment as it writes it, and the
+        // sweep picks up what that left (a stopped process, a failed call).
+        if judge.tagging().is_on() {
+            let tagger = Arc::new(Tagger::new(
+                pool.clone(),
+                models.tag(),
+                models.meter().clone(),
+                judge.tag_config(),
+            ));
+            store = store.with_tagger(Arc::clone(&tagger));
+            tagging::watch(tagger, shutdown.clone(), availability.clone());
+        } else {
+            tracing::info!(
+                "{}=false: raters' comments are not tagged by a model",
+                tagging::TAGGING_ENV
+            );
+            // Comments that were waiting for tags when it was turned off
+            // would wait for good, off the public pages.
+            tagging::release_when_off(pool.clone(), shutdown.clone(), availability.clone());
         }
         let store: Arc<dyn CallStore> = Arc::new(store);
         // The period's spend so far is loaded before the first question can

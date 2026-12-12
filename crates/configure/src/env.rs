@@ -33,9 +33,10 @@ use judge_bot::{
         stats::{PUBLIC_COST_ENV, PUBLIC_MODELS_ENV},
     },
     feed::{FEED_DAYS_ENV, FEED_ENV, PUBLIC_FEEDBACK_ENV},
-    feedback::IP_DAYS_ENV,
+    feedback::{DELETE_DAYS_ENV, DELETE_ENV, DELETE_RATINGS_ENV, IP_DAYS_ENV},
     ingest::prune::RETENTION_ENV,
     jobs::REFRESH_HOURS_ENV,
+    tagging::TAGGING_ENV,
 };
 use judge_core::{
     locale::LOCALE_ENV,
@@ -196,6 +197,10 @@ pub const VARS: &[Var] = &[
     setting(REFRESH_HOURS_ENV, Group::Pipeline, int(0)),
     setting(RETENTION_ENV, Group::Pipeline, int(0)),
     setting(IP_DAYS_ENV, Group::Pipeline, int(1)),
+    setting(TAGGING_ENV, Group::Pipeline, Widget::Toggle),
+    setting(DELETE_ENV, Group::Pipeline, TEXT),
+    setting(DELETE_DAYS_ENV, Group::Pipeline, int(1)),
+    setting(DELETE_RATINGS_ENV, Group::Pipeline, Widget::Toggle),
     setting(LOCALE_ENV, Group::Pipeline, TEXT),
     setting(WARN_AT_ENV, Group::Pipeline, TEXT),
     // A credential: whoever has the URL can post to the channel.

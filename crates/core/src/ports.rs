@@ -96,8 +96,9 @@ pub enum Commented {
     /// No comment was given and the rating had none: nothing changed.
     Unchanged,
     /// Not written: the rater's rating of the call is not the one the
-    /// comment was for (it comes back), or they have none (`None`; the
-    /// call may be gone too).
+    /// comment was for, or has another comment that nothing confirmed
+    /// replacing (it comes back), or they have no rating (`None`; the call
+    /// may be gone too).
     Refused(Option<Earlier>),
 }
 
@@ -168,7 +169,11 @@ pub trait CallStore: Send + Sync {
     /// verdict, when it was given and whether it counts as a judge's are
     /// left as they are, so a comment added later never changes what
     /// retrieval reads. A rating that is no longer `score`, or is gone, is
-    /// left alone and comes back ([`Commented::Refused`]). A comment set
+    /// left alone and comes back ([`Commented::Refused`]). So is one that
+    /// already has another comment, unless `replace` says the rater has
+    /// seen or confirmed that: without it a comment is only ever added, so
+    /// two requests racing from one rater cannot replace each other's
+    /// words unasked. A comment set
     /// opens the rating's feedback-queue item or reopens it, as
     /// [`Self::rate`] does; one removed drops an item the operator has not
     /// written on. A web rater's name is stored with a comment set.
@@ -178,6 +183,7 @@ pub trait CallStore: Send + Sync {
         rater: &Rater,
         score: crate::Score,
         comment: Option<&crate::FeedbackText>,
+        replace: bool,
     ) -> Result<Commented, JudgeError>;
     /// The rater's current rating of a call, if they have one. One indexed
     /// read: a Discord click must be answered within 3 s of arriving.

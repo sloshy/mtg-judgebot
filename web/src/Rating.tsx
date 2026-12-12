@@ -256,9 +256,8 @@ export function RateAnswer(props: {
 
 /** The comment for a rating, and a name to sign it with. For an Incorrect
  * both are optional, and the form is how it is sent. For a Correct, which
- * is on record already, the comment is the point: it is required, and
- * sending it replaces the bare Correct with the same rating and the
- * comment. Focus moves to the comment. */
+ * is on record already, the comment is the point: it is required, and the
+ * server adds it to that Correct. Focus moves to the comment. */
 function CommentForm(props: {
   m: Messages;
   id: string;
@@ -293,8 +292,9 @@ function CommentForm(props: {
           comment: said,
           // A name signs a comment; without one there is nothing to sign.
           name: said === undefined ? undefined : value(name),
-          // The Correct this adds to is the tab's own, recorded a moment ago.
-          replace: adding() ? true : undefined,
+          // Never `replace`: the server adds a comment to a Correct that
+          // has none, and asks before anything else, which is the page's
+          // Replace / Keep step. The rating may have changed in another tab.
         });
       }}
       onKeyDown={(e) => {

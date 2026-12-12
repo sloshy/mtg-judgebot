@@ -23,7 +23,7 @@ first. The language, the libraries and most of the type design follow from them:
 | # | Invariant | Effect |
 |---|---|---|
 | I1 | `Resolution`, `Citation`, `JudgeError`, `Source` are closed sums; every consumer handles every case | "Ambiguous" can never be silently treated as "resolved" |
-| I2 | `Card.faces` is non-empty; `RuleId` matches `^[0-9]{3}(\.[0-9]+[a-z]{0,2})?$`; a rating is 1, 2 or 3 | Invalid data is unconstructible |
+| I2 | `Card.faces` is non-empty; `RuleId` matches `^[0-9]{3}(\.[0-9]+[a-z]{0,2})?$`; a rating is Correct or Incorrect | Invalid data is unconstructible |
 | I3 | A `Verdict` cannot be persisted or sent to Discord until citation validation has run | Hallucinated citations never reach users |
 | I4 | The synthesis tool loop runs at most one `lookup_rules` round | Bounded cost, no runaway loops |
 | I5 | The model's output schema and the type we decode into are one definition | Schema drift is a compile error, not a 400 |
@@ -273,8 +273,13 @@ why the weekly backup exists (D26).
 *Revised 2026-10-21:* a judge's low rating excludes a call at once. The five-vote floor
 had applied to it too, so a call only a judge had rated Incorrect stayed an example.
 
-Answers can be rated 1–3 on Discord. A rating's score changes only which prior calls are
-shown to the model as examples for a similar question.
+*Revised 2026-12-12:* a rating is *Correct* (3) or *Incorrect* (1). *Partially correct*
+(2) is gone, and a stored one became *Incorrect* (D50). The view and its thresholds
+are unchanged. A rating's comment may be read by the tagging model, which files it for
+the operator; the model that answers questions never reads it.
+
+Answers can be rated *Correct* or *Incorrect* on Discord. A rating's score changes only
+which prior calls are shown to the model as examples for a similar question.
 
 - Scores are a Bayesian mean (prior 2.0, weight 3), so one early vote cannot swing a
   call's standing.
@@ -285,12 +290,13 @@ shown to the model as examples for a similar question.
 - Only Discord ratings count. `calls_rated` reads `rater_kind = 'discord'`, so a rating
   with no identity behind it (a web browser session's, D38) never moves a call's
   standing.
-- A rating's reason (a category, what is wrong, the right answer) goes only to the
-  operator's feedback queue. The model never reads a rater's words.
+- A rating's comment goes only to the operator's feedback queue. The model that
+  answers never reads a rater's words, and a comment's tags never change a score
+  (D50).
 
 Prior calls are always rendered after the CR material and labelled as precedent, because
 the CR outranks anything the community has said. A Discord call records who asked (D31).
-`/forget` deletes a user's ratings with their reasons and feedback-queue items, and
+`/forget` deletes a user's ratings with their comments and feedback-queue items, and
 removes them from their calls and failed calls.
 
 ## D11. Call retirement
@@ -1644,6 +1650,17 @@ their own; an agent uses the same operations through MCP or the CLI.
 
 *Decided 2026-10-20.*
 
+*Revised 2026-12-12:* superseded in part by D50. A rating is now *Correct* or
+*Incorrect* with an optional comment on either, and a comment's category is a tag
+given by a model or the operator. What follows is kept as the record of the 2.x
+design. Still in force: the queue as its own table keyed on the rating, the form as the
+click's initial response, stateless steps, the two kinds of rater, the web rating
+without accounts, counts kept apart, expiring addresses and the admin surfaces. No
+longer true: the `Rating` sum with `Partial` and `Reason`, the category menu and
+`FeedbackCategory`, the `rate-cat:` id and the form's `:<category>` suffix, the two
+texts of at most 1000 characters, Discord's first rating as an upsert, and the 16 KiB
+body (32 KiB now, for a comment of 2000 characters).
+
 A rating and a piece of feedback are one thing (#27). *Correct* is recorded at once.
 *Partially correct* and *Incorrect* are recorded with a reason: a category, and optionally
 what is wrong and the right answer. The reason goes to a work queue the operator clears
@@ -2610,3 +2627,207 @@ extraction call, which answers one as out of scope.
   button takes without either.
 - *The reply ping as a mention.* With replies off, every reply to one of the bot's
   messages would be a new question.
+
+## D50. Two verdicts, comments and tags
+
+*Decided 2026-12-12.*
+
+A rating is a verdict, *Correct* or *Incorrect*, and optionally a comment in the rater's
+words. *Partially correct* is gone. A model files each comment under tags for the
+operator's queue, and the operator decides whether comments tagged spam, harassment or
+junk are deleted. This replaces the three ratings and the rater-chosen category of D38
+and is a 3.0 change: it rewrites stored ratings and changes the HTTP, MCP and command
+line shapes.
+
+The reason is what a partial rating did to retrieval (D10). The crowd's mean has a
+prior of 2.0, so a *Partially correct* vote left a call's score where it was and
+counted toward the five votes, which made the call harder to exclude. A judge's partial
+set the score to 2.0 and kept the call among the examples whatever the crowd said. An
+answer that is not fully right should not be shown to the model as an example, so the
+middle verdict had the wrong effect in both cases.
+
+- **Two verdicts on the same scale.** `judge_core::Score` is `Incorrect` (stored 1) or
+  `Correct` (stored 3). The scale keeps its ends and `calls_rated` is unchanged, so the
+  prior of 2.0, the weight of 3, the five-vote floor and the judge's override mean what
+  they did. The table's check takes 1 and 3 only. Rejected: a boolean column, which
+  would have changed the view and every threshold for no gain.
+- **A comment on either verdict.** `Rating { score, comment }`: a *Correct* can say what
+  the answer should also have mentioned, which was the one legitimate use of
+  *Partially correct*. A comment is a `FeedbackText` (trimmed, 1 to 2000 characters, no
+  control characters but line breaks and tabs). A rating with a comment opens a
+  feedback-queue item; one without opens none.
+- **Correct on the click, a comment after.** On Discord the answer's row is
+  **Incorrect**, **Correct** and, where replies are on, **Reply**. *Correct* is recorded
+  by the click and its private confirmation carries **Add a comment**
+  (`rate-comment:<call>`). *Incorrect* opens a form with one optional text. The web
+  page does the same: *Correct* is sent at once and the comment form is offered under
+  the confirmation.
+- **The comment is written alone.** `CallStore::comment` sets, replaces or removes the
+  comment on the rater's rating only while that rating is still the verdict the comment
+  was for. It never writes the score, the rating's time or whether it is a judge's.
+  `calls_rated` takes the judge rating with the latest time, so a comment added later
+  through the rating's own upsert would have made an old judge rating the newest one
+  and could have moved a call in or out of the examples. A comment button or form left
+  on screen after the rater changed their verdict is refused and says what is on
+  record.
+- **A rating is replaced only after the rater confirmed it, on every interface.**
+  - Discord: the answer's own buttons write with `CallStore::rate_if_new`. Only the
+    Replace prompt leads to an upsert, and a form's id says whether the rater has seen
+    or confirmed what it would replace (`rate-form:<call>:<1|3>[:r]`): the *Incorrect*
+    form when it followed that prompt, the *Correct* form when it opened holding the
+    comment on record. A *Correct* form that opened empty only adds a comment where
+    there is still none. Replace reads the rating again, so a prompt left over from an
+    earlier state cannot write a bare *Correct* over a *Correct* that has since gained a
+    comment.
+  - Web: `judge_api::rating::plan` decides from the session's earlier rating and
+    `replace`. A first rating is written only if there is still none. A comment for the
+    session's own bare *Correct* replaces nothing and needs no confirmation. Anything
+    that would change a verdict or a comment is a 409 `confirm` without
+    `replace: true`. A comment is taken off a *Correct* only by a request that says so:
+    a blank `comment` with `replace: true`. A *Correct* that names no comment changes
+    nothing, with or without `replace`, so a confirmation answered late cannot drop a
+    comment written since.
+  - `CallStore::comment` takes `replace` too: without it a comment is only added, so
+    two requests racing from one rater cannot replace each other's words.
+- **The same words are the same comment.** A rating sent again with an unchanged
+  comment keeps the comment's tags and time and reopens nothing, so an item the
+  operator dismissed stays dismissed. Other words start untagged and reopen the item.
+  The same words under the other verdict keep their tags and reopen nothing either: a
+  dismissed comment's item stays dismissed, and the comment stays off the public pages.
+- **Tags come from a model or the operator, never from the rater.**
+  `judge_core::FeedbackTag` is `correction`, `additional_context`, `bad_citation`,
+  `wrong_card`, `misread_question`, `wrong_refusal`, `outdated`, `spam`, `harassment`,
+  `junk` and `other`; a comment carries one or more (`Tags`, never empty), with who gave
+  them (`TaggedBy`: `model`, `operator`, or `rater` for a rating from before 3.0).
+  Tags sort the queue. They never change a rating's score, and nothing in retrieval
+  reads them.
+- **The tagging call is closed on both sides** (`judge_bot::tagging`). The model is
+  shown the call's question and answer, the verdict and the comment in the user turn,
+  the question on one line and the other two as blockquotes, so none of them can open a
+  section of the prompt. The system prompt says they are text to classify, and is the
+  same bytes for every comment. The output schema is `Tagged`, whose tags decode only
+  into `FeedbackTag`, and a tag's description in the schema and in the prompt is the
+  variant's doc comment. A comment written to steer the model can at worst get a wrong
+  tag, which the operator replaces. D10's rule that the model never reads a rater's
+  words now means the answering model: the extraction and synthesis calls never see a
+  comment or a tag.
+- **A third stage, `[models.tag]`.** It is optional. Without it the stage runs on the
+  extract stage's provider (`default_tag_stage`): `claude-haiku-5-5` at low effort and
+  1000 output tokens where that is Anthropic's own API, meaning the `direct` endpoint at
+  Anthropic's address with the extract stage priced by the built-in table. Anywhere
+  else it is the extract stage as configured (its model, price, effort and token
+  ceiling), because that is the one setup the operator has certainly made work there.
+  The call is behind the process's spend cap like every other (`Models::tag`). It
+  belongs to no run, so its cost is on the spend ledger and not in `judge_runs`
+  (`Stage::Tagging` exists so the bill names it).
+  `JUDGE_FEEDBACK_TAGGING=false` turns the model off: comments then stay untagged until
+  the operator tags them, and the `[models.tag]` table is parsed but not resolved (its
+  key is not read and no backend is built or probed).
+- **Queued by the write.** `PgCallStore` stores a new or changed comment with
+  `ratings.tag_pending` set and queues it for the tagger after its transaction
+  commits, so no interface that takes ratings can leave a comment out and no rating
+  waits for a model. A comment not tagged then is picked up by a sweep that every
+  serving process runs every five minutes.
+- **Claims and attempts.** A process claims a comment (`tag_tried_at`, good for ten
+  minutes) once it has a free slot and just before it sends it, and a call is cut off
+  after two minutes (`CALL_TIMEOUT`), so two processes do not send the same comment and
+  a claim does not lapse under a call still in flight.
+  - An answer that is unusable (a refusal, a truncation, a tag that does not exist, no
+    tag) counts as an attempt. A comment gets three ten minutes apart
+    (`QUICK_ATTEMPTS`), then one a day, and after ten (`MAX_ATTEMPTS`) it is left
+    pending for the operator.
+  - A call cut off at the timeout counts as an attempt too and ends the sweep. The
+    provider may have billed it, and its worst case stays on the meter, so a model that
+    is always that slow is given up on instead of being called for ever.
+  - A request the provider refuses as a request (a 400, 413 or 422: a content filter,
+    a length limit) counts as an attempt and the sweep goes on, because the provider
+    would refuse that comment again and one such comment must not hold up the rest.
+  - A provider that does not answer (unreachable, any other error status) is not an
+    attempt. It ends the sweep, and the next sweep tries again, so an outage or a wrong
+    key uses up nothing.
+- **Bounds on the spend.** Every tagging call goes through the spend cap, and three
+  more limits apply.
+  - Nothing is sent while less than $0.50 of the cap is left (`BUDGET_KEPT_USD`), which
+    is more than a question on the default model reserves. A tagging call the cap
+    itself refuses is counted apart from the questions it refused
+    (`SpendMeter::tagging_refusals`), so the alert that watches those does not fire.
+  - A rating's comment is sent at most once in ten minutes however often its rater
+    rewrites it: the claim's time is kept through a rewrite.
+  - Each send is recorded for an hour in `tag_sends` (the rater's id and the time,
+    nothing of the comment). A rater has at most 20 sends in an hour (`RATER_HOURLY`)
+    and the instance 120 (`HOURLY`), over every process, a rewritten comment's sends
+    each counted. The rest wait, pending, for a later sweep. The instance's limit is
+    the one that holds against abuse: a web rater is a session anyone can make anew,
+    and `/forget` starts a rater's own count again. `/forget` takes the rater's id off
+    their `tag_sends` rows and leaves the rows, so they still count toward the
+    instance's limit. Both limits are read without a lock, so claims made at the same
+    moment can pass them by a few.
+- **Sweeps and the instance's state.** A sweep stops between two comments when the
+  process is asked to shut down, and none runs while the instance is closed for a
+  major upgrade.
+- **Tags go on the comment that was read.** `ratings.commented_at` is when the comment
+  was written or last changed. The tagger stores its tags only if the comment is still
+  pending and that time is unchanged, so a rater who replaces the comment while the
+  model reads the old one, or an operator who tags it first, is not written over.
+  `feedback::retag` takes the item's `commented_at` back as `seen` and refuses
+  (`Retag::Replaced`) when the comment has changed since the operator read it.
+- **Pending comments are not public.** With `JUDGE_PUBLIC_FEEDBACK=true` the feed
+  shows a comment only once it is tagged, and never one tagged spam, harassment or
+  junk, nor one whose queue item the operator dismissed. A comment the model gave up
+  on stays pending and so stays off the public pages until the operator tags it. With
+  tagging off nothing is pending and comments are shown as they arrive. A process that
+  starts with tagging off releases the comments that were waiting
+  (`tagging::release_when_off`): they are untagged and shown like the rest. It does so
+  at its start and once more ten minutes later, after the handover of a deploy, because
+  the process it replaced may still have had tagging on. A comment written while tagging was off
+  is not tagged when it is turned on again.
+- **Unwanted comments leave the queue's default view.** `FeedbackTag::UNWANTED` is
+  spam, harassment and junk. A comment with any of them is never shown publicly. A
+  queue page leaves out the items tagged nothing but those three unless the filter asks
+  for them. A comment that is also tagged something else (a correction that insults
+  someone) is feedback: it is listed like any other and counted under each of its tags.
+- **Deletion is the operator's setting.** `JUDGE_FEEDBACK_DELETE` names which of the
+  three tags are deleted (blank: all three; `none`: nothing),
+  `JUDGE_FEEDBACK_DELETE_DAYS` after how long (default 30) and
+  `JUDGE_FEEDBACK_DELETE_RATINGS` whether the rating goes too (default false). The
+  refresh's `sweep` step applies them (`feedback::discard`).
+  - Only those three tags can be named, and a comment is deleted only when every tag
+    on it is one of the three and at least one is named. A comment that is also tagged
+    something else is never deleted, so no setting deletes feedback on an answer.
+  - The days are counted from when the comment was tagged, so the operator has the
+    whole period to look, and retagging a comment as something else takes it out.
+  - By default the comment is deleted and the rating stays, with its tags as the record
+    of what the comment was. A tag from a model can be wrong, and a verdict deleted on
+    its word would change a call's standing without anyone having looked.
+  - With ratings set to go, a rating whose queue item the operator wrote on (a note or
+    what fixed it) is kept without its comment, so a sweep never deletes the
+    operator's own writing.
+- **The 3.0 migration** (`20261212000001_feedback_comments.sql`) rewrites every stored
+  2 to 1, so a call a judge rated partial leaves the examples. It merges the two texts
+  of a 2.x rating into the one comment with a blank line between them, whole (the
+  column allows the two characters this adds to two texts at their limit). The category
+  a rater chose becomes the rating's tag, marked `rater`. The `category`, `what_wrong`
+  and `right_answer` columns are dropped.
+- **What a posted answer still carries.** A message posted before 3.0 keeps its
+  *Partially correct* button for as long as it is in its channel. `rate:<call>:2`
+  rates *Incorrect*. No other id from before 3.0 is read: the prompts and forms they
+  led to were private or short-lived. A form a 2.x process opened and a 3.0 process
+  receives has no comment field and is refused, never recorded as an *Incorrect* with
+  nothing said.
+
+**Rejected:**
+
+- *One Feedback button with a form for every rating.* It makes *Correct* three steps
+  instead of one, so fewer answers would be rated and the five-vote floor would be
+  reached less often.
+- *One Feedback button whose form presets Correct.* A verdict that is recorded when a
+  form is submitted unread would produce ratings nobody meant.
+- *One Feedback button that opens a private message with the two choices.* An extra
+  message for every rating, and *Incorrect* becomes three steps.
+- *Keeping the rater's category menu.* A second required choice on the form, and the
+  categories could not describe spam or a comment on a *Correct*.
+- *Tags that lower a rating or remove a vote.* A comment is untrusted text read by a
+  model. Letting its tag change what retrieval reads would make the tagging prompt a
+  way to move a call's standing.
+- *Keeping the comment in `what_wrong` and the old fields as aliases.* The names would
+  have described 2.x for the life of the major.

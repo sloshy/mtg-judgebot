@@ -70,7 +70,7 @@ short versions of the model, web and API material and links to those pages.
 `npm --prefix site run build` runs the sync first. `publish-docs.yml` deploys `site/dist`
 to GitHub Pages on pushes touching the sources.
 
-`docs/` holds five files: `ARCHITECTURE.md` (what exists), `DECISIONS.md` (why, D1–D49),
+`docs/` holds five files: `ARCHITECTURE.md` (what exists), `DECISIONS.md` (why, D1–D50),
 `PROVIDERS.md` (the model-provider reference), `DEPLOYMENT.md`, `EXPLAINER.md`. Retired
 proposals live in git history only.
 
@@ -196,7 +196,7 @@ Discord registers seven commands: `/judge` and `/judge-private` (guild-only), `/
 registration, pinned byte-for-byte by `tests/fixtures/discord/commands.json`, and `Command::parse` the typed
 invocation; replies go through `discord::reply::Reply`, initial response then
 follow-ups, over REST). `/forget`
-deletes the caller's ratings with their reasons and feedback-queue items (`feedback` in
+deletes the caller's ratings with their comments and feedback-queue items (`feedback` in
 `Forgotten`) and removes their id and username from their calls and
 `failed_calls` rows (a private call's text too) through `CallStore::forget_user`
 (`Forgotten`).
@@ -233,15 +233,86 @@ deletes the caller's ratings with their reasons and feedback-queue items (`feedb
 - `/card` and `/rule` are model-free lookups, rendered by pure `render::card` / `rules`.
 - An *Incorrect* rating's ephemeral reply names the operator and, when the source offer
   is a GitHub repository, links its `wrong_answer.yml` issue form (`render::report_url`).
-- **Ratings with reasons** (D38): a rating click reads `CallStore::earlier_rating` within
-  `EARLIER_BUDGET` (1.5 s from the interaction's arrival, `Ack::deadline`; no defer), then `judge_core::feedback::next_step`: the same Correct
-  is already recorded; another earlier rating gets Replace/Keep (`rate-replace:` /
-  `rate-keep:`, which reads the rating back and says what is on record); Correct is recorded; Partial/Incorrect open the form
-  (`discord::feedback`): one modal written as JSON (Label + string select + text
-  inputs) on both deliveries, its values read from the interaction's components. A
-  `rate-cat:` menu an older build sent over the gateway still opens a rows modal, the
-  category in `ids::FormId`. Every initial response goes through `respond` or
-  `Reply` (`ack.sent()`).
+- **Two verdicts, a comment on either** (D50; D38 for the queue). The rating row is
+  Incorrect, Correct and, where replies are on, Reply. `judge_core::Score` is
+  `Incorrect` (stored 1) | `Correct` (stored 3); `rate:<call>:2`, on an answer posted
+  before 3.0, rates Incorrect. A rating click reads `CallStore::earlier_rating` within
+  `EARLIER_BUDGET` (1.5 s from the interaction's arrival, `Ack::deadline`; no defer),
+  then `judge_core::feedback::next_step`: the same Correct is already recorded (with
+  the comment button); another earlier rating gets Replace/Keep (`rate-replace:` /
+  `rate-keep:`, which reads the rating back and says what is on record); Correct is
+  recorded and confirmed with an **Add a comment** button (`rate-comment:<call>`);
+  Incorrect opens the form (`discord::feedback`): one modal written as JSON (a Label
+  and one optional paragraph input, `comment`, at most `FEEDBACK_TEXT_MAX_CHARS` 2000)
+  on both deliveries, its value read from the interaction's components.
+  - A first rating is written with `CallStore::rate_if_new`; `rate`'s upsert runs only
+    after Replace (`ids::FormId`'s `replace`, `rate-form:<call>:<1|3>[:r]`). `on_replace`
+    and `on_comment_button` read the rating again before they act. On the Correct form
+    `:r` means it opened holding the comment on record (`on_comment_button` sets
+    `replace: now.commented()`): only then may it change or remove that comment, and a
+    form that opened empty only adds one where there is still none.
+  - A comment on a Correct goes through `CallStore::comment`, which writes the comment
+    (with `commented_at`, the tags and `tag_pending`) only while the stored score is
+    still Correct, and never the score, `ts` or `is_judge`. Without `replace` it does
+    not overwrite another comment (`Commented::Refused`).
+  - `PgCallStore::write`: the same words keep their tags and reopen nothing, whichever
+    verdict they come with; a changed comment clears them and reopens the queue item;
+    no comment drops the item unless the operator wrote on it. `tag_tried_at` is kept
+    through a rewrite (one send per rating's comment per `RETRY_AFTER`).
+  - A form with no `comment` field (one a 2.x process opened) is refused as expired
+    (`FormProblem::NotThisForm`). Every initial response goes through `respond` or
+    `Reply` (`ack.sent()`).
+- **Comments are tagged by a model** (D50, `judge_bot::tagging`, prompt
+  `prompts/tag_system.md`). `judge_core::FeedbackTag` is the closed list (`UNWANTED` =
+  spam, harassment, junk); `Tags` is non-empty, sorted, deduped; `TaggedBy` is
+  `Rater` (a 2.x category) | `Model` | `Operator`.
+  - The stage is `[models.tag]` (`Config::tag()`, `Models::with_tagger`,
+    `Models::tag()`), `Stage::Tagging`, low effort, 1000 tokens. With no table
+    (`default_tag_stage`): `claude-haiku-5-5` on the extract stage's provider when that
+    is Anthropic `Endpoint::Direct` at `ANTHROPIC_DEFAULT_BASE_URL` with the extract
+    stage on `Price::Table`, else the extract stage whole (model, price, effort,
+    `max_tokens`). With tagging off the table is parsed, not resolved, and no tagging
+    backend is built or probed.
+  - `Serving::start` builds one `Tagger` per serving process
+    (`Tagger::new(pool, model, meter, cfg)`) unless `JUDGE_FEEDBACK_TAGGING=false` and
+    hands it to `PgCallStore::with_tagger`. A write with a comment sets
+    `ratings.tag_pending`, and `tag_soon` runs once the transaction commits.
+    `tagging::watch(tagger, shutdown, availability)` sweeps every `SWEEP_EVERY`
+    (5 min) for what was missed, not while the instance is closed, and a sweep stops
+    between comments on shutdown. A process that starts with tagging off runs
+    `tagging::release_when_off`: `release_pending` (pending comments become untagged
+    and public) at its start and again after `RELEASE_AGAIN_AFTER` (10 min).
+  - A tagging takes a slot, then claims its row (`tag_tried_at`, `RETRY_AFTER` 10 min),
+    sends question, answer (cut to 6000 chars), verdict and comment as quoted user-turn
+    text with `Tagged` as the output schema under `CALL_TIMEOUT` (2 min), and stores
+    the tags only if the comment is still pending with the same `commented_at`.
+  - Only an unusable answer is an attempt: `QUICK_ATTEMPTS` (3) a claim apart, then one
+    per `SLOW_RETRY_AFTER` (a day), given up at `MAX_ATTEMPTS` (10; the queue item's
+    `tag_wait` is then `failed`). A call cut off at `CALL_TIMEOUT` is an attempt
+    too and ends the sweep; a request the provider refuses as a request (400, 413,
+    422) is an attempt and the sweep goes on. Any other provider failure is
+    `Outcome::Unavailable`: no attempt, and it ends the sweep.
+  - Spend bounds beyond the cap: nothing is sent with less than `BUDGET_KEPT_USD`
+    ($0.50) of the cap left; a tagging the cap refuses counts in
+    `SpendMeter::tagging_refusals`, not `refusals`; each claim writes a `tag_sends`
+    row (kept an hour; `/forget` nulls its `user_id` and keeps the row, so the
+    instance's count still has it), and a rater has at most `RATER_HOURLY` (20) sends
+    an hour and the instance `HOURLY` (120). The budget is checked before the claim.
+  - A tagging belongs to no run: its cost is on the spend ledger alone, and nothing
+    writes a `judge_run_charges` row for it.
+  - The comment is untrusted: tags sort the queue and decide public visibility and
+    deletion, never a score, retrieval or what the answering model reads.
+  - The queue (`judge_bot::feedback`): `QueueFilter { status, tag, unwanted, asked,
+    rater }`; items tagged nothing but unwanted tags (`Tags::only_unwanted`) are listed
+    only with `unwanted` or such a `tag`. `QueueItem::tag_wait` is `TagWait::{None,
+    Pending, Failed}`.
+    `retag` (`queue_tag`, `judge-cli queue-tag`, `POST /admin/api/queue/{id}/tags`)
+    writes the operator's tags only if `seen` still equals the item's `commented_at`.
+  - `feedback::discard`, in the refresh's `sweep` step, deletes a comment whose tags
+    are all unwanted, one of them named by `JUDGE_FEEDBACK_DELETE`, once `tagged_at` is
+    `JUDGE_FEEDBACK_DELETE_DAYS` old (the rating too with
+    `JUDGE_FEEDBACK_DELETE_RATINGS=true`, unless the operator wrote on its queue item).
+    A comment also tagged something else is never deleted.
 - **Interactions over HTTP** (`DISCORD_INTERACTIONS=http`, `discord::Delivery`, D30):
   no gateway for interactions, no lease (where the bot answers messages, `DISCORD_MENTIONS`, on by default, a message-only
   connection: Replies, below). `serve` reads the application (`GET /applications/@me`,
@@ -345,7 +416,8 @@ lacks, migrations it does not know) through `release::ReleaseCheck`, cached for 
 failing closed. The ports live in `gated::Db`, reachable only as `Checked` from
 `Db::check`, so an op cannot skip it (`about`'s freshness is the one unchecked read).
 Same major, newer instance: a note; otherwise a stop. `main` carries `X.Y.Z-dev` between
-releases. Within a major, migrations only add (CONTRIBUTING); dropping, renaming and
+releases (`3.0.0-dev` now: D50's migrations rewrite ratings and drop columns, so the
+next release is a major). Within a major, migrations only add (CONTRIBUTING); dropping, renaming and
 rewriting rows wait for a major, made during its `X.0.0-dev` cycle.
 **Roll-forward only** (D45): a rollback is guaranteed only between patch releases of one
 minor. A patch release has no migration and stores no new shape of data (a new citation
@@ -625,7 +697,8 @@ and `bot` ← the other bins):
   (`embedding_calls`, `embedding_refusals`): `calls()`, the ledger's `calls` and the
   questions-refused alert stay chat-only. A dropped `Reservation` keeps its worst case.
 - `bot` (lib `judge_bot`): sqlx adapters, `config.rs` (the `judge.toml` loader),
-  `extract.rs`/`synth.rs` over `judge-llm` only, prompts in `crates/bot/src/prompts/`,
+  `extract.rs`/`synth.rs` over `judge-llm` only, `tagging.rs` (the call that tags a
+  rater's comment, D50), prompts in `crates/bot/src/prompts/`,
   the Discord layer (`discord::{wire, rest, shard}`, no Discord library) with pure
   `render.rs` (`discord::serve`, the
   `--discord` role), `serving.rs` (`Serving`: what the serving roles of one process
@@ -661,9 +734,11 @@ eval, the HTTP API and the agent's `judge` tool. `Models::{single, pair, priced}
 meter and bare backends and meter them themselves. Their fields are private, so there is
 no uncapped model and no foreign meter. Every binary gets its `Models`/`Vectors` from
 `config::Config::load()`. Its no-file branch (`from_vars`) is the zero-config setup:
-Anthropic direct, one model for both stages, one `SpendMeter`.
+Anthropic direct, one model for extraction and synthesis, `claude-haiku-5-5` for
+tagging comments (`Models::with_tagger`, `Models::tag()`), one `SpendMeter`.
 
-`crates/bot/tests/anthropic_golden.rs` pins the four Anthropic request shapes
+`crates/bot/tests/anthropic_golden.rs` pins the five Anthropic request shapes (the
+pipeline's four and the tagging call)
 byte-for-byte against captured fixtures. `UPDATE_GOLDEN=1` re-captures them after an
 intended prompt/schema change. Review the diff.
 
@@ -713,10 +788,12 @@ Also true of `api`:
   under `--web` an unrouted `/api/` path is a JSON 404, not `index.html`. The web app
   routes `/feed`, `/calls/<id>`, `/users/<name>` in `web/src/router.ts`; `/help`
   mentions the feed unless it is off. `ratings` counts Discord and web apart
-  (`Ratings { discord, web, judge }`); `reasons` only with `JUDGE_PUBLIC_FEEDBACK=true`
-  (`feed::Reasons`), never the rater's identity. `/api/about` also carries `ratings`
-  and `public_feedback`; a dismissed queue item's reason is left out of `reasons`, and
-  `@everyone`/`@here` are broken (`feed::public_text`).
+  (`Ratings { discord, web, judge }`, each `Counts { correct, incorrect }`); `comments`
+  (`rater_kind`, `score`, `comment`, `tags`) only with `JUDGE_PUBLIC_FEEDBACK=true`
+  (`feed::Comments`), never the rater's identity. `/api/about` also carries `ratings`
+  and `public_feedback`. Left out of `comments`: one that is `tag_pending`, one tagged
+  spam, harassment or junk, and a dismissed queue item's. `@everyone`/`@here` are
+  broken (`feed::public_text`).
 - **The dashboard** (D39, #28): `judge_bot::db::stats` is the one query module.
   `public` serves `GET /api/stats` (`judge_api::stats`, mounted with the feed,
   `READ_LIMIT` 30/min, 2 slots); `usage` serves `/admin/api/usage`, `admin_usage` and
@@ -736,11 +813,17 @@ Also true of `api`:
   too, and merging that into a router with no web fallback made the 401 the catch-all for
   every unrouted path.
 - Web ratings: `POST /api/calls/{id}/feedback` (`judge_api::rating`, beside
-  `/api/judge`, D38) as the tab's session (`web:<uuid>`, the history id). The server
-  decides replacing: an earlier rating without `replace: true` is a 409 `confirm`,
-  nothing written. Without `replace` the write is `CallStore::rate_if_new`
-  (insert-only, re-read on conflict → `RatedNew::Taken` → 409), so a race cannot
-  replace unasked; Discord keeps `rate`'s upsert. Its own limiter (`rating::LIMIT`, 30 per 10 min), a 16 KiB body,
+  `/api/judge`, D38, D50) as the tab's session (`web:<uuid>`, the history id). The body
+  is `score` (`correct` | `incorrect`), an optional `comment`, a `name` only with a
+  comment, `replace`. The server decides replacing (`rating::plan`): a request that
+  would change the earlier verdict or comment without `replace: true` is a 409
+  `confirm` (`earlier: {score, commented}`), nothing written. A comment for the
+  session's own bare Correct needs none and goes through `CallStore::comment`; a blank
+  `comment` with `replace: true` removes the comment (`rating::withdraws`), and a
+  Correct that names no comment changes nothing. A first rating is
+  `CallStore::rate_if_new` (insert-only, re-read on conflict → `RatedNew::Taken` →
+  planned again), so a race cannot replace unasked; Discord writes the same way. Its
+  own limiter (`rating::LIMIT`, 30 per 10 min), a 32 KiB body,
   `deny_unknown_fields`, a public in-window call only (`feed::rateable`), the IP via
   `client_ip` and the UA stored. `/api/judge`'s answer carries `call`.
 - "Did you mean?" is stateless, via `pins` → `pin_card` rewriting. Session
@@ -816,9 +899,11 @@ Key cross-file facts that aren't obvious from any one file:
   1.5 are excluded (the crowd's score with ≥5 votes, a judge's at once), as are retired
   calls. Prior calls are always rendered
   *after* CR material as examples. `calls_rated` counts Discord ratings only
-  (`rater_kind`). A rating's reason (`judge_core::Rating`, `feedback_queue`) reaches the
-  operator's queue (`judge_bot::feedback`, ops `queue_*`, `/admin/api/queue*`), never
-  retrieval.
+  (`rater_kind`). A rating is Correct (3) or Incorrect (1), so a single judge's
+  Incorrect excludes a call. A rating's comment (`judge_core::Rating { score, comment }`,
+  `feedback_queue`) reaches the operator's queue (`judge_bot::feedback`, ops `queue_*`,
+  `/admin/api/queue*`) and the tagging model, never retrieval or the answering model,
+  and its tags never change a score.
 - **Unreleased cards** (D42, `judge_core::preview`). `cards.first_printed` (the cards
   step: earliest `released_at` over default-cards printings) after `current_date` makes
   a card `Release::Upcoming`, read by `db::cards::load_cards` (the retirement pass uses
@@ -1096,7 +1181,10 @@ Key cross-file facts that aren't obvious from any one file:
 - **Providers are configuration, not code.** `judge_bot::config` loads `judge.toml` into
   typed structs.
   - The file is `JUDGE_CONFIG`, else `./judge.toml` if present, else the default setup from
-    `.env`: Anthropic direct, `claude-opus-5-5` both stages, Voyage if keyed.
+    `.env`: Anthropic direct, `claude-opus-5-5` for extraction and synthesis,
+    `claude-haiku-5-5` for tagging, Voyage if keyed. `[models.tag]` is the optional
+    third chat stage. `Config::summary()` is `config=… extract=… synth=… tag=… embed=…
+    cap=…`.
   - `judge.example.toml` documents every knob with its default and must keep loading.
     `config::tests::the_example_file_loads_as_shipped` and
     `..._with_every_door_uncommented` pin that, so a renamed knob fails the gate.
@@ -1191,9 +1279,19 @@ in `env::VARS` as `secret(...)` and in that test's `SECRETS`. The editor's check
   the retirement pass treats a cited prior call that no longer exists as supported.
 - `JUDGE_PUBLIC_COST`, `JUDGE_PUBLIC_MODELS` (default false, validated at `Config` load;
   D39): cost and model figures on the public dashboard.
-- `JUDGE_PUBLIC_FEEDBACK` (default false, validated at `Config` load; D38): the feed
-  shows raters' reasons without identity (raters are told: `rated_public`,
-  `form_*_hint_public`, `rateFormNotePublic`); dismissing an item hides its reason.
+- `JUDGE_PUBLIC_FEEDBACK` (default false, validated at `Config` load; D38, D50): the
+  feed shows raters' comments without identity (raters are told it can be shown:
+  `rated_public`, `form_comment_hint_public`, `rateFormNotePublic`), once tagged and
+  never when tagged spam, harassment or junk; dismissing an item hides its comment.
+- `JUDGE_FEEDBACK_TAGGING` (default true, validated at `Config` load; D50): whether
+  the tagging model reads comments. False: no `Tagger`, `[models.tag]` unresolved,
+  comments are stored untagged and not pending, the public pages show them as they
+  arrive, and comments that were pending are released at start.
+- `JUDGE_FEEDBACK_DELETE` (blank = `spam,harassment,junk`; `none`; commas or spaces;
+  any other tag, or separators alone, is a load error), `JUDGE_FEEDBACK_DELETE_DAYS` (default 30, `1..=3650`, from `tagged_at`)
+  and `JUDGE_FEEDBACK_DELETE_RATINGS` (default false: the comment and `web_name` go,
+  the rating and its tags stay): what the refresh's `sweep` step deletes
+  (`feedback::Discard`, D50).
 - `FEEDBACK_IP_DAYS` (default 90, `1..=3650`, validated at `Config` load; D38): web
   ratings' ip/user_agent are cleared past it on every rating write (`PgCallStore`) and
   by the refresh's `sweep` step.

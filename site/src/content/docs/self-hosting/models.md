@@ -6,7 +6,8 @@ sidebar:
 ---
 
 With nothing but `.env`, the judge runs on Anthropic's first-party API: `claude-opus-5-5`
-at medium effort for both LLM stages, and Voyage `voyage-3.5` for embeddings if
+at medium effort for both stages of an answer, `claude-haiku-5-5` for
+[tagging raters' comments](#comment-tagging), and Voyage `voyage-3.5` for embeddings if
 `VOYAGE_API_KEY` is set. The eval numbers were measured on that setup.
 
 A `judge.toml` picks something else, such as a different model per stage on different
@@ -226,6 +227,44 @@ Other ways to lower the bill, on any model:
   questions are asked, and the bill is proportional to that.
 - **`/card` and `/rule`** answer the look-something-up questions without a model.
 - **An embedder** costs a few cents once and improves what the model is shown.
+
+## Comment tagging
+
+A third chat stage, `[models.tag]`, files each comment a rater writes under tags for the
+feedback queue (a correction, additional context, spam and so on). It runs once per
+comment, outside the answer pipeline, and its cost counts toward the same cap.
+
+```toml
+[models.tag]
+provider = "anthropic"
+model = "claude-haiku-5-5"
+```
+
+- The table is optional and takes the keys of the other two stages: `provider`, `model`,
+  `max_tokens` (default 1000), `effort` (default `low`) and a `pricing` table.
+- With no table the stage runs on the extract stage's provider. Where that is Anthropic's
+  own API (`endpoint = "direct"` at Anthropic's address, with the extract stage priced by
+  the built-in table), the model is `claude-haiku-5-5`. Anywhere else (another provider
+  or endpoint, a `direct` endpoint with another `base_url`, an extract stage with its
+  own `pricing`) it is the extract stage as configured, with its model, price, effort
+  and `max_tokens`, so a file that works today needs no change.
+- The request is the tagging prompt, the question, the answer (cut to 6000 characters),
+  the rating and the comment: about 1,500 input tokens and a few dozen out, well under a
+  tenth of a cent on Haiku 5.5.
+- The model only has to return a list of tags under a schema, so a small or local model
+  is enough. On an `openai` provider the `structured_output` setting applies as it does
+  to extraction.
+- `JUDGE_FEEDBACK_TAGGING=false` turns tagging off. A `[models.tag]` table is then
+  parsed for its shape and nothing more: its provider is not looked up and its key is
+  not read.
+- A call that the provider does not answer within two minutes is cut off. That, an
+  answer that cannot be used (a refusal, a truncation, tags that do not parse) and a
+  request the provider refuses as a request (a 400, 413 or 422) count against a
+  comment: three tries ten minutes apart, then one a day, ten in all. A provider that
+  is unreachable or answers with any other error counts against nothing.
+
+The startup line names the stage: `extract=… synth=… tag=anthropic/claude-haiku-5-5 …`,
+or `tag=off` with `JUDGE_FEEDBACK_TAGGING=false`.
 
 ## Effort
 

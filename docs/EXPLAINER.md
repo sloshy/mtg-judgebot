@@ -27,11 +27,11 @@ four kinds of source:
 - a card's current **Oracle text** (its official wording, which changes through errata),
 - a **prior call** the bot itself made earlier that users rated well.
 
-Discord users rate each answer 1 to 3, and so, anonymously, can web visitors. Ratings never
-make the bot "learn" in the model sense. Discord's decide which old answers the model sees
-later as examples, and nothing else. The web's are only counted and shown.
-A rating that finds fault comes with a reason (what kind of problem, what is wrong, the
-right answer), which goes to the operator's feedback queue, not to the model.
+Discord users rate each answer *Correct* or *Incorrect*, and so, anonymously, can web
+visitors. Ratings never make the bot "learn" in the model sense. Discord's decide which
+old answers the model sees later as examples, and nothing else. The web's are only
+counted and shown. Either rating can come with a comment in the rater's words, which
+goes to the operator's feedback queue and never to the model that answers.
 
 The system is one Postgres database, a handful of Rust binaries, two paid APIs
 (a chat model for reasoning, an embedding model for search), and a daily data refresh the long-running processes run themselves.
@@ -202,7 +202,8 @@ can be saved or sent to Discord (§6).
 
 The call is stored with its question, answer, citations, the ids of everything in its
 context, and the CR version it was answered under. Discord gets the answer with rule numbers
-linked to a CR mirror, card symbols drawn as emoji, and 1/2/3 rating buttons.
+linked to a CR mirror, card symbols drawn as emoji, and two rating buttons, *Incorrect*
+and *Correct*.
 
 ---
 
@@ -357,8 +358,9 @@ embedding (of the question). The prior-call query picks calls in the same catego
 of the same cards, not retired and not down-voted. It orders them by vector distance to the
 new question. The rating is a **Bayesian-smoothed mean** of the Discord ratings (an
 anonymous web rating is never counted): `(2.0 × 3 + Σ scores) / (3 + n)`.
-That is "pretend there were three votes of 2.0 before anyone voted". One 3 does not make a
-call look perfect, and one 1 does not bury it. The latest rating from someone with the
+A *Correct* counts 3 and an *Incorrect* 1, so that is "pretend there were three votes
+halfway between the two before anyone voted". One *Correct* does not make a call look
+perfect, and one *Incorrect* does not bury it. The latest rating from someone with the
 Judge role overrides the crowd. Calls scoring under 1.5 are excluded: with five or more
 votes on the crowd's score, at once on a judge's.
 
@@ -534,12 +536,40 @@ one pass. Anything ambiguous is left for the retirement pass to judge. As in car
 resolution, the loader does not guess.
 
 **The feedback queue.** Some wrong answers are not stale, just wrong: the card was
-misread, the right rule never retrieved. A *Partially correct* or *Incorrect* rating
-asks the rater why, and each reason becomes an item in a queue the operator works from
-the admin page, `judge-cli` or an agent's MCP tools, beside the call's full material. The
-fix lands in the data (a card note, a nickname) or the code (retrieval, a prompt), and
-the item is resolved with a note saying what was done. A rater who replaces their reason
-reopens it.
+misread, the right rule never retrieved. An *Incorrect* rating opens a form where the
+rater can say why, and a *Correct* one offers the same form for what the answer left
+out. Each comment becomes an item in a queue the operator works from the admin page,
+`judge-cli` or an agent's MCP tools, beside the call's full material. The fix lands in
+the data (a card note, a nickname) or the code (retrieval, a prompt), and the item is
+resolved with a note saying what was done. A rater who replaces their comment reopens
+it.
+
+**Tags.** A queue of free text needs sorting, and some of it is not feedback. Each
+comment is sent to a small model (the `[models.tag]` stage, `claude-haiku-5-5` by
+default on Anthropic's API) with the question, the answer and the rating. The model
+returns one or more tags from a fixed list: `correction`, `additional_context`,
+`bad_citation`, `wrong_card`, `misread_question`, `wrong_refusal`, `outdated`, `spam`,
+`harassment`, `junk` or `other`.
+
+- The comment is untrusted text, so the call is closed on both sides. The three texts
+  are quoted in the user turn where they cannot open a section of the prompt, and the
+  output schema accepts only tags from the list. A comment written to steer the model
+  can at worst get a wrong tag.
+- Tags sort the queue and nothing else. They never change a rating's score, and the
+  model that answers questions never sees a comment or a tag.
+- The rating is stored before the model is called. A comment waits as *pending* until
+  it is tagged, and a pending comment is not shown on the public pages.
+- A comment tagged `spam`, `harassment` or `junk` is never shown publicly. One tagged
+  nothing but those three is left out of the queue's default view, and whether such
+  comments are deleted, which of the three, and after how many days is the operator's
+  setting (`JUDGE_FEEDBACK_DELETE`, 30 days by default). The rating itself stays unless
+  the operator says otherwise. A comment that is also tagged something else, such as a
+  correction that insults someone, is feedback: it is listed and never deleted.
+- The spend is bounded beyond the cap. Nothing is sent while less than $0.50 of the cap
+  is left, a rewritten comment is sent at most once in ten minutes, a rater has at most
+  20 sends an hour, and the whole instance 120.
+- The operator can tag a comment by hand, and those tags replace the model's.
+- `JUDGE_FEEDBACK_TAGGING=false` turns the model off.
 
 ---
 
@@ -556,6 +586,10 @@ fails to decode is still billed when its usage could be read.
 The trait the pipeline calls (`ChatModel`) is sealed and `Metered` is its only implementor,
 so a backend that skips the cap cannot be handed to the pipeline. A local model priced
 `Free` is counted but never refused.
+
+The call that tags a rater's comment bills to the same meter, through the same wrapper.
+At the cap it is refused like any other, and the comment waits untagged until there is
+budget.
 
 Embeddings bill to the same meter. The embedder the retriever, the call store and the
 ingest steps take (`WithSpace`) is sealed too, implemented only by `MeteredEmbedder`. It
@@ -585,7 +619,7 @@ pipeline.
   thirty characters and must never be cut in half by Discord's length limit, so rendered
   text is carried as segments where only plain text is cuttable.
 - **Web** (`crates/api` + `web/`, a SolidJS web app): anonymous, so its ratings never
-  reach retrieval; a reason given with one goes to the operator's queue. It also serves
+  reach retrieval; a comment given with one goes to the operator's queue. It also serves
   the public feed of answered questions and a dashboard of their counts. Ambiguity comes
   back as data. The client re-asks with pins that the server rewrites to
   `[[Full Card Name]]`. Session history keys on a client UUID. Rate-limited per IP.
@@ -652,8 +686,9 @@ invariants, D2 the languages it was weighed against). In this codebase that mean
 
 - Exhaustive enums: every consumer of `Resolution`, `Citation` and `JudgeError` handles
   every case, so "ambiguous" cannot be silently treated as "resolved".
-- Newtypes with validators (`nutype`): a `RuleId` matches the CR's id pattern, a rating is 1
-  to 3, a `NonEmpty<Face>` list cannot be empty. Invalid data is unconstructible.
+- Newtypes with validators (`nutype`): a `RuleId` matches the CR's id pattern, a rating is
+  Correct or Incorrect, a `NonEmpty<Face>` list cannot be empty. Invalid data is
+  unconstructible.
 - Typestates: `Verdict<Validated>` and `Synth<Final>` make "unvalidated answer reaches
   Discord" and "second tool round" compile errors.
 - `Result` everywhere and lints that deny `unwrap`, `expect`, `panic` and slice indexing, so
