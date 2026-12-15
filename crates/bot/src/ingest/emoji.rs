@@ -100,8 +100,12 @@ fn body(symbol: &str) -> Option<&str> {
 /// top-left corner, which at Discord's ~22 px display size shows as a smear
 /// against the edge; the translate puts them in the middle instead.
 fn draw(svg: &[u8], size: u32) -> Result<resvg::tiny_skia::Pixmap> {
-    let tree = resvg::usvg::Tree::from_data(svg, &resvg::usvg::Options::default())
-        .context("parsing the SVG")?;
+    let tree = resvg::usvg::Tree::from_data(
+        svg,
+        &resvg::usvg::Options::default(),
+        &resvg::usvg::Resolvers::default(),
+    )
+    .context("parsing the SVG")?;
     let source = tree.size();
     anyhow::ensure!(
         source.width() > 0.0 && source.height() > 0.0,
