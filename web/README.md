@@ -15,7 +15,13 @@ There are no accounts and no rating buttons here. Ratings are a Discord feature.
 npm ci
 npm run dev      # Vite on :5173, proxying /api to a local `cargo run -p judgebot -- --api --web` on :8787
 npm run build    # tsc + vite build → dist/
+npm run e2e      # the browser suite (e2e/, Playwright) on its own dev server, :5183;
+                 # once before it: npx playwright install chromium
 ```
+
+The browser suite answers every `/api` and `/admin/api` call itself
+(`e2e/helpers/test.ts`), so it needs no `judgebot`. `npm run e2e -- e2e/feed.spec.ts`
+runs one file. `scripts/check.sh e2e` is the same run as CI's.
 
 The page keeps a random client id in `sessionStorage`. Follow-up questions in one
 browser tab share a history (`web:<uuid>` thread ids on the server), and closing the tab

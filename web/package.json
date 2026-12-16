@@ -9,7 +9,9 @@
     "build": "tsc && vite build",
     "preview": "vite preview",
     "lint": "biome check .",
-    "fix": "biome check --write ."
+    "fix": "biome check --write .",
+    "check:e2e": "tsc -p tsconfig.e2e.json",
+    "e2e": "playwright test"
   },
   "dependencies": {
     "@fontsource-variable/figtree": "5.3.1",
@@ -17,6 +19,8 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.10",
+    "@playwright/test": "1.66.0",
+    "@types/node": "^26.6.12",
     "typescript": "^7.0.2",
     "vite": "^8.4.2",
     "vite-plugin-solid": "^2.11.17"

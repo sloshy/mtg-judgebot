@@ -2,8 +2,9 @@
 # The CI gates on the tip of each ref being pushed (scripts/check.sh --at
 # <sha>), whatever the working tree holds. Only what pre-commit leaves out
 # runs (--since the remote's sha): the tests and the .sqlx check when Rust
-# changed, which need Postgres up (`docker compose up -d db`). A new branch,
-# or a remote commit
+# changed, which need Postgres up (`docker compose up -d db`), and the browser
+# suite when web/ changed, which needs Playwright's Chromium (`npx --prefix web
+# playwright install chromium`). A new branch, or a remote commit
 # this clone lacks (fetch first), gets every group. Skip once with
 # `git push --no-verify`.
 #

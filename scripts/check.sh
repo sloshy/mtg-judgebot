@@ -7,8 +7,9 @@
 #   scripts/check.sh --at <rev> --staged     the groups the index touches
 #   scripts/check.sh --at <rev> --since <base>
 #                                            sqlx and test if <base>..<rev>
-#                                            touches Rust, and lint; every
-#                                            group if the gates changed
+#                                            touches Rust, e2e if it touches
+#                                            web/, and lint; every group if
+#                                            the gates changed
 #
 # With no groups, every group runs. The hooks use --at: pre-commit checks the
 # staged tree (`git write-tree`), pre-push the tip of each ref being pushed,
@@ -23,7 +24,13 @@
 #          then on the libraries and binaries alone (the features that ship)
 #   sqlx   migrations applied, then the committed .sqlx data matches the SQL
 #   test   cargo test --workspace
-#   web    Biome (web/ and judge-config's page), then tsc + vite build
+#   web    Biome (web/ and judge-config's page), tsc over the browser
+#          suite's specs, then tsc + vite build
+#   e2e    the browser suite (web/e2e, Playwright): the page on Vite's dev
+#          server in Chromium, every backend call answered by the specs. It
+#          needs no judgebot and no database, serves on 127.0.0.1:5183
+#          (E2E_PORT; 5184 under --at), and needs the browser installed once:
+#          `npx --prefix web playwright install chromium`
 #   site   Biome, astro check, the build, lychee over its internal links
 #   lint   cargo deny, cargo machete, taplo, typos, shellcheck, actionlint,
 #          hadolint, the icon's copies, pg_dump's major vs the db image's,
@@ -40,7 +47,7 @@ set -uo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root" || exit 1
 
-ALL_GROUPS=(rust sqlx test web site lint)
+ALL_GROUPS=(rust sqlx test web e2e site lint)
 failed=()
 
 bold() { printf '\033[1m%s\033[0m\n' "$*"; }
@@ -131,6 +138,9 @@ run_at() {
   fi
 
   database_url "$root"
+  # The browser suite's server, off the port a run in the checkout itself
+  # uses (5183), so a hook and `scripts/check.sh e2e` can run at once.
+  export E2E_PORT="${E2E_PORT:-5184}"
   # One target dir: dependencies are built once for both trees.
   CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/target}" "$wt/scripts/check.sh" "$@"
 }
@@ -164,11 +174,14 @@ if [ "${1:-}" = "--at" ]; then
     changed="$(git diff --name-only --no-renames "$2" "$rev")" || exit 1
     tests=0
     all=0
+    e2e=0
     while IFS= read -r path; do
       case "$path" in
         # Read by tests at run time, not compiled in: gold.rs loads the gold
         # set, roles.rs holds the judgebot service's command line to its own.
         eval/* | docker-compose.yml) tests=1 ;;
+        # The page the browser suite drives, and the suite.
+        web/*) e2e=1 ;;
         # The gates themselves, the tool versions they run (lychee is site's)
         # and CI's calls to them.
         scripts/check.sh | scripts/tools.sh | .github/workflows/*) all=1 ;;
@@ -180,13 +193,24 @@ if [ "${1:-}" = "--at" ]; then
     else
       # rust, web and site already ran in pre-commit on each commit's own
       # staged tree (not on rebased or --no-verify ones; CI covers those), so a push only adds what pre-commit leaves out: sqlx and
-      # test (when Rust changed) and lint. CI still runs everything.
+      # test (when Rust changed), the browser suite (when web/ changed) and
+      # lint. CI still runs everything.
       while IFS= read -r g; do
         case "$g" in
           rust) groups+=(sqlx test) ;;
           lint) groups+=(lint) ;;
         esac
       done < <(groups_for <<< "$changed")
+      if [ $e2e = 1 ]; then groups+=(e2e); fi
+    fi
+    # <rev> runs its own check.sh (run_at), and one from before the browser
+    # suite refuses the group by name: a push of an older ref leaves it out.
+    if ! git cat-file -e "$rev:web/playwright.config.ts" 2> /dev/null; then
+      kept=()
+      for g in "${groups[@]}"; do
+        if [ "$g" != e2e ]; then kept+=("$g"); fi
+      done
+      groups=("${kept[@]}")
     fi
     set -- "${groups[@]}"
   fi
@@ -301,7 +325,16 @@ group_web() {
   fi
   step "web: biome" npm --prefix web run --silent lint
   step "judge-config page: biome" web/node_modules/.bin/biome check crates/configure/ui
+  step "web: tsc (browser suite)" npm --prefix web run --silent check:e2e
   step "web: tsc + build" npm --prefix web run --silent build
+}
+
+group_e2e() {
+  if ! need_node_modules web; then
+    failed+=("e2e (no node_modules)")
+    return
+  fi
+  step "web: browser suite" npm --prefix web run --silent e2e
 }
 
 group_site() {
@@ -501,7 +534,7 @@ else
 fi
 for g in "${groups[@]}"; do
   case "$g" in
-    rust | sqlx | test | web | site | lint) ;;
+    rust | sqlx | test | web | e2e | site | lint) ;;
     *)
       echo "unknown group: $g (one of: ${ALL_GROUPS[*]})" >&2
       exit 2

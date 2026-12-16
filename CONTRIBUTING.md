@@ -44,7 +44,8 @@ published only from a tree that passes them. `scripts/check.sh` runs the same ga
 locally, and git hooks run it for you:
 
 ```sh
-scripts/dev-setup.sh      # once per clone: the pinned linters, npm ci in web/ and site/, the hooks
+scripts/dev-setup.sh      # once per clone: the pinned linters, npm ci in web/ and site/,
+                          # Chromium for the browser suite, the hooks
 ```
 
 Both hooks check exactly what is being committed or pushed, not your working tree. An
@@ -59,7 +60,8 @@ The `.sqlx` check migrates a throwaway `judgebot_check` database on your server,
 your development one.
 
 - **pre-commit** checks the staged tree. It runs formatting and clippy when Rust or
-  compiled-in data is staged, Biome and the build for `web/`, and Biome, `astro check`,
+  compiled-in data is staged, Biome, a type-check of the browser suite's specs and the
+  build for `web/`, and Biome, `astro check`,
   the build and a link check for the docs site. It always runs the repository lints:
   `cargo deny` (against the advisory database already fetched, so it works offline),
   `cargo machete`, `taplo`, `typos`, `shellcheck`, `actionlint`, `hadolint`, a check
@@ -70,7 +72,8 @@ your development one.
   runs the repository lints, and, when Rust, compiled-in data, `eval/` or the compose
   file changed, `cargo test`, the migrations and the `.sqlx` freshness check
   (fmt, clippy, web and site already ran at commit). These need the database up
-  (`docker compose up -d db`) and `sqlx-cli`. On a host whose `.env` names a database that
+  (`docker compose up -d db`) and `sqlx-cli`. When `web/` changed it runs the web page's
+  browser suite, which needs neither (below). On a host whose `.env` names a database that
   serves an instance, `git config judgebot.scratchdb true` makes the hook start a
   throwaway Postgres container for them instead (`scripts/with-scratch-db.sh`, which
   also wraps any command: `scripts/with-scratch-db.sh scripts/check.sh test`). A change to `scripts/check.sh`,
@@ -83,7 +86,15 @@ your development one.
 Other ways to run the gates and linters:
 
 - `scripts/check.sh rust test` runs chosen groups on the working tree (any of `rust sqlx
-  test web site lint`). `scripts/check.sh --at <rev>` runs them on a commit.
+  test web e2e site lint`). `scripts/check.sh --at <rev>` runs them on a commit.
+- `e2e` is the web page's browser suite (`web/e2e`, Playwright). It starts Vite's dev
+  server on `127.0.0.1:5183` (`E2E_PORT` moves it; the hooks use 5184) and drives the page
+  in Chromium. The
+  specs answer every `/api` and `/admin/api` call with synthetic data, so it needs no
+  `judgebot` and no database, and a request no spec answers fails the test.
+  `npm --prefix web run e2e -- e2e/feed.spec.ts` runs one file, and `-- --ui` opens
+  Playwright's runner. A failed test leaves a trace under `web/test-results/`. After a
+  bump of `@playwright/test`, run `npx --prefix web playwright install chromium` again.
 - `sqlx` and `test` wait for any other `sqlx` or `test` run on the same Postgres server.
   `#[sqlx::test]` names its throwaway databases after each test's path, so two `cargo
   test` runs on one server at once break each other: while a hook may be testing, run

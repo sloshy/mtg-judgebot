@@ -131,7 +131,7 @@ wide, on a splash page *and* a docs page. Read positions out of
 
 CI is `.github/workflows/ci.yml`: fmt, clippy twice (every target, the dev-only stub
 locale unified in; then the libraries and binaries alone, the features that ship), `.sqlx` freshness, tests on a pgvector
-container started by a step (after a Docker Hub login, when the secrets exist), web and site builds, compose parse. It also runs Biome over `web/` and `site/`
+container started by a step (after a Docker Hub login, when the secrets exist), web and site builds, the web page's browser suite, compose parse. It also runs Biome over `web/` and `site/`
 (`biome.json` at the root, `.astro` files left to `astro check`), `astro check`, and
 lychee over the built site's internal links. A `lint` job runs `cargo deny check`
 (`deny.toml`), `cargo machete`, `taplo fmt --check` (`.taplo.toml`, which leaves out
@@ -151,7 +151,7 @@ which must match, and its `## [X.Y.Z]` changelog heading). Every tool's config r
 ignore is there. `publish-image.yml` calls it before it
 builds.
 
-`scripts/check.sh` is those gates locally, in groups (`rust sqlx test web site lint`).
+`scripts/check.sh` is those gates locally, in groups (`rust sqlx test web e2e site lint`).
 Every CI job but the compose parse runs it, so local and CI cannot drift. The linters'
 versions live only in `scripts/tools.sh`, which downloads them into `.tools/`. The git
 hooks in `scripts/hooks/` are enabled by `scripts/dev-setup.sh` (`core.hooksPath`). Both
@@ -166,13 +166,37 @@ alone, so two suites on one cluster drop each other's databases mid-run.
   included, plus `lint`.
 - pre-push checks the tip of each pushed ref against the remote's sha (`--since`). It
   runs only what pre-commit leaves out: `sqlx` and `test` when Rust, `eval/` or
-  `docker-compose.yml` changed (so Postgres must be up), and `lint`. `rust`, `web`
+  `docker-compose.yml` changed (so Postgres must be up), `e2e` when `web/` changed,
+  and `lint`. `rust`, `web`
   and `site` already ran on each commit's staged tree. A change to the gates
   (`check.sh`, `tools.sh`, workflows), a new branch or an unfetched remote sha gets
   every group.
 
 The hooks run on Claude's commits too. Don't bypass them with `--no-verify`. Fix the
 failure instead.
+
+**The web page's browser suite** is `web/e2e` (Playwright, the `e2e` group, `npm --prefix
+web run e2e`). It runs the page on Vite's dev server (`127.0.0.1:5183`, `E2E_PORT`) in
+Chromium. `cargo test` cannot see a signal or an effect, so every change to how the page
+behaves gets a spec here.
+
+- Every spec imports `test` from `web/e2e/helpers/test.ts`, whose `api` fixture answers
+  `/api` and `/admin/api`. A request no spec answered fails the test, and requests to any
+  other origin are refused, so the suite needs no `judgebot`, no database and no network.
+- The data is synthetic and typed by the page's own clients (`web/e2e/helpers/data.ts`
+  over `web/src/api.ts` and `web/src/admin/api.ts`): a changed reply shape fails
+  `npm --prefix web run check:e2e`, which the `web` group runs.
+- A spec covers a change of state, not that something is visible: a slow answer landing
+  after the visitor moved on, a failed load, where the focus goes, Back and Forward.
+  Hold an answer back with `gate()`, and call `settle(page, api)` before asserting that
+  something did *not* happen.
+- A spec names a button, a heading or a notice by its catalog entry (`en` in
+  `web/src/messages.ts` and `web/src/admin/messages.ts`), not by a copy of the words.
+  Where it checks what a message says with given values (a count, a date), the words
+  are written out.
+- The suite's server has no hot reload (`E2E_SERVER` in `web/vite.config.ts`), so a file
+  saved during a run does not reload a page under a test. A hook's run uses port 5184,
+  so it does not collide with a run in the checkout.
 
 **No Discord library** (D43; serenity is gone, and with it rustls 0.22 and every
 `deny.toml` ignore). `discord::wire` is Discord's JSON as our types: only the fields

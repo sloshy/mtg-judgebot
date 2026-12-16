@@ -4,7 +4,7 @@ name: CI
 # warning-free clippy over every target, the offline sqlx build, the committed
 # .sqlx data in sync with the SQL, the whole test suite against a pgvector
 # Postgres, the web page's and the docs site's lint, type-check and build, the
-# docs' internal links, and the repository lints (dependency policy, unused
+# web page's browser suite, the docs' internal links, and the repository lints (dependency policy, unused
 # dependencies, TOML format, spelling, shell, workflows, Dockerfile). Runs on every pull
 # request; publish-image.yml calls it before it builds, so an image is never
 # published from a tree that fails here.
@@ -125,6 +125,35 @@ jobs:
           key: tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/tools.sh') }}
       # Biome (biome.json at the root), then tsc + vite build.
       - run: scripts/check.sh web
+
+  e2e:
+    name: Web page (browser suite)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm --prefix web ci
+      # The Chromium build this Playwright version drives, with the system
+      # libraries it needs.
+      - run: npx --prefix web playwright install --with-deps chromium
+      - uses: actions/cache@v6
+        with:
+          path: .tools
+          key: tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/tools.sh') }}
+      # web/e2e against Vite's dev server; the specs answer every /api and
+      # /admin/api call, so there is no judgebot and no database here.
+      - run: scripts/check.sh e2e
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: e2e-traces
+          path: web/test-results
+          retention-days: 7
 
   docs:
     name: Docs site (biome, astro check, build, links)

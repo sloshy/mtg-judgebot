@@ -1,2 +1,5 @@
 node_modules
 dist/
+# The browser suite's traces and report (npm run e2e).
+test-results/
+playwright-report/

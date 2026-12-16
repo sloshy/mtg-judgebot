@@ -4,6 +4,9 @@ target
 eval/runs
 web/node_modules
 web/dist
+web/e2e
+web/test-results
+web/playwright-report
 site
 .claude
 .mcp.json
