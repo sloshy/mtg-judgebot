@@ -8,6 +8,7 @@ import {
   flush,
   Match,
   onCleanup,
+  onSettled,
   Show,
   Switch,
 } from "solid-js";
@@ -204,6 +205,30 @@ export default function App() {
   }
 
   createEffect(draft, () => fit());
+
+  // A browser that comes back to the page by a full load (Back from another
+  // site, a restored tab) puts the text back in the box itself, with no
+  // input event: take it as the draft, or the next update of the box would
+  // write the empty draft over it. It does so a moment after the document
+  // is parsed and says nothing, so look each frame until the page has
+  // loaded, and once more when it is shown.
+  onSettled(() => {
+    const adopt = () => {
+      const restored = box?.value ?? "";
+      if (restored !== "") setDraft((had) => (had === "" ? restored : had));
+    };
+    let frame = 0;
+    const look = () => {
+      adopt();
+      if (document.readyState !== "complete") frame = requestAnimationFrame(look);
+    };
+    look();
+    window.addEventListener("pageshow", adopt);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener("pageshow", adopt);
+    };
+  });
 
   // Links between the page's own routes move without a reload (`follow`).
   document.addEventListener("click", follow);

@@ -522,6 +522,58 @@ test.describe("a browser language the page has no catalog for", () => {
   });
 });
 
+test("text the browser puts back in the box after Back is the draft", async ({ page, api }) => {
+  api.post("/api/judge", () => ok(answer({ answer: "Yes, it does." })));
+  api.get("/api/feed", () => ok(feedPage([entry()])));
+  api.get("/api/calls/a", () => ok(entry({ id: "a" })));
+  await page.goto("/");
+  await box(page).fill("Does lifelink stack?");
+  // Away by a full load and back: the browser restores the field itself,
+  // with no input event.
+  await page.goto("/calls/a");
+  await page.goBack();
+  await expect(box(page)).toHaveValue("Does lifelink stack?");
+  await expect(send(page)).toBeEnabled();
+
+  // It is still there after the page has drawn the box again.
+  await tabs(page).getByRole("link", { name: en.navFeed }).click();
+  await tabs(page).getByRole("link", { name: en.navAsk }).click();
+  await expect(box(page)).toHaveValue("Does lifelink stack?");
+  await box(page).press("Enter");
+  await expect(exchanges(page).getByText("Yes, it does.")).toBeVisible();
+  expect(api.requests("POST", "/api/judge")[0]?.body).toMatchObject({
+    question: "Does lifelink stack?",
+  });
+});
+
+test("restored text is the draft before a slow page has finished loading", async ({
+  page,
+  api,
+}) => {
+  api.get("/api/feed", () => ok(feedPage([entry()])));
+  api.get("/api/calls/a", () => ok(entry({ id: "a" })));
+  await page.goto("/");
+  await box(page).fill("Does lifelink stack?");
+  await page.goto("/calls/a");
+  // The page's icon is held back, so `load` and `pageshow` wait for it.
+  const icon = gate();
+  await page.route("**/favicon.png", async (route) => {
+    await icon.wait;
+    await route.continue().catch(() => {});
+  });
+  await page.goBack({ waitUntil: "commit" });
+  await expect(box(page)).toHaveValue("Does lifelink stack?");
+  await expect(send(page)).toBeEnabled();
+  await tabs(page).getByRole("link", { name: en.navFeed }).click();
+  await tabs(page).getByRole("link", { name: en.navAsk }).click();
+  await expect(box(page)).toHaveValue("Does lifelink stack?");
+  expect(await page.evaluate(() => document.readyState)).not.toBe("complete");
+  icon.open();
+  await expect.poll(() => page.evaluate(() => document.readyState)).toBe("complete");
+  await expect(box(page)).toHaveValue("Does lifelink stack?");
+  await expect(send(page)).toBeEnabled();
+});
+
 test("the conversation and the draft survive a visit to the feed", async ({ page, api }) => {
   api.post("/api/judge", () => ok(answer({ answer: "Yes, it does." })));
   api.get("/api/feed", () => ok(feedPage([entry({ question: "A question on the feed" })])));

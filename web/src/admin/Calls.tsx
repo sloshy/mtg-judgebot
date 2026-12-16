@@ -102,6 +102,14 @@ function Filters(props: { ctx: AdminContext; filter: AdminCallFilter; models: st
     const v = form?.elements.namedItem(name);
     return v instanceof HTMLInputElement || v instanceof HTMLSelectElement ? v.value.trim() : "";
   };
+  // The models to offer: the ones a page of calls named, and the address's
+  // own when none has. One list under one `<For>`, so that model's option is
+  // the same element before and after the page arrives, and the select keeps
+  // it chosen.
+  const models = () => {
+    const chosen = props.filter.model;
+    return chosen && !props.models.includes(chosen) ? [...props.models, chosen] : props.models;
+  };
   return (
     <form
       ref={form}
@@ -159,10 +167,7 @@ function Filters(props: { ctx: AdminContext; filter: AdminCallFilter; models: st
         <span>{m().filterModel}</span>
         <select name="model" value={props.filter.model ?? ""}>
           <option value="">{m().any}</option>
-          <For each={props.models}>{(model) => <option value={model}>{model}</option>}</For>
-          <Show when={props.filter.model && !props.models.includes(props.filter.model)}>
-            <option value={props.filter.model}>{props.filter.model}</option>
-          </Show>
+          <For each={models()}>{(model) => <option value={model}>{model}</option>}</For>
         </select>
       </label>
       <label class="admin-field">

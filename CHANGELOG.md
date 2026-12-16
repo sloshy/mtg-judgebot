@@ -186,6 +186,12 @@ admin API, the MCP tools and `judge-cli` change. Read **Upgrading** before deplo
   the multi-faced category's always-included sections pointed at Saga cards for
   Adventurer cards and had none for meld. The list follows the new numbers. It reaches
   the database at the first refresh after the upgrade.
+- **The admin calls list keeps the model a link chose.** Opening a link to the list
+  filtered by model showed *Any* in the model filter once the list had loaded, so the
+  next *Filter* dropped the model.
+- **The question box keeps text the browser restores.** Coming back to the page with
+  Back after a full page load, the browser put the unsent question back in the box,
+  but the page did not know: *Ask the judge* stayed disabled until a key was pressed.
 - **Keeping an earlier web rating returns the focus.** After *Keep*, the keyboard focus
   was lost to the page; it now goes back to the rating button that was pressed.
 

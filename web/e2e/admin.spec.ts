@@ -186,10 +186,6 @@ test.describe("calls", () => {
     page,
     api,
   }) => {
-    // The first page of calls names the models, and the select then loses the
-    // one the address chose. Fixed after the move to Solid 2 (#59), whose
-    // select keeps a value until its option arrives.
-    test.fail();
     const slow = gate();
     api.get("/admin/api/calls", async () => {
       await slow.wait;
@@ -208,6 +204,51 @@ test.describe("calls", () => {
       "model-a",
       "model-b",
     ]);
+  });
+
+  test("the model filter shows the address's model, whatever the list offers", async ({
+    page,
+    api,
+  }) => {
+    let failing = false;
+    api.get("/admin/api/calls", () =>
+      failing ? refusal(503, "Down for an upgrade.") : ok(callsPage([callRow()])),
+    );
+    // A model no page of calls names: offered all the same, and kept on Back.
+    await page.goto(`/admin?model=model-z#token=${ADMIN_TOKEN}`);
+    await expect(rows(page)).toHaveCount(1);
+    await expect(field(page, admin.filterModel)).toHaveValue("model-z");
+    await page.getByRole("link", { name: admin.clearFilters }).click();
+    await expect(field(page, admin.filterModel)).toHaveValue("");
+    await expect(field(page, admin.filterModel).locator("option")).toHaveText([
+      admin.any,
+      "model-a",
+      "model-b",
+    ]);
+    await page.goBack();
+    await expect(page).toHaveURL("/admin?model=model-z");
+    await expect(field(page, admin.filterModel)).toHaveValue("model-z");
+    await page.goForward();
+    await expect(field(page, admin.filterModel)).toHaveValue("");
+
+    // Another model chosen and applied, then Back to the first.
+    await field(page, admin.filterModel).selectOption("model-a");
+    await page.getByRole("button", { name: admin.applyFilters }).click();
+    await expect(page).toHaveURL("/admin?model=model-a");
+    await page.goBack();
+    await page.goBack();
+    await expect(page).toHaveURL("/admin?model=model-z");
+    await expect(field(page, admin.filterModel)).toHaveValue("model-z");
+
+    // No page of calls could be read at all: the address's model is still shown.
+    failing = true;
+    await page.goto("/admin?model=model-b");
+    await expect(page.getByRole("alert")).toContainText("Down for an upgrade.");
+    await expect(field(page, admin.filterModel)).toHaveValue("model-b");
+    await page.getByRole("link", { name: admin.clearFilters }).click();
+    await expect(field(page, admin.filterModel)).toHaveValue("");
+    await page.goBack();
+    await expect(field(page, admin.filterModel)).toHaveValue("model-b");
   });
 
   test("a filter chosen while older calls load drops them and frees the button", async ({
