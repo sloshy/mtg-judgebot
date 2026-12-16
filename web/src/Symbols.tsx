@@ -12,7 +12,7 @@
 // crates/bot/src/discord/mana.rs: the same spellings resolve on both surfaces,
 // and the same unresolvable text is left alone.
 
-import { createSignal, Show } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
 
 import { SYMBOLS, type SymbolInfo } from "./symbolTable";
 
@@ -108,13 +108,14 @@ function lookup(body: string): SymbolInfo | undefined {
  * every later update of the surrounding text.
  */
 function CardSymbol(props: { body: string; info: SymbolInfo }) {
-  const [failed, setFailed] = createSignal(false);
+  // Which image failed, so another symbol drawn in this place tries its own.
+  const [failed, setFailed] = createSignal<string | null>(null);
   const literal = () => `{${props.body}}`;
   // <Show>, not a ternary: a component body runs once, so a ternary there
   // would be evaluated before the image ever had a chance to fail.
   return (
     <Show
-      when={failed()}
+      when={failed() === props.info.file}
       fallback={
         <img
           class={props.info.flat ? "mana mana-flat" : "mana"}
@@ -125,7 +126,7 @@ function CardSymbol(props: { body: string; info: SymbolInfo }) {
           title={literal()}
           decoding="async"
           referrerpolicy="no-referrer"
-          onError={() => setFailed(true)}
+          onError={() => setFailed(props.info.file)}
         />
       }
     >
@@ -137,14 +138,23 @@ function CardSymbol(props: { body: string; info: SymbolInfo }) {
 /** `text` with its card symbols drawn. Safe for untrusted text: every piece
  * is rendered as a JSX child or an attribute, never as HTML. */
 export default function Symbols(props: { text: string }) {
-  // A plain map, not <For>: the pieces are wholly derived from `props.text`
-  // and none of them is independently reactive, so a keyed list would rebuild
-  // every piece on each change and pay for a reactive node per symbol.
+  // By position: a new text is a list of new pieces, and each place draws
+  // whichever piece is there now.
   return (
-    <>
-      {split(props.text).map((piece) =>
-        piece.kind === "symbol" ? <CardSymbol body={piece.body} info={piece.info} /> : piece.text,
+    <For each={split(props.text)} keyed={false}>
+      {(piece) => (
+        <Show when={symbolOf(piece())} fallback={textOf(piece())}>
+          {(symbol) => <CardSymbol body={symbol().body} info={symbol().info} />}
+        </Show>
       )}
-    </>
+    </For>
   );
+}
+
+function symbolOf(piece: Piece): Extract<Piece, { kind: "symbol" }> | undefined {
+  return piece.kind === "symbol" ? piece : undefined;
+}
+
+function textOf(piece: Piece): string {
+  return piece.kind === "text" ? piece.text : "";
 }

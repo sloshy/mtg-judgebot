@@ -360,6 +360,30 @@ test.describe("replies", () => {
     expect(sent(requests[1]).reply_to).toBeUndefined();
   });
 
+  test("the reply moves from one answer to another, symbols and all", async ({ page, api }) => {
+    let calls = 0;
+    api.post("/api/judge", () => {
+      calls += 1;
+      return ok(
+        answer({ answer: "Pay **{2}{W}** for `702.15b`.", call: `call-${calls}`, depth: 1 }),
+      );
+    });
+    await page.goto("/");
+    await ask(page, "Is {W}{U} two mana or {2}?");
+    await expect(exchanges(page).nth(0).locator(".answer-text strong")).toHaveText("{2}{W}");
+    await expect(exchanges(page).nth(0).locator(".answer-text code")).toHaveText("702.15b");
+    await ask(page, "{T}: add {G}, or {R}?");
+    await expect(exchanges(page).nth(1).locator(".answer-text strong")).toHaveText("{2}{W}");
+
+    const strip = page.locator(".composer-reply-text");
+    await exchanges(page).nth(0).getByRole("button", { name: en.reply }).click();
+    await expect(strip).toHaveText(en.replyingTo("Is {W}{U} two mana or {2}?"));
+    await exchanges(page).nth(1).getByRole("button", { name: en.reply }).click();
+    await expect(strip).toHaveText(en.replyingTo("{T}: add {G}, or {R}?"));
+    await exchanges(page).nth(0).getByRole("button", { name: en.reply }).click();
+    await expect(strip).toHaveText(en.replyingTo("Is {W}{U} two mana or {2}?"));
+  });
+
   test("a reply started on the feed moves to the question box", async ({ page, api }) => {
     api.get("/api/feed", () =>
       ok(feedPage([entry({ id: "a", question: "Does lifelink stack?" })])),

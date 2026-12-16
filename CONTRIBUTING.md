@@ -60,8 +60,8 @@ The `.sqlx` check migrates a throwaway `judgebot_check` database on your server,
 your development one.
 
 - **pre-commit** checks the staged tree. It runs formatting and clippy when Rust or
-  compiled-in data is staged, Biome, a type-check of the browser suite's specs and the
-  build for `web/`, and Biome, `astro check`,
+  compiled-in data is staged, Biome, oxlint, a type-check of the browser suite's specs
+  and the build for `web/`, and Biome, `astro check`,
   the build and a link check for the docs site. It always runs the repository lints:
   `cargo deny` (against the advisory database already fetched, so it works offline),
   `cargo machete`, `taplo`, `typos`, `shellcheck`, `actionlint`, `hadolint`, a check
@@ -93,7 +93,9 @@ Other ways to run the gates and linters:
   specs answer every `/api` and `/admin/api` call with synthetic data, so it needs no
   `judgebot` and no database, and a request no spec answers fails the test.
   `npm --prefix web run e2e -- e2e/feed.spec.ts` runs one file, and `-- --ui` opens
-  Playwright's runner. A failed test leaves a trace under `web/test-results/`. After a
+  Playwright's runner. A failed test leaves a trace under `web/test-results/`. A test
+  also fails when the page prints one of Solid's development diagnostics or throws an
+  uncaught error. `web/CONVENTIONS.md` says how the page is written. After a
   bump of `@playwright/test`, run `npx --prefix web playwright install chromium` again.
 - `sqlx` and `test` wait for any other `sqlx` or `test` run on the same Postgres server.
   `#[sqlx::test]` names its throwaway databases after each test's path, so two `cargo

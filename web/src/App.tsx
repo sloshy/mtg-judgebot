@@ -130,7 +130,8 @@ export default function App() {
       setEntries((all) => {
         const entry = all[i];
         if (entry === undefined) return;
-        entry.pins = pins;
+        // `pins` is the entry's own with, after a pick, one more.
+        entry.pins.push(...pins.slice(entry.pins.length));
         entry.reply = null;
       });
     }

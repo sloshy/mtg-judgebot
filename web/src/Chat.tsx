@@ -41,7 +41,7 @@ export function PersonAvatar(props: { name: string | null; large?: boolean }) {
       aria-hidden="true"
     >
       <Show when={props.name} fallback={<PersonGlyph />}>
-        {(name) => Array.from(name())[0]?.toUpperCase()}
+        {(name) => <>{Array.from(name())[0]?.toUpperCase()}</>}
       </Show>
     </span>
   );
@@ -65,7 +65,7 @@ export function Message(props: {
   class?: string;
 }) {
   return (
-    <div class={`msg ${props.class ?? ""}`}>
+    <div class={["msg", props.class]}>
       <div class="msg-avatar">{props.avatar}</div>
       <p class="msg-head">
         <span class="msg-name">{props.name}</span>
@@ -131,7 +131,7 @@ export function Notice(props: {
   children: JSX.Element;
 }) {
   return (
-    <div class={`bubble bubble-bot notice notice-${props.tone}`} role={props.role}>
+    <div class={["bubble", "bubble-bot", "notice", `notice-${props.tone}`]} role={props.role}>
       <p class="notice-title">
         <ToneIcon tone={props.tone} />
         {props.title}

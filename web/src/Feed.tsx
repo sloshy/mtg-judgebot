@@ -137,7 +137,7 @@ function JudgeReply(props: {
 }) {
   // The counts as this page last knew them: a rating given here adds to
   // the web's.
-  const [ratings, setRatings] = createSignal(props.entry.ratings);
+  const [ratings, setRatings] = createSignal(() => props.entry.ratings);
   const isReply = () => props.entry.reply_to !== undefined;
   return (
     <BotMessage m={props.m}>
@@ -246,8 +246,11 @@ function Row(props: { m: Messages; entry: FeedEntry }) {
         <span class="row-facts">
           <span class="badge">{props.m.interfaceName[props.entry.interface]}</span>
           <time datetime={props.entry.asked_at}>{props.m.askedTime(props.entry.asked_at)}</time>
-          <span class={`row-confidence confidence-text-${props.entry.confidence}`}>
-            <span class={`confidence confidence-${props.entry.confidence}`} aria-hidden="true" />
+          <span class={["row-confidence", `confidence-text-${props.entry.confidence}`]}>
+            <span
+              class={["confidence", `confidence-${props.entry.confidence}`]}
+              aria-hidden="true"
+            />
             {props.m.confidenceTag(props.m.confidence[props.entry.confidence])}
           </span>
           <Show when={props.entry.retired}>
@@ -362,7 +365,10 @@ export function FeedPage(props: {
   // so an older page or another filter's page never lands on this one.
   let latest = 0;
 
-  async function load(cursor?: string) {
+  /** What a page of this feed is read with. */
+  const asking = () => ({ query: { ...props.query }, locale: props.locale, m: props.m });
+
+  async function load(by: ReturnType<typeof asking>, cursor?: string) {
     const mine = ++latest;
     if (cursor === undefined) {
       // A new query starts empty rather than under the last one's entries.
@@ -371,7 +377,7 @@ export function FeedPage(props: {
       setFailure(null);
     }
     setLoading(true);
-    const page = await fetchFeed({ ...props.query, cursor }, props.locale, props.m);
+    const page = await fetchFeed({ ...by.query, cursor }, by.locale, by.m);
     if (mine !== latest) return;
     setLoading(false);
     if (page.ok) {
@@ -386,8 +392,8 @@ export function FeedPage(props: {
   }
   // Each query is its own feed: start over when it changes.
   const first = createLoad(
-    () => ({ ...props.query, visit: visit() }),
-    () => load(),
+    () => ({ ...asking(), visit: visit() }),
+    (by) => load(by),
   );
 
   return (
@@ -479,7 +485,7 @@ export function FeedPage(props: {
               type="button"
               class="button-quiet"
               disabled={loading()}
-              onClick={() => void load(cursor())}
+              onClick={() => void load(asking(), cursor())}
             >
               {loading() ? props.m.loading : props.m.loadMore}
             </button>
@@ -516,8 +522,8 @@ function Conversation(props: { m: Messages; call: CallThread }) {
 /** `/calls/<id>`: one public call and its conversation, or why there is none. */
 export function CallPage(props: { m: Messages; locale: Locale | undefined; id: string }) {
   const call = createLoad(
-    () => props.id,
-    (id) => fetchCall(id, props.locale, props.m),
+    () => ({ id: props.id, locale: props.locale, m: props.m }),
+    (by) => fetchCall(by.id, by.locale, by.m),
   );
   return (
     <section class="page">

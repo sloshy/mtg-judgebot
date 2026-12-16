@@ -9,6 +9,7 @@
 // same line is left exactly as written.
 
 import type { JSX } from "@solidjs/web";
+import { For, Match, Switch } from "solid-js";
 
 import Symbols from "./Symbols";
 
@@ -78,29 +79,27 @@ export function spans(text: string): Span[] {
 
 /** `text` with its light Markdown and its card symbols drawn. */
 export default function Markdown(props: { text: string }): JSX.Element {
+  // By position, as Symbols draws its pieces.
   return (
-    <>
-      {spans(props.text).map((s) => {
-        switch (s.kind) {
-          case "strong":
-            return (
-              <strong>
-                <Symbols text={s.text} />
-              </strong>
-            );
-          case "em":
-            return (
-              <em>
-                <Symbols text={s.text} />
-              </em>
-            );
-          case "code":
-            // A rule number or a literal: no symbols inside.
-            return <code>{s.text}</code>;
-          default:
-            return <Symbols text={s.text} />;
-        }
-      })}
-    </>
+    <For each={spans(props.text)} keyed={false}>
+      {(span) => (
+        <Switch fallback={<Symbols text={span().text} />}>
+          <Match when={span().kind === "strong"}>
+            <strong>
+              <Symbols text={span().text} />
+            </strong>
+          </Match>
+          <Match when={span().kind === "em"}>
+            <em>
+              <Symbols text={span().text} />
+            </em>
+          </Match>
+          {/* A rule number or a literal: no symbols inside. */}
+          <Match when={span().kind === "code"}>
+            <code>{span().text}</code>
+          </Match>
+        </Switch>
+      )}
+    </For>
   );
 }

@@ -36,11 +36,12 @@ export interface StatsLinks {
 export function StatTiles(props: { items: { label: string; value: JSX.Element }[] }) {
   return (
     <ul class="stat-tiles">
-      <For each={props.items}>
+      {/* By label: the list is built anew for every report. */}
+      <For each={props.items} keyed={(item) => item.label}>
         {(item) => (
           <li class="stat-tile">
-            <span>{item.label}</span>
-            <strong>{item.value}</strong>
+            <span>{item().label}</span>
+            <strong>{item().value}</strong>
           </li>
         )}
       </For>
@@ -134,22 +135,25 @@ export function BarList(props: { m: Messages; items: BarItem[]; empty?: string }
       fallback={<p class="stats-empty">{props.empty ?? props.m.nothingYet}</p>}
     >
       <ul class="bar-list">
-        <For each={props.items}>
+        {/* By key: the list is built anew for every report. */}
+        <For each={props.items} keyed={(item) => item.key}>
           {(item) => (
             <li>
               <span class="bar-label">
-                {item.label}
-                <Show when={item.detail}>
+                {item().label}
+                <Show when={item().detail}>
                   {(d) => <Detail m={props.m} name={d().name} text={d().text} />}
                 </Show>
               </span>
               <span class="bar-value">
-                {props.m.count(item.n)}
-                <Show when={item.note}>{(note) => <span class="bar-note"> · {note()}</span>}</Show>
+                {props.m.count(item().n)}
+                <Show when={item().note}>
+                  {(note) => <span class="bar-note"> · {note()}</span>}
+                </Show>
               </span>
               <span class="bar-track" aria-hidden="true">
-                <Show when={item.n > 0}>
-                  <span class="bar-fill" style={{ width: `${(100 * item.n) / max()}%` }} />
+                <Show when={item().n > 0}>
+                  <span class="bar-fill" style={{ width: `${(100 * item().n) / max()}%` }} />
                 </Show>
               </span>
             </li>
@@ -263,7 +267,7 @@ export function QuestionsChart(props: { m: Messages; d: Dashboard; links: StatsL
                   <For each={segments()}>
                     {(seg, j) => (
                       <rect
-                        class={`chart-seg series-${seg.s}`}
+                        class={["chart-seg", `series-${seg.s}`]}
                         x={x()}
                         y={seg.y}
                         width={width()}
@@ -287,7 +291,7 @@ export function QuestionsChart(props: { m: Messages; d: Dashboard; links: StatsL
           {(s) => (
             <li>
               <a href={props.links.interface(s)}>
-                <span class={`chart-swatch series-${s}`} aria-hidden="true" />
+                <span class={["chart-swatch", `series-${s}`]} aria-hidden="true" />
                 {props.m.interfaceName[s]}
                 <span class="chart-legend-n">
                   {props.m.count(props.d.interfaces.find((i) => i.interface === s)?.questions ?? 0)}

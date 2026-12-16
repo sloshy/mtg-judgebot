@@ -36,8 +36,14 @@ export function DashboardPage(props: {
 }) {
   const m = () => props.m;
   const read = createLoad(
-    () => ({ ...props.route, visit: visit() }),
-    (r) =>
+    () => ({
+      route: { ...props.route },
+      models: props.models,
+      locale: props.locale,
+      m: props.m,
+      visit: visit(),
+    }),
+    ({ route: r, models, locale, m }) =>
       fetchStats(
         {
           days: r.from === undefined ? (r.days ?? DEFAULT_DAYS) : undefined,
@@ -45,10 +51,10 @@ export function DashboardPage(props: {
           to: r.to,
           interface: r.interface,
           user: r.user,
-          model: props.models ? r.model : undefined,
+          model: models ? r.model : undefined,
         },
-        props.locale,
-        m(),
+        locale,
+        m,
       ),
   );
   const report = () => succeeded(read());

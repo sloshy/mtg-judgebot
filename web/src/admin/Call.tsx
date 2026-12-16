@@ -16,8 +16,8 @@ import { askerText } from "./Calls";
 export function CallPage(props: { ctx: AdminContext; id: string }) {
   const m = () => props.ctx.m;
   const call = createLoad(
-    () => props.id,
-    (id) => fetchCall(id, props.ctx.token, m()),
+    () => ({ id: props.id, token: props.ctx.token, m: props.ctx.m }),
+    (by) => fetchCall(by.id, by.token, by.m),
   );
   return (
     <section class="page">

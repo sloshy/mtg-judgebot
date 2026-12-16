@@ -9,7 +9,8 @@ export default defineConfig({
   server: {
     // The suite's server serves the tree as it stood when the run began: a
     // file saved meanwhile would reload the page under a test.
-    ...(e2e ? { hmr: false, watch: null } : {}),
+    // Nor does it print the page's errors: some specs throw on purpose.
+    ...(e2e ? { hmr: false, watch: null, forwardConsole: false } : {}),
     fs: {
       // Vite's own list, less `**/.git/**`. The git hooks check a tree in a
       // worktree under .git/ (scripts/check.sh --at), where that pattern

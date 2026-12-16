@@ -1,6 +1,9 @@
 /* @refresh reload */
+// First of all: Solid's attribution engine, when a dev page asks for it,
+// has to be on before any signal exists.
+import "./dev-attribution";
 import { render } from "@solidjs/web";
-// First, so the chosen theme is on <html> before anything draws.
+// First of the page's own, so the chosen theme is on <html> before anything draws.
 import "./theme";
 import App from "./App";
 import { isAdminPath } from "./router";

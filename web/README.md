@@ -1,6 +1,6 @@
 # web
 
-The anonymous web front end: one SolidJS page, built with Vite and served by
+The anonymous web front end: one SolidJS 2 page, built with Vite and served by
 `judgebot --web` from `WEB_DIST`. The Docker image builds it into `/srv/web`, and the
 compose file passes `--api --web`. Without the flag the page is not served. It calls
 `POST /api/judge` and renders the conversation (`src/App.tsx`, `src/Chat.tsx`,
@@ -18,6 +18,9 @@ npm run build    # tsc + vite build → dist/
 npm run e2e      # the browser suite (e2e/, Playwright) on its own dev server, :5183;
                  # once before it: npx playwright install chromium
 ```
+
+`CONVENTIONS.md` is how the page is written (it is Solid 2). `npm run lint` runs Biome
+and oxlint with the Solid 2 rules.
 
 The browser suite answers every `/api` and `/admin/api` call itself
 (`e2e/helpers/test.ts`), so it needs no `judgebot`. `npm run e2e -- e2e/feed.spec.ts`

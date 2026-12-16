@@ -33,5 +33,27 @@
       "preset": "recommended"
     }
   },
-  "assist": { "actions": { "source": { "organizeImports": "on" } } }
+  "assist": { "actions": { "source": { "organizeImports": "on" } } },
+  "overrides": [
+    {
+      "includes": ["web/e2e/**", "!web/e2e/helpers/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "@playwright/test": {
+                    "importNames": ["test", "expect", "default", "*"],
+                    "message": "Import test and expect from ./helpers/test: its fixtures answer the page's backends and fail a test on a Solid diagnostic. Types still come from @playwright/test."
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
 }

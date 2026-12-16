@@ -24,8 +24,8 @@
 #          then on the libraries and binaries alone (the features that ship)
 #   sqlx   migrations applied, then the committed .sqlx data matches the SQL
 #   test   cargo test --workspace
-#   web    Biome (web/ and judge-config's page), tsc over the browser
-#          suite's specs, then tsc + vite build
+#   web    Biome (web/ and judge-config's page), oxlint with the Solid 2
+#          rules, tsc over the browser suite's specs, then tsc + vite build
 #   e2e    the browser suite (web/e2e, Playwright): the page on Vite's dev
 #          server in Chromium, every backend call answered by the specs. It
 #          needs no judgebot and no database, serves on 127.0.0.1:5183
@@ -323,7 +323,7 @@ group_web() {
     failed+=("web (no node_modules)")
     return
   fi
-  step "web: biome" npm --prefix web run --silent lint
+  step "web: biome, oxlint" npm --prefix web run --silent lint
   step "judge-config page: biome" web/node_modules/.bin/biome check crates/configure/ui
   step "web: tsc (browser suite)" npm --prefix web run --silent check:e2e
   step "web: tsc + build" npm --prefix web run --silent build

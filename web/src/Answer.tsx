@@ -119,7 +119,7 @@ export default function Answer(props: {
             <span class="attachments-title">{title()}</span>
             <span class="attachments-labels" aria-hidden="true">
               <For each={props.answer.citations}>
-                {(c) => <span class={`tag-${kindOf(c)}`}>{c.label}</span>}
+                {(c) => <span class={[`tag-${kindOf(c)}`]}>{c.label}</span>}
               </For>
             </span>
             <Chevron />
@@ -144,7 +144,7 @@ export default function Answer(props: {
         </p>
       </Show>
       <p class="msg-meta">
-        <span class={`confidence confidence-${props.answer.confidence}`} aria-hidden="true" />
+        <span class={["confidence", `confidence-${props.answer.confidence}`]} aria-hidden="true" />
         {props.m.answerMeta(
           props.m.confidence[props.answer.confidence],
           props.m.crDate(props.answer.cr_version),
@@ -161,7 +161,7 @@ function Citation(props: { m: Messages; citation: CitationView }) {
   const kind = () => kindOf(props.citation);
   return (
     <div class="citation">
-      <span class={`kind kind-${kind()}`}>
+      <span class={["kind", `kind-${kind()}`]}>
         <Switch>
           <Match when={kind() === "rule"}>{props.m.ruleBadge}</Match>
           <Match when={kind() === "oracle_text" || kind() === "legality"}>

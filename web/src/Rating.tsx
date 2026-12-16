@@ -152,7 +152,7 @@ export function RateAnswer(props: {
                 ref={(el) => {
                   buttons[score] = el;
                 }}
-                class={`chip rate-${score}`}
+                class={["chip", `rate-${score}`]}
                 aria-pressed={score === "correct" ? undefined : formFor(score) ? "true" : "false"}
                 aria-expanded={score === "correct" ? undefined : formFor(score) ? "true" : "false"}
                 aria-controls={score === "correct" ? undefined : `${id()}-form`}
@@ -233,7 +233,7 @@ export function RateAnswer(props: {
           >
             {(s) => (
               <>
-                <p class={`rate-status rate-status-${s().tone}`} role="status">
+                <p class={["rate-status", `rate-status-${s().tone}`]} role="status">
                   {s().message}
                 </p>
                 <Show when={s().comment}>

@@ -31,8 +31,8 @@ const LINKS: StatsLinks = {
 export function UsagePage(props: { ctx: AdminContext; filter: AdminUsageFilter }) {
   const m = () => props.ctx.m;
   const read = createLoad(
-    () => ({ ...props.filter }),
-    (f) => fetchUsage(f, props.ctx.token, m()),
+    () => ({ filter: { ...props.filter }, token: props.ctx.token, m: props.ctx.m }),
+    (by) => fetchUsage(by.filter, by.token, by.m),
   );
   const days = () =>
     props.filter.from === undefined ? (props.filter.days ?? DEFAULT_DAYS) : undefined;
@@ -513,14 +513,15 @@ function SpendChart(props: { ctx: AdminContext; usage: Usage }) {
     <figure class="admin-chart">
       <svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} role="img" aria-label={m().chartTitle}>
         <line class="admin-chart-axis" x1="0" x2={WIDTH} y1={HEIGHT - AXIS} y2={HEIGHT - AXIS} />
-        <For each={days()}>
+        {/* By day: the list is built anew for every report. */}
+        <For each={days()} keyed={(d) => d.day}>
           {(d, i) => (
-            <Show when={d.usd > 0}>
+            <Show when={d().usd > 0}>
               <path
                 class="admin-chart-bar"
-                d={barPath(i() * step() + 1, HEIGHT - AXIS, bar(), Math.max(height(d.usd), 2))}
+                d={barPath(i() * step() + 1, HEIGHT - AXIS, bar(), Math.max(height(d().usd), 2))}
               >
-                <title>{m().chartBar(m().day(d.day), m().usd(d.usd, false), d.calls)}</title>
+                <title>{m().chartBar(m().day(d().day), m().usd(d().usd, false), d().calls)}</title>
               </path>
             </Show>
           )}

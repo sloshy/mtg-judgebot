@@ -20,7 +20,10 @@ export function CallsPage(props: { ctx: AdminContext; filter: AdminCallFilter })
   const [loading, setLoading] = createSignal(false);
   let latest = 0;
 
-  async function load(cursor?: string) {
+  /** What a page of this list is read with. */
+  const asking = () => ({ filter: { ...props.filter }, token: props.ctx.token, m: props.ctx.m });
+
+  async function load(by: ReturnType<typeof asking>, cursor?: string) {
     const mine = ++latest;
     if (cursor === undefined) {
       setRows([]);
@@ -28,7 +31,7 @@ export function CallsPage(props: { ctx: AdminContext; filter: AdminCallFilter })
       setFailure(null);
     }
     setLoading(true);
-    const page = await fetchCalls(props.filter, cursor, props.ctx.token, m());
+    const page = await fetchCalls(by.filter, cursor, by.token, by.m);
     if (mine !== latest) return;
     setLoading(false);
     if (page.ok) {
@@ -40,10 +43,7 @@ export function CallsPage(props: { ctx: AdminContext; filter: AdminCallFilter })
       setFailure(page);
     }
   }
-  const first = createLoad(
-    () => ({ ...props.filter }),
-    () => load(),
-  );
+  const first = createLoad(asking, (by) => load(by));
 
   return (
     <section class="page">
@@ -82,7 +82,7 @@ export function CallsPage(props: { ctx: AdminContext; filter: AdminCallFilter })
               type="button"
               class="button-quiet"
               disabled={loading()}
-              onClick={() => void load(cursor())}
+              onClick={() => void load(asking(), cursor())}
             >
               {loading() ? m().loading : m().loadMore}
             </button>

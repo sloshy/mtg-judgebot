@@ -175,6 +175,14 @@ alone, so two suites on one cluster drop each other's databases mid-run.
 The hooks run on Claude's commits too. Don't bypass them with `--no-verify`. Fix the
 failure instead.
 
+**The web page is Solid 2** (`solid-js` 2.x, `@solidjs/web`), which is not Solid 1 and
+not React. `web/CONVENTIONS.md` is how it is written: read it, and the references it
+names in `web/node_modules/solid-js`, before changing `web/src`. A change there gets two
+reviews before its commit: the adversarial one, and the `solidjs-code-reviewer` agent
+(`.claude/agents/`), which checks it against those references and the conventions.
+`npm --prefix web run lint` is Biome, then oxlint with `eslint-plugin-solid`'s Solid 2
+preset, every rule an error.
+
 **The web page's browser suite** is `web/e2e` (Playwright, the `e2e` group, `npm --prefix
 web run e2e`). It runs the page on Vite's dev server (`127.0.0.1:5183`, `E2E_PORT`) in
 Chromium. `cargo test` cannot see a signal or an effect, so every change to how the page
@@ -186,6 +194,10 @@ behaves gets a spec here.
 - The data is synthetic and typed by the page's own clients (`web/e2e/helpers/data.ts`
   over `web/src/api.ts` and `web/src/admin/api.ts`): a changed reply shape fails
   `npm --prefix web run check:e2e`, which the `web` group runs.
+- The same fixture fails a test whose pages print a Solid development diagnostic
+  (`[CODE] …`) or throw an uncaught error (`web/e2e/helpers/diagnostics.ts`). Nothing
+  is allowlisted: fix the cause. `npm --prefix web run e2e:report` fails nothing and
+  counts what the suite printed, the advisory codes included.
 - A spec covers a change of state, not that something is visible: a slow answer landing
   after the visitor moved on, a failed load, where the focus goes, Back and Forward.
   Hold an answer back with `gate()`, and call `settle(page, api)` before asserting that

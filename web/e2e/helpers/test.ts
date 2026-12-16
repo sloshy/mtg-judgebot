@@ -7,8 +7,30 @@
 // Everything outside the page's own origin is refused: card symbols come
 // from Scryfall's CDN, and each then falls back to its literal `{W}`.
 
-import { test as base, expect, type Page, type Route } from "@playwright/test";
+import fs from "node:fs";
+import path from "node:path";
+import {
+  type BrowserContext,
+  test as base,
+  type ConsoleMessage,
+  expect,
+  type Page,
+  type Route,
+  type WebError,
+} from "@playwright/test";
 import { about } from "./data";
+import {
+  explain,
+  Findings,
+  footerCodeOf,
+  mode,
+  PAGE_ERROR,
+  REPORT_NAME,
+  type ReportRecord,
+  refuseAllowed,
+  solidCodeOf,
+  unexpected,
+} from "./diagnostics";
 
 export { expect };
 
@@ -143,7 +165,152 @@ function isBackend(url: URL): boolean {
   return url.pathname.startsWith("/api/") || url.pathname.startsWith("/admin/api/");
 }
 
-export const test = base.extend<{ api: Api }>({
+/** What a page sets to ask a dev build for Solid's attribution engine
+ * (web/src/dev-attribution.ts names the same one). */
+const ATTRIBUTION_FLAG = "__judgebotSolidAttribution";
+
+const MODE = mode();
+
+/** Runs in every page before its own scripts: asks for the attribution
+ * engine, and gives a diagnostic the runtime could not place (no `at` line:
+ * an effect's callback has no owner) a `via` line, the names of the functions
+ * that were running, innermost first. The dev build is not minified, so they
+ * are the source's own names. */
+function preparePage(flag: string): void {
+  (globalThis as Record<string, unknown>)[flag] = true;
+  const frameName = /^\s*at (?:async )?([^\s(]+)/;
+  // Solid's own frames around the page's code.
+  const runtime =
+    /^(?:(?:Object\.)?reportDiagnostic|emitFinding|devCheck|warnStrictReadUntracked|read|nodeValue|TargetShape\.\w+|Proxy\.\w+|Object\._effectFn|runEffect|runQueue|runTop|flush|GlobalQueue\.\w+|Queue\.\w+|finalizePureQueue|schedule|emitDiagnostic)$/;
+  for (const method of ["warn", "error"] as const) {
+    const original = console[method].bind(console);
+    console[method] = (...args: unknown[]): void => {
+      const [first] = args;
+      if (
+        typeof first === "string" &&
+        /^\[[A-Z][A-Z0-9_]*\] /.test(first) &&
+        !first.includes("\n  at ")
+      ) {
+        const names: string[] = [];
+        for (const line of (new Error().stack ?? "").split("\n").slice(2)) {
+          const name = frameName.exec(line)?.[1];
+          if (name === undefined || runtime.test(name) || name === names[names.length - 1])
+            continue;
+          names.push(name);
+          if (names.length === 8) break;
+        }
+        if (names.length > 0) args[0] = `${first}\n  via ${names.join(" ← ")}`;
+      }
+      original(...args);
+    };
+  }
+}
+
+/** Console types a Solid diagnostic arrives as. */
+const REPORTED: ReadonlySet<string> = new Set(["warning", "error"]);
+
+export interface Options {
+  /** Codes this test may report: a Solid code that would fail it, or
+   * `PAGE_ERROR`. For a test that provokes one on purpose. */
+  allowDiagnostics: readonly string[];
+}
+
+export interface Fixtures {
+  api: Api;
+  /** What the test's pages have reported so far. */
+  diagnostics: Findings;
+}
+
+export const test = base.extend<Options & Fixtures>({
+  allowDiagnostics: [[], { option: true }],
+
+  // Every page the test opens, in its own context or one it makes itself, is
+  // watched for Solid's development diagnostics and for uncaught errors. A
+  // code that is neither advisory nor allowed by the test fails it.
+  diagnostics: [
+    async ({ browser, context, allowDiagnostics }, use, testInfo) => {
+      const refused = refuseAllowed(allowDiagnostics);
+      if (refused !== undefined) throw new Error(refused);
+      const findings = new Findings();
+      const onConsole = (message: ConsoleMessage): void => {
+        if (!REPORTED.has(message.type())) return;
+        const text = message.text();
+        const code = solidCodeOf(text);
+        if (code !== undefined) {
+          findings.add(code, text);
+          return;
+        }
+        // A footer whose finding was never printed: thrown, and caught.
+        const thrown = footerCodeOf(text);
+        if (thrown !== undefined && findings.count(thrown) === 0) {
+          findings.add(thrown, `[${thrown}] thrown by Solid and caught on the page`);
+        }
+      };
+      const onError = (webError: WebError): void => {
+        const error = webError.error();
+        // A diagnostic the runtime throws keeps its own code.
+        findings.add(solidCodeOf(error.message) ?? PAGE_ERROR, error.stack ?? error.message);
+      };
+      const watched = new Set<BrowserContext>();
+      // A context opened mid-test gets its script asynchronously: the promise
+      // is settled at teardown, a failure ignored (the context was closed).
+      const preparing: Promise<unknown>[] = [];
+      const watch = (opened: BrowserContext): void => {
+        if (watched.has(opened)) return;
+        watched.add(opened);
+        opened.on("console", onConsole);
+        opened.on("weberror", onError);
+        if (opened !== context) preparing.push(opened.addInitScript(preparePage, ATTRIBUTION_FLAG));
+      };
+      await context.addInitScript(preparePage, ATTRIBUTION_FLAG);
+      watch(context);
+      browser.on("context", watch);
+      try {
+        await use(findings);
+      } finally {
+        browser.off("context", watch);
+        await Promise.all(preparing.map((promise) => promise.catch(() => {})));
+        // Console events arrive asynchronously: a round trip to each page
+        // lets the ones already sent land before the listeners go.
+        await Promise.all(
+          [...watched]
+            .flatMap((opened) => opened.pages())
+            .map((page) => page.evaluate(() => 0).catch(() => {})),
+        );
+        for (const opened of watched) {
+          opened.off("console", onConsole);
+          opened.off("weberror", onError);
+        }
+      }
+      if (testInfo.status === "skipped") return;
+      const all = findings.all();
+      if (MODE === "report") {
+        const record: ReportRecord = {
+          file: path.basename(testInfo.file),
+          title: testInfo.titlePath.slice(1).join(" › "),
+          allowed: allowDiagnostics,
+          codes: all,
+        };
+        fs.mkdirSync(testInfo.project.outputDir, { recursive: true });
+        fs.appendFileSync(
+          path.join(testInfo.project.outputDir, REPORT_NAME),
+          `${JSON.stringify(record)}\n`,
+        );
+        return;
+      }
+      const found = unexpected(all, allowDiagnostics);
+      if (found.length === 0) return;
+      const message = explain(found, findings);
+      // A test that already failed keeps its own error first.
+      if (testInfo.errors.length > 0) {
+        await testInfo.attach("solid-diagnostics", { body: message, contentType: "text/plain" });
+        return;
+      }
+      throw new Error(message);
+    },
+    { auto: true },
+  ],
+
   api: [
     async ({ context, baseURL }, use) => {
       const api = new Api();

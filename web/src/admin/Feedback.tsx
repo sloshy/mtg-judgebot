@@ -39,7 +39,10 @@ export function FeedbackPage(props: { ctx: AdminContext; filter: AdminQueueFilte
   const [loading, setLoading] = createSignal(false);
   let latest = 0;
 
-  async function load(cursor?: string) {
+  /** What a page of this queue is read with. */
+  const asking = () => ({ filter: { ...props.filter }, token: props.ctx.token, m: props.ctx.m });
+
+  async function load(by: ReturnType<typeof asking>, cursor?: string) {
     const mine = ++latest;
     if (cursor === undefined) {
       setItems([]);
@@ -47,7 +50,7 @@ export function FeedbackPage(props: { ctx: AdminContext; filter: AdminQueueFilte
       setFailure(null);
     }
     setLoading(true);
-    const page = await fetchQueue(props.filter, cursor, props.ctx.token, m());
+    const page = await fetchQueue(by.filter, cursor, by.token, by.m);
     if (mine !== latest) return;
     setLoading(false);
     if (page.ok) {
@@ -58,10 +61,7 @@ export function FeedbackPage(props: { ctx: AdminContext; filter: AdminQueueFilte
       setFailure(page);
     }
   }
-  const first = createLoad(
-    () => ({ ...props.filter }),
-    () => load(),
-  );
+  const first = createLoad(asking, (by) => load(by));
 
   return (
     <section class="page">
@@ -102,7 +102,7 @@ export function FeedbackPage(props: { ctx: AdminContext; filter: AdminQueueFilte
               type="button"
               class="button-quiet"
               disabled={loading()}
-              onClick={() => void load(cursor())}
+              onClick={() => void load(asking(), cursor())}
             >
               {loading() ? m().loading : m().loadMoreFeedback}
             </button>
@@ -203,7 +203,9 @@ function Row(props: { ctx: AdminContext; item: QueueItem }) {
         <PersonAvatar name={i().rater_name} />
         <span class="row-question">{i().question}</span>
         <span class="row-facts">
-          <span class={`tag-status tag-status-${i().status}`}>{m().statusName[i().status]}</span>
+          <span class={["tag-status", `tag-status-${i().status}`]}>
+            {m().statusName[i().status]}
+          </span>
           <Tags ctx={props.ctx} item={i()} />
           <span>{m().scoreName[i().score]}</span>
           <span>{m().raterName[i().rater_kind]}</span>
@@ -234,8 +236,8 @@ function Tags(props: { ctx: AdminContext; item: QueueItem }) {
 export function ItemPage(props: { ctx: AdminContext; id: string }) {
   const m = () => props.ctx.m;
   const read = createLoad(
-    () => props.id,
-    (id) => fetchItem(id, props.ctx.token, m()),
+    () => ({ id: props.id, token: props.ctx.token, m: props.ctx.m }),
+    (by) => fetchItem(by.id, by.token, by.m),
   );
   // Only onto the item it changed: a reply that lands once the page shows
   // another item is not that item's.
@@ -321,7 +323,9 @@ function Item(props: { ctx: AdminContext; view: ItemView; changed: (item: QueueI
         <dl class="admin-facts">
           <dt>{m().factStatus}</dt>
           <dd>
-            <span class={`tag-status tag-status-${i().status}`}>{m().statusName[i().status]}</span>
+            <span class={["tag-status", `tag-status-${i().status}`]}>
+              {m().statusName[i().status]}
+            </span>
           </dd>
           <dt>{m().factRating}</dt>
           <dd>{m().scoreName[i().score]}</dd>

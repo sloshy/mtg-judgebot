@@ -8,10 +8,11 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "lint": "biome check .",
+    "lint": "biome check . && node oxlint-preset.check.mjs && oxlint src",
     "fix": "biome check --write .",
     "check:e2e": "tsc -p tsconfig.e2e.json",
-    "e2e": "playwright test"
+    "e2e": "playwright test",
+    "e2e:report": "E2E_DIAGNOSTICS=report playwright test; node e2e/diagnostics-report.mjs --top 10"
   },
   "dependencies": {
     "@fontsource-variable/figtree": "5.3.1",
@@ -23,6 +24,8 @@
     "@playwright/test": "1.66.0",
     "@solidjs/vite-plugin": "^3.0.1",
     "@types/node": "^26.6.12",
+    "eslint-plugin-solid": "0.20.1",
+    "oxlint": "1.98.0",
     "typescript": "^7.0.2",
     "vite": "^8.4.2"
   }

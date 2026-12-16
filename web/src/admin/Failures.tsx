@@ -12,8 +12,8 @@ import { askerText } from "./Calls";
 export function FailuresPage(props: { ctx: AdminContext }) {
   const m = () => props.ctx.m;
   const read = createLoad(
-    () => true,
-    () => fetchFailures(props.ctx.token, m()),
+    () => ({ token: props.ctx.token, m: props.ctx.m }),
+    (by) => fetchFailures(by.token, by.m),
   );
   return (
     <section class="page">
