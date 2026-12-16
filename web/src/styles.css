@@ -2055,6 +2055,15 @@ code {
   font-weight: 600;
 }
 
+/* A report on screen while the one asked for after it is read. */
+.report {
+  display: contents;
+}
+
+.report.is-pending > * {
+  opacity: 0.55;
+}
+
 .stats-range {
   margin: 0;
   color: var(--muted);

@@ -10,7 +10,7 @@
 // Counts are Discord's: the web's are shown only when the reader asks for
 // them (webRatings.ts).
 
-import { createSignal, For, Match, onSettled, Show, Switch, useContext } from "solid-js";
+import { createSignal, For, flush, Match, onSettled, Show, Switch, useContext } from "solid-js";
 import {
   type FeedEntry,
   type PublicComment,
@@ -47,7 +47,11 @@ export function RateAnswer(props: {
   let replaceButton: HTMLButtonElement | undefined;
   /** The buttons, to give focus back to the one that opened the form. */
   const buttons: Partial<Record<Score, HTMLButtonElement>> = {};
-  const refocus = (score: Score) => queueMicrotask(() => buttons[score]?.focus());
+  const refocus = (score: Score) => {
+    // Disabled until the step just written is drawn.
+    flush();
+    buttons[score]?.focus();
+  };
 
   async function send(request: RateRequest) {
     const r = rater();
@@ -78,7 +82,8 @@ export function RateAnswer(props: {
           request,
           kept: props.m.rateKept(props.m.scoreName[earlier.score], earlier.commented),
         });
-        queueMicrotask(() => replaceButton?.focus());
+        flush();
+        replaceButton?.focus();
         return;
       }
       default:

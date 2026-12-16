@@ -1,20 +1,20 @@
-import { createMemo, createSignal, For, Match, Show, Switch, useContext } from "solid-js";
+import { createMemo, createSignal, Errored, For, Loading, Show, useContext } from "solid-js";
 import Answer from "./Answer";
 import {
   type CallThread,
   type FeedEntry,
   type FeedQuery,
-  failed,
   fetchCall,
   fetchFeed,
   type Interface,
-  succeeded,
 } from "./api";
-import { BotMessage, Message, Notice, PersonAvatar, Typing } from "./Chat";
+import { BotMessage, Message, PersonAvatar } from "./Chat";
 import { ViewSwitch } from "./Controls";
+import { createDraft } from "./draft";
 import { FeedViewContext, type View } from "./feedView";
-import { createLoad } from "./load";
+import { LoadBoundary, LoadFailure, publicWords } from "./LoadBoundary";
 import type { Locale, Messages } from "./messages";
+import { createPages } from "./pages";
 import { Comments, RateAnswer, RatingsLine, withWebRating } from "./Rating";
 import { ReplyButton } from "./Replying";
 import { href, RouterContext } from "./router";
@@ -32,16 +32,17 @@ const MAX_SEARCH = 100;
  * address, so a search is a link like any other feed. */
 function SearchBox(props: { m: Messages; query: FeedQuery }) {
   const router = useContext(RouterContext);
-  let input: HTMLInputElement | undefined;
-  const shown = () => (props.query.user ? `@${props.query.user}` : (props.query.q ?? ""));
+  const [text, setText] = createDraft(() =>
+    props.query.user ? `@${props.query.user}` : (props.query.q ?? ""),
+  );
   return (
     <search>
       <form
         class="search"
         onSubmit={(e) => {
           e.preventDefault();
-          const text = (input?.value ?? "").trim();
-          const user = USERNAME.exec(text.toLowerCase())?.[1];
+          const wanted = text().trim();
+          const user = USERNAME.exec(wanted.toLowerCase())?.[1];
           router.navigate(
             href({
               page: "feed",
@@ -49,8 +50,8 @@ function SearchBox(props: { m: Messages; query: FeedQuery }) {
               user,
               // By character, so a cut never splits an emoji in two.
               q:
-                user === undefined && text !== ""
-                  ? Array.from(text).slice(0, MAX_SEARCH).join("")
+                user === undefined && wanted !== ""
+                  ? Array.from(wanted).slice(0, MAX_SEARCH).join("")
                   : undefined,
             }),
           );
@@ -70,9 +71,9 @@ function SearchBox(props: { m: Messages; query: FeedQuery }) {
         </svg>
         <input
           id="feed-search"
-          ref={input}
           type="search"
-          value={shown()}
+          value={text()}
+          onInput={(e) => setText(e.currentTarget.value)}
           placeholder={props.m.searchPlaceholder}
           maxlength={MAX_SEARCH}
           autocomplete="off"
@@ -361,43 +362,17 @@ export function FeedPage(props: {
 }) {
   const router = useContext(RouterContext);
   const layout = useContext(FeedViewContext);
-  const [entries, setEntries] = createSignal<FeedEntry[]>([]);
-  const [next, setNext] = createSignal<string | null>(null);
-  const [failure, setFailure] = createSignal<string | null>(null);
-  const [loading, setLoading] = createSignal(false);
-  // Each request's number: a reply to anything but the latest is dropped,
-  // so an older page or another filter's page never lands on this one.
-  let latest = 0;
-
-  /** What a page of this feed is read with. */
-  const asking = () => ({ query: { ...props.query }, locale: props.locale, m: props.m });
-
-  async function load(by: ReturnType<typeof asking>, cursor?: string) {
-    const mine = ++latest;
-    if (cursor === undefined) {
-      // A new query starts empty rather than under the last one's entries.
-      setEntries([]);
-      setNext(null);
-      setFailure(null);
-    }
-    setLoading(true);
-    const page = await fetchFeed({ ...by.query, cursor }, by.locale, by.m);
-    if (mine !== latest) return;
-    setLoading(false);
-    if (page.ok) {
-      setEntries((had) =>
-        cursor === undefined ? page.value.entries : [...had, ...page.value.entries],
-      );
-      setNext(page.value.next);
-      setFailure(null);
-    } else {
-      setFailure(page.message);
-    }
-  }
-  // Each query is its own feed: start over when it changes.
-  const first = createLoad(
-    () => ({ ...asking(), visit: router.location().visit }),
-    (by) => load(by),
+  const pages = createPages(
+    () => ({
+      query: { ...props.query },
+      locale: props.locale,
+      // The Feed tab clicked on the feed reads it again.
+      visit: router.location().visit,
+    }),
+    async (by, cursor) => {
+      const page = await fetchFeed({ ...by.query, cursor }, by.locale);
+      return { items: page.entries, next: page.next };
+    },
   );
 
   return (
@@ -447,17 +422,22 @@ export function FeedPage(props: {
             </For>
           </nav>
         </Show>
-        <Show when={entries().length > 0}>
-          <ViewSwitch m={props.m} />
-        </Show>
+        {/* A boundary of its own, so the filters beside it stay put. */}
+        <Errored fallback={null}>
+          <Loading on={router.location()} fallback={null}>
+            <Show when={pages.items().length > 0}>
+              <ViewSwitch m={props.m} />
+            </Show>
+          </Loading>
+        </Errored>
       </div>
-      <Show when={!first.loading} fallback={<Typing m={props.m} loading={true} />}>
+      <LoadBoundary m={props.m} words={publicWords(props.m)} on={router.location()}>
         <Show
-          when={entries().length > 0}
+          when={pages.items().length > 0}
           fallback={
             // A page whose every row the server left out (values it could
             // not read) is empty but has a next: not "nothing here".
-            <Show when={failure() === null && !next()}>
+            <Show when={!pages.hasMore()}>
               <BotMessage m={props.m}>
                 <p class="bubble bubble-bot">
                   {props.query.q || (props.filters && props.query.user)
@@ -470,32 +450,24 @@ export function FeedPage(props: {
             </Show>
           }
         >
-          <Timeline m={props.m} entries={entries()} view={layout.view()} />
+          <Timeline m={props.m} entries={pages.items()} view={layout.view()} />
         </Show>
-      </Show>
-      <Show when={failure()}>
-        {(message) => (
-          <BotMessage m={props.m}>
-            <Notice tone="danger" title={props.m.replyTitle.error} role="alert">
-              <p>{message()}</p>
-            </Notice>
-          </BotMessage>
-        )}
-      </Show>
-      <Show when={next()}>
-        {(cursor) => (
+        <Show when={pages.failure()}>
+          {(error) => <LoadFailure m={props.m} words={publicWords(props.m)} error={error()} />}
+        </Show>
+        <Show when={pages.hasMore()}>
           <p class="more">
             <button
               type="button"
               class="button-quiet"
-              disabled={loading()}
-              onClick={() => void load(asking(), cursor())}
+              disabled={pages.loading()}
+              onClick={() => pages.more()}
             >
-              {loading() ? props.m.loading : props.m.loadMore}
+              {pages.loading() ? props.m.loading : props.m.loadMore}
             </button>
           </p>
-        )}
-      </Show>
+        </Show>
+      </LoadBoundary>
     </section>
   );
 }
@@ -525,10 +497,17 @@ function Conversation(props: { m: Messages; call: CallThread }) {
 
 /** `/calls/<id>`: one public call and its conversation, or why there is none. */
 export function CallPage(props: { m: Messages; locale: Locale | undefined; id: string }) {
-  const call = createLoad(
-    () => ({ id: props.id, locale: props.locale, m: props.m }),
-    (by) => fetchCall(by.id, by.locale, by.m),
-  );
+  const router = useContext(RouterContext);
+  const asked = () => ({
+    id: props.id,
+    locale: props.locale,
+    // A link to the page already shown reads it again.
+    visit: router.location().visit,
+  });
+  const call = createMemo(() => {
+    const by = asked();
+    return fetchCall(by.id, by.locale);
+  });
   return (
     <section class="page">
       <p class="back">
@@ -537,30 +516,17 @@ export function CallPage(props: { m: Messages; locale: Locale | undefined; id: s
           {props.m.navFeed}
         </a>
       </p>
-      <Switch fallback={<Typing m={props.m} loading={true} />}>
+      <LoadBoundary
+        m={props.m}
+        words={publicWords(props.m)}
+        missing={props.m.callMissingTitle}
+        on={router.location()}
+      >
         {/* Keyed: another call is another entry, so its rating state starts afresh. */}
-        <Match when={succeeded(call())} keyed>
+        <Show when={call()} keyed>
           {(call) => <Conversation m={props.m} call={call} />}
-        </Match>
-        <Match when={failed(call())}>
-          {(f) => (
-            <BotMessage m={props.m}>
-              <Show
-                when={f().status === 404}
-                fallback={
-                  <Notice tone="danger" title={props.m.replyTitle.error} role="alert">
-                    <p>{f().message}</p>
-                  </Notice>
-                }
-              >
-                <Notice tone="note" title={props.m.callMissingTitle}>
-                  <p>{f().message}</p>
-                </Notice>
-              </Show>
-            </BotMessage>
-          )}
-        </Match>
-      </Switch>
+        </Show>
+      </LoadBoundary>
     </section>
   );
 }

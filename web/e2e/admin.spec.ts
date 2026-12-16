@@ -347,10 +347,39 @@ test.describe("calls", () => {
     await expect(more(page)).toHaveCount(0);
   });
 
+  test("a model picked and not applied outlasts a list that lacks it", async ({ page, api }) => {
+    api.get("/admin/api/calls", (asked) =>
+      asked.query.get("cursor") === "c1"
+        ? ok(callsPage([callRow({ id: "a2" })], null, ["model-a"]))
+        : ok(callsPage([callRow({ id: "a1" })], "c1", ["model-a", "model-b"])),
+    );
+    await page.goto(`/admin#token=${ADMIN_TOKEN}`);
+    await field(page, admin.filterModel).selectOption("model-b");
+    await more(page).click();
+    await expect(rows(page)).toHaveCount(2);
+    await expect(field(page, admin.filterModel)).toHaveValue("model-b");
+    await page.getByRole("button", { name: admin.applyFilters }).click();
+    await expect(page).toHaveURL("/admin?model=model-b");
+  });
+
   test("a list with nothing in it says so", async ({ page, api }) => {
     api.get("/admin/api/calls", () => ok(callsPage([])));
     await page.goto(`/admin#token=${ADMIN_TOKEN}`);
     await expect(page.getByText(admin.callsEmpty)).toBeVisible();
+    await expect(more(page)).toHaveCount(0);
+  });
+
+  test("a page whose calls were all left out is not “no calls”", async ({ page, api }) => {
+    api.get("/admin/api/calls", (asked) =>
+      asked.query.get("cursor") === "c1"
+        ? ok(callsPage([callRow({ question: "An older call" })]))
+        : ok(callsPage([], "c1")),
+    );
+    await page.goto(`/admin#token=${ADMIN_TOKEN}`);
+    await expect(more(page)).toBeVisible();
+    await expect(page.getByText(admin.callsEmpty)).toHaveCount(0);
+    await more(page).click();
+    await expect(page.getByText("An older call")).toBeVisible();
     await expect(more(page)).toHaveCount(0);
   });
 
@@ -478,6 +507,33 @@ test("no failures says so, and a failed read is an error", async ({ page, api })
   await expect(page.getByRole("alert")).toContainText("The database is busy.");
 });
 
+test("the same address again after a failed read is another try", async ({ page, api }) => {
+  let broken = true;
+  const answer = (body: unknown) => (broken ? refusal(500, "The database is busy.") : ok(body));
+  api.get("/admin/api/failures", () => answer({ failures: [] }));
+  api.get("/admin/api/calls", () => answer(callsPage([])));
+  api.get("/admin/api/queue", () => answer(queuePage([])));
+  api.get("/admin/api/usage", () => answer(usage()));
+  for (const [address, tab, shown] of [
+    ["/admin/failures", admin.navFailures, admin.failuresEmpty],
+    ["/admin", admin.navCalls, admin.callsEmpty],
+    ["/admin/feedback?status=open", admin.navFeedback, admin.feedbackEmpty],
+    ["/admin/usage", admin.navUsage, admin.budgetTitle],
+  ] as const) {
+    broken = true;
+    await page.goto(`${address}#token=${ADMIN_TOKEN}`);
+    await expect(page.getByRole("alert")).toContainText("The database is busy.");
+    // Broken still: the failure again, not the dots for ever.
+    await tabs(page).getByRole("link", { name: tab }).click();
+    await settle(page, api);
+    await expect(page.getByRole("alert")).toContainText("The database is busy.");
+    broken = false;
+    await tabs(page).getByRole("link", { name: tab }).click();
+    await expect(page.getByText(shown)).toBeVisible();
+    await expect(page.getByRole("alert")).toHaveCount(0);
+  }
+});
+
 test.describe("the operator's dashboard", () => {
   const questions = (page: Page) =>
     page.locator(".stat-tile").filter({ hasText: admin.statQuestions }).locator("strong");
@@ -510,6 +566,23 @@ test.describe("the operator's dashboard", () => {
     await settle(page, api);
     await expect(questions(page)).toHaveText("90");
     await expect(page).toHaveURL("/admin/usage?days=90");
+  });
+
+  test("a token refused while a new window loads goes to the token screen", async ({
+    page,
+    api,
+  }) => {
+    api.get("/admin/api/usage", (asked) =>
+      asked.query.get("days") === "7"
+        ? refusal(401, "That token is not this instance's.")
+        : ok(usage()),
+    );
+    await page.goto(`/admin/usage#token=${ADMIN_TOKEN}`);
+    await expect(questions(page)).toHaveText("12");
+    await windows(page).getByRole("link", { name: "7 days" }).click();
+    await expect(page.getByText(admin.badTokenTitle)).toBeVisible();
+    await expect(page.getByRole("alert")).toHaveCount(0);
+    expect(await stored(page)).toBeNull();
   });
 
   test("the filters keep the window, and the models offered outlast a choice", async ({
@@ -569,6 +642,26 @@ test.describe("the operator's dashboard", () => {
     await expect(questions(page)).toHaveText("12");
     await expect(field(page, admin.filterModel)).toHaveValue("model-b");
     await expect(field(page, admin.filterInterface)).toHaveValue("web");
+  });
+
+  test("what is typed into the filters outlasts another window, and Clear empties it", async ({
+    page,
+    api,
+  }) => {
+    api.get("/admin/api/usage", (asked) =>
+      ok(usage({ questions: Number(asked.query.get("days")) })),
+    );
+    await page.goto(`/admin/usage#token=${ADMIN_TOKEN}`);
+    await expect(questions(page)).toHaveText("30");
+    await field(page, admin.filterAsker).fill("alice");
+    await field(page, admin.filterInterface).selectOption("web");
+    await windows(page).getByRole("link", { name: "7 days" }).click();
+    await expect(questions(page)).toHaveText("7");
+    await expect(field(page, admin.filterAsker)).toHaveValue("alice");
+    await expect(field(page, admin.filterInterface)).toHaveValue("web");
+    await page.getByRole("link", { name: admin.clearFilters }).click();
+    await expect(field(page, admin.filterAsker)).toHaveValue("");
+    await expect(field(page, admin.filterInterface)).toHaveValue("");
   });
 
   test("an asker filter says why there are no runs", async ({ page, api }) => {

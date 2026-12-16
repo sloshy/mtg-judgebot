@@ -4,12 +4,6 @@ How the page under `web/src` is written. It is Solid 2 (`solid-js` 2.x, `@solidj
 compiled by `@solidjs/vite-plugin`), which is not Solid 1 and not React. Code written
 from memory of either is the main source of bugs here.
 
-**Not there yet.** Some code predates these rules and is being replaced (#59): the
-loading shim `src/load.ts` with its callers and their `Read` results, the `saving` signals
-of the admin feedback forms, and lists read from the server without a key. The shared
-pieces named below (the failure component, `reloaded`, the paged list) arrive with that
-work. New code follows the rules and does not add to the old.
-
 ## References
 
 In the order to trust them:
@@ -97,8 +91,11 @@ An effect whose apply writes a signal is a copy that lags its source by one upda
   `data-*` states take the strings `"true"` and `"false"`.
 - A list read again from the server is keyed: `<For each={rows} keyed={(row) => row.id}>`
   (`UNSTABLE_LIST_IDENTITY`). Under a key function the row is an accessor.
-- A field the visitor types in holds a draft signal written from `onInput`. A `value`
-  bound to something else is written over the typed text whenever the template updates.
+- A field the visitor types in holds a draft signal written from `onInput`
+  (`src/draft.ts` for a filter). A `value` bound to something else is written over the
+  typed text whenever the template updates (`UNCOMMITTED_INPUT_OVERWRITTEN`).
+- Every read depends on `router.location().visit`, and its `on` is the location: the same
+  address again is another try. A read that ignored it would leave the dots up.
 - A `<select>` is bound by `value` alone, with its options from one keyed list. No
   `selected` on an option.
 - Setup with its teardown is `onSettled(() => { …; return teardown })`. Teardown alone,
@@ -110,9 +107,11 @@ An effect whose apply writes a signal is a copy that lags its source by one upda
 
 A request is a derivation: `createMemo(() => fetchFeed(query()))`, read under a boundary.
 
-- **Fetchers throw.** A failed read throws an error that carries the status and the
-  server's message, and one shared component words it: a 404 is a note, a 503 is
-  maintenance, a 429 is a rate limit, and an admin 401 goes back to the token screen.
+- **Fetchers throw.** A failed read throws a `LoadError` (`src/request.ts`) that carries
+  the status and the server's message, and `LoadBoundary` (`src/LoadBoundary.tsx`) words
+  it: a 404 is a note, a 503 is maintenance, a 429 is a rate limit. The admin client
+  reports a 401 to the session itself, which goes back to the token screen unless a newer
+  token has come since.
   Three do not throw, because a failure there is something to show or to live with:
   `askJudge` and `rateCall` return the refusal as their reply, and `GET /api/about`
   failing is one of its states (on the admin pages, the language they already have).
@@ -129,25 +128,34 @@ A request is a derivation: `createMemo(() => fetchFeed(query()))`, read under a 
 - After its first value a read holds the screen until its replacement is ready. Each
   read says what the visitor sees meanwhile:
 
-  | Read                                            | While it reloads                                                              |
-  | ----------------------------------------------- | ----------------------------------------------------------------------------- |
-  | Feed, admin calls, admin feedback: a new filter | The typing dots: `<Loading on={key}>`                                         |
-  | The same: older pages                           | The list stays, the button says loading, a failure shows under the list       |
-  | One call, one feedback item                     | A placeholder for the new one                                                 |
-  | Dashboard, admin usage: a new range or filter   | The chips move at once (`latest`), the old report stays, dimmed (`isPending`) |
+  | Read                                            | While it reloads                                                             |
+  | ----------------------------------------------- | ---------------------------------------------------------------------------- |
+  | Feed, admin calls, admin feedback: a new filter | The typing dots: `<Loading on={key}>`                                        |
+  | The same: older pages                           | The list stays, the button says loading, a failure shows under the list      |
+  | One call, one feedback item                     | A placeholder for the new one                                                |
+  | Dashboard, admin usage: a new range or filter   | The chips move at once (`latest`), the old report stays, dimmed (`Arriving`) |
 
-- **Older pages of a list are loaded by a plain `async` handler**, stored under the first
-  page they continue. An action would hold a filter chosen meanwhile until the older page
+- `LoadBoundary` is `<Loading>` around `<Errored>`, in that order: with `<Errored>`
+  outside, a failure stays on screen while the next address is read.
+- What a form or a filter needs from a read (the models to offer) is told to a signal
+  where the read lands (`src/offered.ts`), so the form never waits for it or is rebuilt.
+- **Older pages of a list are loaded by a plain `async` handler** (`src/pages.ts`),
+  stored under the first page they continue. An action would hold a filter chosen meanwhile until the older page
   arrived.
+- A `<Show>` or `<Match>` whose condition reads ahead (`latest`) takes no function child.
+  Its value can be gone while the child still draws, and that error halts the page
+  (`REACTIVITY_HALTED`). Read the value again inside, with a default.
 - The repeated click that reads a page again (the Feed tab on the feed) is part of the
   router's location value, not a refresh counter beside it.
 
 ## Changing data
 
 - A write to the server is an `action` over a generator, called from a handler. `yield`
-  each promise, and end with `yield reloaded(source)` for the views the server changed:
-  `refresh`, awaited, and never a rejection, so a reload that fails is not reported as a
-  save that failed.
+  each promise (`src/action.ts`). Hand it what it needs: its form may be gone by the time
+  the server answers, and a prop read after a `yield` then throws.
+- The admin writes are answered with the item as it now stands, which is put in place of
+  the one on screen. Nothing is read again, so a saved change cannot turn into a failed
+  read. A write that is not answered that way reads its views again with `refresh`.
 - "Saving…" is a `createOptimistic(false)` flag set in the action. Not `isPending`, and
   not a signal in `try`/`finally`.
 - Lock what started a save until it answers (the admin feedback forms). Inside an action

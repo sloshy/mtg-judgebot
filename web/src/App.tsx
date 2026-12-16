@@ -61,7 +61,8 @@ function reveal(i: number) {
 export default function App() {
   const [entries, setEntries] = createStore<Entry[]>([]);
   const [draft, setDraft] = createSignal("");
-  const [waiting, setWaiting] = createSignal(false);
+  /** Whether the judge is at work: some exchange has no reply yet. */
+  const waiting = () => entries.some((entry) => entry.reply === null);
   let box: HTMLTextAreaElement | undefined;
   const page = useContext(PageContext);
   const replies = useContext(RepliesContext);
@@ -103,39 +104,34 @@ export default function App() {
         entry.reply = null;
       });
     }
-    setWaiting(true);
-    try {
-      const reply = await askJudge(
-        question,
-        pins,
-        page.session,
-        page.browserLocale,
-        m(),
-        replyTo?.call,
-      );
-      setEntries((all) => {
-        const entry = all[i];
-        if (entry !== undefined) entry.reply = reply;
-      });
-      // A reply that got no answer (refused, busy, a card not found) has no
-      // button to send it again: hand it back to the box, still a reply, so
-      // sending it again does not ask it as a question of its own.
-      if (replyTo !== undefined && !KEEPS_ITS_REPLY.has(reply.kind) && replies.target() === null) {
-        replies.start(replyTo);
-        if (draft().trim() === "") setDraft(question);
-      }
-      // Start the reply where its question is, not wherever it ends.
-      reveal(i);
-    } finally {
-      setWaiting(false);
-      // The box was disabled while the judge worked, which took the focus
-      // from it; give it back for the next question, except on a touch
-      // screen, where it would raise the keyboard over the answer. It is
-      // still disabled until the write above is applied.
-      flush();
-      if (document.activeElement === document.body && !matchMedia("(pointer: coarse)").matches) {
-        box?.focus({ preventScroll: true });
-      }
+    const reply = await askJudge(
+      question,
+      pins,
+      page.session,
+      page.browserLocale,
+      m(),
+      replyTo?.call,
+    );
+    setEntries((all) => {
+      const entry = all[i];
+      if (entry !== undefined) entry.reply = reply;
+    });
+    // A reply that got no answer (refused, busy, a card not found) has no
+    // button to send it again: hand it back to the box, still a reply, so
+    // sending it again does not ask it as a question of its own.
+    if (replyTo !== undefined && !KEEPS_ITS_REPLY.has(reply.kind) && replies.target() === null) {
+      replies.start(replyTo);
+      if (draft().trim() === "") setDraft(question);
+    }
+    // Start the reply where its question is, not wherever it ends.
+    reveal(i);
+    // The box was disabled while the judge worked, which took the focus
+    // from it; give it back for the next question, except on a touch
+    // screen, where it would raise the keyboard over the answer. It is
+    // still disabled until the write above is applied.
+    flush();
+    if (document.activeElement === document.body && !matchMedia("(pointer: coarse)").matches) {
+      box?.focus({ preventScroll: true });
     }
   }
 

@@ -26,8 +26,7 @@ They ship with the installed version, so they match it:
    recommend against it.
 3. `web/node_modules/solid-js/skills/reactivity-diagnostics/SKILL.md`: the sections for
    the codes the change could raise.
-4. `web/CONVENTIONS.md`: this page's own rules. It is the standard you review against,
-   and its "Not there yet" paragraph says what older code is still being replaced.
+4. `web/CONVENTIONS.md`: this page's own rules. It is the standard you review against.
 
 Where those do not settle a point, say so in the finding. Do not cite Solid 1
 documentation or memory.

@@ -60,10 +60,10 @@ export default function Answer(props: {
       : props.m.citationsTitle(props.answer.citations.length);
   const list = () => (
     <ul>
-      <For each={props.answer.citations}>
+      <For each={props.answer.citations} keyed={false}>
         {(c) => (
           <li class="citation-row">
-            <Citation m={props.m} citation={c} />
+            <Citation m={props.m} citation={c()} />
           </li>
         )}
       </For>
@@ -118,8 +118,8 @@ export default function Answer(props: {
           <summary>
             <span class="attachments-title">{title()}</span>
             <span class="attachments-labels" aria-hidden="true">
-              <For each={props.answer.citations}>
-                {(c) => <span class={[`tag-${kindOf(c)}`]}>{c.label}</span>}
+              <For each={props.answer.citations} keyed={false}>
+                {(c) => <span class={[`tag-${kindOf(c())}`]}>{c().label}</span>}
               </For>
             </span>
             <Chevron />
@@ -133,10 +133,10 @@ export default function Answer(props: {
       <Show when={props.answer.cards.length > 0}>
         <p class="cards">
           <span class="cards-label">{props.m.cardsLabel}</span>
-          <For each={props.answer.cards}>
+          <For each={props.answer.cards} keyed={false}>
             {(card) => (
-              <a class="chip chip-card" href={card.url} target="_blank" rel="noopener noreferrer">
-                {card.name}
+              <a class="chip chip-card" href={card().url} target="_blank" rel="noopener noreferrer">
+                {card().name}
                 <OutIcon />
               </a>
             )}

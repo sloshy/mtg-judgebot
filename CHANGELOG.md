@@ -193,6 +193,13 @@ admin API, the MCP tools and `judge-cli` change. Read **Upgrading** before deplo
   admin-url` prints in a tab that was already at `/admin` changes only the part
   after `#`, so the browser did not load the page again and the token was ignored until a
   reload. The page now takes it.
+- **The admin calls list no longer says there are no calls when there are.** A page whose
+  calls could not be read, with older ones behind it, showed *No calls match*.
+- **A saved feedback item is the one on screen.** While its tags or its closing are being
+  saved, both forms are locked. Two saves at once could leave the older of the two on
+  screen.
+- **Filters keep what is typed and not applied.** Choosing an interface beside the feed's
+  search box, or another window beside the admin dashboard's filters, erased it.
 - **The question box keeps text the browser restores.** Coming back to the page with
   Back after a full page load, the browser put the unsent question back in the box,
   but the page did not know: *Ask the judge* stayed disabled until a key was pressed.
@@ -201,6 +208,13 @@ admin API, the MCP tools and `judge-cli` change. Read **Upgrading** before deplo
 
 ### Changed
 
+- **The web page says what it is waiting for.** On the dashboard, choosing a range or a
+  filter moves the choice at once and dims the old report until the new one arrives.
+  Opening another answer shows that it is loading, where the one before stayed under the
+  new address. The feed tells maintenance and a rate limit apart from an error, as the
+  dashboard did, and a page that could not be read shows that the next one is loading.
+  The page is built with SolidJS 2, whose runtime makes its script larger (about 65 kB
+  compressed, from 35 kB).
 - **A mention of the bot is a question.** An instance that upgrades and sets nothing
   answers a message that mentions it (Added, Questions by mention), in every server it
   is in. Each one runs the pipeline and counts against the member's allowance, the

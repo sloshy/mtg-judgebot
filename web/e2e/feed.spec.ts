@@ -163,9 +163,53 @@ test("older calls that fail to load leave the list, and can be asked for again",
 test("a first page that fails says why", async ({ page, api }) => {
   api.get("/api/feed", () => refusal(503, "Down for an upgrade."));
   await page.goto("/feed");
+  await expect(page.getByRole("alert")).toContainText(en.replyTitle.maintenance);
   await expect(page.getByRole("alert")).toContainText("Down for an upgrade.");
   await expect(page.getByText(en.feedEmpty)).toHaveCount(0);
   await expect(page.getByRole("status")).toHaveCount(0);
+});
+
+test("after a failure, the next read shows that it is loading", async ({ page, api }) => {
+  const slow = gate();
+  api.get("/api/feed", async (asked) => {
+    if (asked.query.get("interface") !== "discord") return refusal(500, "The database is busy.");
+    await slow.wait;
+    return ok(feedPage([entry({ question: "Asked on Discord" })]));
+  });
+  await page.goto("/feed");
+  await expect(page.getByRole("alert")).toContainText("The database is busy.");
+  await filters(page).getByRole("link", { name: "Discord" }).click();
+  await expect(page.getByRole("status")).toContainText(en.loading);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  slow.open();
+  await expect(page.getByText("Asked on Discord")).toBeVisible();
+});
+
+test("a 401 is shown: this page has no other place for it", async ({ page, api }) => {
+  // As from a proxy in front of the page that wants a sign-in.
+  api.get("/api/feed", () => refusal(401, "Sign in first."));
+  await page.goto("/feed");
+  await expect(page.getByRole("alert")).toContainText("Sign in first.");
+});
+
+test("older calls are asked for once, however fast the button is pressed", async ({
+  page,
+  api,
+}) => {
+  api.get("/api/feed", (asked) =>
+    asked.query.get("cursor") === "c1"
+      ? ok(feedPage([entry({ id: "a2", question: "An older call" })]))
+      : ok(feedPage([entry({ id: "a1", question: "Asked anywhere" })], "c1")),
+  );
+  await page.goto("/feed");
+  await more(page).evaluate((button: HTMLButtonElement) => {
+    button.click();
+    button.click();
+  });
+  await expect(page.getByText("An older call")).toBeVisible();
+  await settle(page, api);
+  await expect(rows(page)).toHaveCount(2);
+  expect(api.requests("GET", "/api/feed")).toHaveLength(2);
 });
 
 test("rows left open stay open when older calls are added", async ({ page, api }) => {
@@ -238,6 +282,21 @@ test("a search is an address: text, or @name for one asker", async ({ page, api 
   await search(page).press("Enter");
   await expect(page).toHaveURL("/feed?interface=web");
   await expect(page.getByText("Matches everything")).toBeVisible();
+});
+
+test("text typed in the search box outlasts a filter chosen beside it", async ({ page, api }) => {
+  api.get("/api/feed", (asked) =>
+    ok(feedPage([entry({ question: `Asked on ${asked.query.get("interface") ?? "anything"}` })])),
+  );
+  await page.goto("/feed?q=lifelink");
+  await search(page).fill("lifelink and trample");
+  await filters(page).getByRole("link", { name: "Discord" }).click();
+  await expect(page.getByText("Asked on discord")).toBeVisible();
+  await expect(search(page)).toHaveValue("lifelink and trample");
+  await search(page).press("Enter");
+  await expect(page).toHaveURL("/feed?interface=discord&q=lifelink+and+trample");
+  await page.goBack();
+  await expect(search(page)).toHaveValue("lifelink");
 });
 
 test("the skip link moves to the content without reading the feed again", async ({ page, api }) => {

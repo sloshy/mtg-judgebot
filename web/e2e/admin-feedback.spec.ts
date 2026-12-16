@@ -2,9 +2,12 @@
 // that write to it (tags, and resolve or dismiss).
 
 import type { Page } from "@playwright/test";
+import type { QueueItem } from "../src/admin/api";
 import { en as admin } from "../src/admin/messages";
+import { en } from "../src/messages";
+import type { FeedbackTag } from "../src/router";
 import { ADMIN_TOKEN, callDetail, itemView, queueItem, queuePage } from "./helpers/data";
-import { expect, gate, ok, refusal, settle, test } from "./helpers/test";
+import { type Api, expect, gate, ok, type Reply, refusal, settle, test } from "./helpers/test";
 
 const more = (page: Page) => page.locator(".more button");
 const rows = (page: Page) => page.locator("a.admin-row");
@@ -23,6 +26,16 @@ const statusFact = (page: Page) => page.locator(".admin-facts .tag-status").firs
 const badges = (page: Page) => page.locator("article.exchange").first().locator(".msg-head .badge");
 const tagsSection = (page: Page) => page.locator("section[aria-labelledby=tags-title]");
 const closeSection = (page: Page) => page.locator("section[aria-labelledby=close-title]");
+
+/** An item as the server keeps it: what a write changes, the next read gives. */
+function keep(api: Api, item: QueueItem): (changes: Partial<QueueItem>) => Reply {
+  let now = item;
+  api.get(`/admin/api/queue/${item.id}`, () => ok(itemView(now)));
+  return (changes) => {
+    now = { ...now, ...changes };
+    return ok(now);
+  };
+}
 
 test.describe("the queue", () => {
   test("the filters are an address, and the form shows the one in force", async ({ page, api }) => {
@@ -183,11 +196,11 @@ test.describe("an item", () => {
   test("saving tags sends the ticked ones for the comment shown", async ({ page, api }) => {
     const saving = gate();
     const item = queueItem();
-    api.get("/admin/api/queue/item-1", () => ok(itemView(item)));
+    const save = keep(api, item);
     api.post("/admin/api/queue/item-1/tags", async (asked) => {
       await saving.wait;
-      const tags = (asked.body as { tags: typeof item.tags }).tags;
-      return ok({ ...item, tags, tagged_by: "operator" });
+      const tags = (asked.body as { tags: FeedbackTag[] }).tags;
+      return save({ tags, tagged_by: "operator" });
     });
     await page.goto(`/admin/feedback/item-1#token=${ADMIN_TOKEN}`);
     await tagBox(page, admin.tagName.bad_citation).uncheck();
@@ -254,15 +267,52 @@ test.describe("an item", () => {
     expect(await page.evaluate(() => sessionStorage.getItem("judgebot-admin-token"))).toBeNull();
   });
 
+  test("a late refusal of an old token leaves the new one", async ({ page, api }) => {
+    const saving = gate();
+    api.get("/admin/api/calls", () => ok({ calls: [], next: null, models: [] }));
+    api.get("/admin/api/queue/item-1", () => ok(itemView(queueItem())));
+    api.post("/admin/api/queue/item-1/tags", async () => {
+      await saving.wait;
+      return refusal(401, "That token is not this instance's.");
+    });
+    await page.goto("/admin/feedback/item-1#token=an-older-token-0123456789abcdef");
+    await note(page).fill("Half a note");
+    await tagBox(page, admin.tagName.correction).check();
+    await saveTags(page).click();
+    await expect(page.getByRole("button", { name: admin.saving })).toBeDisabled();
+    await page.evaluate((token) => {
+      window.location.hash = `token=${token}`;
+    }, ADMIN_TOKEN);
+    await expect.poll(() => api.requests("GET", "/admin/api/queue/item-1").length).toBe(2);
+    // The item is read again with it, and its forms stand: still locked by
+    // the save that is out, with what was typed.
+    await expect(note(page)).toHaveValue("Half a note");
+    await expect(resolve(page)).toBeDisabled();
+    saving.open();
+    await settle(page, api);
+    await expect(page.getByText(admin.badTokenTitle)).toHaveCount(0);
+    await expect(page.locator(".admin-comment")).toBeVisible();
+    // The save did not happen, and the form says so.
+    await expect(tagsSection(page).getByRole("alert")).toContainText(
+      "That token is not this instance's.",
+    );
+    await expect(page.getByText(admin.tagsSaved)).toHaveCount(0);
+    await expect(tagBox(page, admin.tagName.correction)).toBeChecked();
+    await expect(note(page)).toHaveValue("Half a note");
+    await expect(resolve(page)).toBeEnabled();
+    expect(await page.evaluate(() => sessionStorage.getItem("judgebot-admin-token"))).toBe(
+      ADMIN_TOKEN,
+    );
+  });
+
   test("resolving needs a note, and sends it with what fixed it", async ({ page, api }) => {
     const saving = gate();
     const item = queueItem();
-    api.get("/admin/api/queue/item-1", () => ok(itemView(item)));
+    const save = keep(api, item);
     api.post("/admin/api/queue/item-1/resolve", async (asked) => {
       await saving.wait;
       const body = asked.body as { note: string; fixed_by?: string };
-      return ok({
-        ...item,
+      return save({
         status: "resolved",
         resolved_at: "2026-12-15T10:00:00Z",
         note: body.note,
@@ -299,12 +349,57 @@ test.describe("an item", () => {
     });
   });
 
+  test("one form's save locks the other until it is answered", async ({ page, api }) => {
+    const saving = gate();
+    const save = keep(api, queueItem());
+    api.post("/admin/api/queue/item-1/tags", async () => {
+      await saving.wait;
+      return save({ tags: ["correction"], tagged_by: "operator" });
+    });
+    await page.goto(`/admin/feedback/item-1#token=${ADMIN_TOKEN}`);
+    await tagBox(page, admin.tagName.correction).check();
+    await saveTags(page).click();
+    await expect(page.getByRole("button", { name: admin.saving })).toHaveCount(1);
+    await expect(resolve(page)).toBeDisabled();
+    await expect(dismiss(page)).toBeDisabled();
+    await expect(note(page)).toHaveAttribute("readonly");
+    // Nothing else waits for it.
+    await page.getByRole("combobox", { name: en.themeLabel }).selectOption("dark");
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+
+    saving.open();
+    await expect(tagsSection(page).getByRole("status")).toHaveText(admin.tagsSaved);
+    await expect(badges(page)).toHaveText([admin.tagName.correction]);
+    await expect(resolve(page)).toBeEnabled();
+    await expect(note(page)).not.toHaveAttribute("readonly");
+    // The answer is the item: it is not read again.
+    expect(api.requests("GET", "/admin/api/queue/item-1")).toHaveLength(1);
+  });
+
+  test("a save answered once the token screen is up is over quietly", async ({ page, api }) => {
+    const saving = gate();
+    const save = keep(api, queueItem());
+    api.get("/admin/api/calls", () => refusal(401, "That token is not this instance's."));
+    api.post("/admin/api/queue/item-1/resolve", async () => {
+      await saving.wait;
+      return save({ status: "resolved", note: "Done." });
+    });
+    await page.goto(`/admin/feedback/item-1#token=${ADMIN_TOKEN}`);
+    await note(page).fill("Done.");
+    await resolve(page).click();
+    await page.getByRole("navigation", { name: admin.navLabel }).getByText(admin.navCalls).click();
+    await expect(page.getByText(admin.badTokenTitle)).toBeVisible();
+    saving.open();
+    // The suite fails on an unhandled rejection.
+    await settle(page, api);
+    await expect(page.getByText(admin.badTokenTitle)).toBeVisible();
+  });
+
   test("dismissing sends the note alone", async ({ page, api }) => {
     const item = queueItem();
-    api.get("/admin/api/queue/item-1", () => ok(itemView(item)));
+    const save = keep(api, item);
     api.post("/admin/api/queue/item-1/dismiss", (asked) =>
-      ok({
-        ...item,
+      save({
         status: "dismissed",
         resolved_at: "2026-12-15T10:00:00Z",
         note: (asked.body as { note: string }).note,
@@ -336,13 +431,12 @@ test.describe("an item", () => {
 
   test("what one form holds unsent survives the other form's save", async ({ page, api }) => {
     const item = queueItem();
-    api.get("/admin/api/queue/item-1", () => ok(itemView(item)));
+    const save = keep(api, item);
     api.post("/admin/api/queue/item-1/tags", (asked) =>
-      ok({ ...item, tags: (asked.body as { tags: typeof item.tags }).tags, tagged_by: "operator" }),
+      save({ tags: (asked.body as { tags: FeedbackTag[] }).tags, tagged_by: "operator" }),
     );
     api.post("/admin/api/queue/item-1/resolve", (asked) =>
-      ok({
-        ...item,
+      save({
         tags: ["correction"],
         status: "resolved",
         note: (asked.body as { note: string }).note,
@@ -371,14 +465,14 @@ test.describe("an item", () => {
 
   test("the tags form shows what is stored until a box is touched", async ({ page, api }) => {
     const item = queueItem({ tags: [], tagged_by: null, tag_wait: "pending" });
-    api.get("/admin/api/queue/item-1", () => ok(itemView(item)));
+    const save = keep(api, item);
     // The tagging model's tags arrive with the close's answer.
     api.post("/admin/api/queue/item-1/resolve", () =>
-      ok({ ...item, status: "resolved", note: "Done.", tags: ["spam"], tag_wait: "none" }),
+      save({ status: "resolved", note: "Done.", tags: ["spam"], tag_wait: "none" }),
     );
     // The server stores the tags as it sees fit, and the form shows those.
     api.post("/admin/api/queue/item-1/tags", () =>
-      ok({ ...item, status: "resolved", note: "Done.", tags: ["spam"], tagged_by: "operator" }),
+      save({ status: "resolved", note: "Done.", tags: ["spam"], tagged_by: "operator" }),
     );
     await page.goto(`/admin/feedback/item-1#token=${ADMIN_TOKEN}`);
     await expect(tagBox(page, admin.tagName.spam)).not.toBeChecked();
@@ -402,11 +496,10 @@ test.describe("an item", () => {
 
   test("ticks made on one comment are not sent as tags for the next", async ({ page, api }) => {
     const item = queueItem();
-    api.get("/admin/api/queue/item-1", () => ok(itemView(item)));
+    const save = keep(api, item);
     // The rater rewrote the comment meanwhile; the close's answer brings it.
     api.post("/admin/api/queue/item-1/resolve", () =>
-      ok({
-        ...item,
+      save({
         status: "resolved",
         note: "Done.",
         comment: "A different complaint.",
@@ -416,7 +509,7 @@ test.describe("an item", () => {
     );
     api.post("/admin/api/queue/item-1/tags", (asked) =>
       (asked.body as { seen: string }).seen === "2026-12-15T09:00:00Z"
-        ? ok({ ...item, tags: (asked.body as { tags: typeof item.tags }).tags })
+        ? save({ tags: (asked.body as { tags: FeedbackTag[] }).tags })
         : refusal(409, "The rater has changed the comment. Reload to see it."),
     );
     await page.goto(`/admin/feedback/item-1#token=${ADMIN_TOKEN}`);
@@ -515,6 +608,8 @@ test.describe("an item", () => {
 
     saving.open();
     await settle(page, api);
+    // Item 2 was read when first opened and on the way back, not by the save.
+    expect(api.requests("GET", "/admin/api/queue/item-2")).toHaveLength(2);
     await expect(statusFact(page)).toHaveText(admin.statusName.open);
     await expect(page.locator(".admin-comment")).toContainText("The second comment.");
     await expect(closeSection(page).getByRole("status")).toHaveCount(0);

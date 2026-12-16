@@ -8,13 +8,13 @@
 
 import "@fontsource-variable/figtree";
 import { createEffect, createMemo, For, Match, Show, Switch, useContext } from "solid-js";
-import { failed } from "../api";
 import { BotAvatar, BotMessage, Notice } from "../Chat";
 import { ThemeSelect } from "../Controls";
+import type { FailureWords } from "../LoadBoundary";
 import { type Messages, messages } from "../messages";
 import { type AdminView, href, RouterContext } from "../router";
 import "./admin.css";
-import type { Read } from "./api";
+import type { Credentials } from "./api";
 import { CallPage } from "./Call";
 import { CallsPage } from "./Calls";
 import { FailuresPage } from "./Failures";
@@ -24,14 +24,25 @@ import { AdminProviders } from "./providers";
 import { AdminSessionContext } from "./session";
 import { UsagePage } from "./Usage";
 
-/** What every view needs: the token, both catalogs, and how to report a
- * refused token. */
+/** What every view needs: the credentials its requests carry and both
+ * catalogs. */
 export interface AdminContext {
-  token: string;
+  by: Credentials;
   m: AdminMessages;
   /** The public page's catalog, for the pieces shared with it (an answer). */
   pub: Messages;
-  refused: () => void;
+}
+
+/** The words of a failed read, from both catalogs. */
+export function adminWords(ctx: AdminContext): FailureWords {
+  return {
+    unreachable: ctx.m.unreachable,
+    strangeReply: ctx.m.strangeReply,
+    maintenance: ctx.m.maintenanceTitle,
+    rateLimited: ctx.pub.replyTitle.rate_limited,
+    error: ctx.m.errorTitle,
+    refusedElsewhere: true,
+  };
 }
 
 /** The tabs, in order. */
@@ -83,14 +94,13 @@ function Shell() {
     return r.page === "admin" ? r.view : { view: "missing" };
   };
   const ctx = (t: string): AdminContext => ({
-    token: t,
+    by: { token: t, refuse: session.refuse },
     get m() {
       return m();
     },
     get pub() {
       return pub();
     },
-    refused: () => session.refuse(t),
   });
 
   return (
@@ -205,39 +215,5 @@ function NoToken(props: { m: AdminMessages; pub: Messages; refused: boolean }) {
         </Notice>
       </BotMessage>
     </section>
-  );
-}
-
-/** A read that failed, as the judge's notice; a refused token goes back to
- * the token screen instead. */
-export function ReadFailure(props: { ctx: AdminContext; read: Read<unknown> }) {
-  createEffect(
-    () => ({
-      refuse: !props.read.ok && props.read.status === 401,
-      refused: props.ctx.refused,
-    }),
-    (now) => {
-      if (now.refuse) now.refused();
-    },
-  );
-  return (
-    <Show
-      when={(() => {
-        const f = failed(props.read);
-        return f !== undefined && f.status !== 401 ? f : undefined;
-      })()}
-    >
-      {(f) => (
-        <BotMessage m={props.ctx.pub}>
-          <Notice
-            tone={f().status === 503 ? "note" : "danger"}
-            title={f().status === 503 ? props.ctx.m.maintenanceTitle : props.ctx.m.errorTitle}
-            role="alert"
-          >
-            <p>{f().message}</p>
-          </Notice>
-        </BotMessage>
-      )}
-    </Show>
   );
 }

@@ -2,23 +2,24 @@
 // it, then what is stored with it: its origin, every rating with its rater,
 // and the run that answered it with each billed request.
 
-import { For, Match, Show, Switch } from "solid-js";
+import { createMemo, For, Show, useContext } from "solid-js";
 import Answer from "../Answer";
-import { failed, succeeded } from "../api";
-import { BotMessage, Message, Notice, PersonAvatar, Typing } from "../Chat";
-import { createLoad } from "../load";
-import { href } from "../router";
+import { BotMessage, Message, PersonAvatar } from "../Chat";
+import { LoadBoundary } from "../LoadBoundary";
+import { href, RouterContext } from "../router";
 import Symbols from "../Symbols";
-import { type AdminContext, ReadFailure } from "./Admin";
+import { type AdminContext, adminWords } from "./Admin";
 import { type CallDetail, fetchCall, type Run } from "./api";
 import { askerText } from "./Calls";
 
 export function CallPage(props: { ctx: AdminContext; id: string }) {
   const m = () => props.ctx.m;
-  const call = createLoad(
-    () => ({ id: props.id, token: props.ctx.token, m: props.ctx.m }),
-    (by) => fetchCall(by.id, by.token, by.m),
-  );
+  const router = useContext(RouterContext);
+  const asked = () => ({ id: props.id, by: props.ctx.by, visit: router.location().visit });
+  const call = createMemo(() => {
+    const { id, by } = asked();
+    return fetchCall(id, by);
+  });
   return (
     <section class="page">
       <p class="back">
@@ -27,22 +28,14 @@ export function CallPage(props: { ctx: AdminContext; id: string }) {
           {m().backToCalls}
         </a>
       </p>
-      <Switch fallback={<Typing m={props.ctx.pub} loading={true} />}>
-        <Match when={succeeded(call())}>
-          {(detail) => <CallDetailView ctx={props.ctx} call={detail()} />}
-        </Match>
-        <Match when={failed(call())}>
-          {(f) => (
-            <Show when={f().status === 404} fallback={<ReadFailure ctx={props.ctx} read={f()} />}>
-              <BotMessage m={props.ctx.pub}>
-                <Notice tone="note" title={m().callMissingTitle}>
-                  <p>{f().message}</p>
-                </Notice>
-              </BotMessage>
-            </Show>
-          )}
-        </Match>
-      </Switch>
+      <LoadBoundary
+        m={props.ctx.pub}
+        words={adminWords(props.ctx)}
+        missing={m().callMissingTitle}
+        on={router.location()}
+      >
+        <CallDetailView ctx={props.ctx} call={call()} />
+      </LoadBoundary>
     </section>
   );
 }
@@ -148,17 +141,21 @@ export function CallDetailView(props: { ctx: AdminContext; call: CallDetail }) {
           fallback={<p class="admin-empty">{m().ratingsEmpty}</p>}
         >
           <ul class="admin-list">
-            <For each={c().ratings}>
+            <For each={c().ratings} keyed={(r) => `${r.kind}:${r.user}`}>
               {(r) => (
                 <li>
                   <span>
-                    {m().ratingLine(m().raterText(r.kind, r.user, r.name), r.score, r.judge)}
-                    <For each={r.tags}>
+                    {m().ratingLine(
+                      m().raterText(r().kind, r().user, r().name),
+                      r().score,
+                      r().judge,
+                    )}
+                    <For each={r().tags}>
                       {(tag) => <span class="badge admin-rating-tag">{m().tagName[tag]}</span>}
                     </For>
                   </span>
-                  <time datetime={r.at}>{m().when(r.at)}</time>
-                  <Show when={r.comment}>
+                  <time datetime={r().at}>{m().when(r().at)}</time>
+                  <Show when={r().comment}>
                     {(text) => <p class="admin-rating-text">{text()}</p>}
                   </Show>
                 </li>
@@ -171,7 +168,9 @@ export function CallDetailView(props: { ctx: AdminContext; call: CallDetail }) {
       <section class="admin-section" aria-labelledby="runs-title">
         <h3 id="runs-title">{m().runsTitle}</h3>
         <Show when={c().runs.length > 0} fallback={<p class="admin-empty">{m().runsEmpty}</p>}>
-          <For each={c().runs}>{(run) => <RunView ctx={props.ctx} run={run} />}</For>
+          <For each={c().runs} keyed={(run) => run.id}>
+            {(run) => <RunView ctx={props.ctx} run={run()} />}
+          </For>
         </Show>
       </section>
     </>
@@ -197,15 +196,16 @@ function RunView(props: { ctx: AdminContext; run: Run }) {
         <strong>{m().usd(total(), estimated())}</strong>
       </p>
       <ul class="admin-list">
-        <For each={props.run.charges}>
+        <For each={props.run.charges} keyed={false}>
           {(charge) => (
             <li>
               <span>
-                <strong>{m().stageName[charge.stage]}</strong> · {charge.provider}/{charge.model}
+                <strong>{m().stageName[charge().stage]}</strong> · {charge().provider}/
+                {charge().model}
               </span>
               <span>
-                {m().tokens(charge.input_tokens, charge.output_tokens)} ·{" "}
-                {m().usd(charge.usd, charge.estimated)}
+                {m().tokens(charge().input_tokens, charge().output_tokens)} ·{" "}
+                {m().usd(charge().usd, charge().estimated)}
               </span>
             </li>
           )}

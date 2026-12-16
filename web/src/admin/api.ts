@@ -8,6 +8,7 @@
 // travels only as an `Authorization: Bearer` header, never in a query.
 
 import { type CitationView, type Dashboard, type Interface, isDashboard } from "../api";
+import { LoadError, readJson } from "../request";
 import type {
   AdminCallFilter,
   AdminQueueFilter,
@@ -16,7 +17,6 @@ import type {
   QueueStatus,
   RaterKind,
 } from "../router";
-import type { AdminMessages } from "./messages";
 
 const TOKEN_KEY = "judgebot-admin-token";
 
@@ -63,34 +63,30 @@ export function forgetToken(): void {
   }
 }
 
-/** A read: the value, or the status and the server's message (in `m` when
- * it sent none). Status 0 is no answer at all. */
-export type Read<T> = { ok: true; value: T } | { ok: false; status: number; message: string };
+/** What every request carries, and who to tell when the server refuses it. */
+export interface Credentials {
+  token: string;
+  /** The server answered 401 to `token`. */
+  refuse: (token: string) => void;
+}
 
-async function read<T>(
+/** One request to the admin API: the value, or a thrown `LoadError`. A
+ * refused token is reported here, for reads and writes alike, so the pages
+ * go back to the token screen whatever was being done. */
+async function ask<T>(
   path: string,
-  token: string,
-  m: AdminMessages,
+  by: Credentials,
   valid: (v: unknown) => v is T,
-): Promise<Read<T>> {
-  let res: Response;
+  init?: { method: "POST"; body: string },
+): Promise<T> {
+  const headers: Record<string, string> = { authorization: `Bearer ${by.token}` };
+  if (init !== undefined) headers["content-type"] = "application/json";
   try {
-    res = await fetch(path, {
-      headers: { authorization: `Bearer ${token}` },
-      cache: "no-store",
-    });
-  } catch {
-    return { ok: false, status: 0, message: m.unreachable };
+    return await readJson(path, valid, { ...init, headers, cache: "no-store" });
+  } catch (error) {
+    if (error instanceof LoadError && error.status === 401) by.refuse(by.token);
+    throw error;
   }
-  const body: unknown = await res.json().catch(() => null);
-  if (res.ok && valid(body)) return { ok: true, value: body };
-  const message =
-    typeof body === "object" &&
-    body !== null &&
-    typeof (body as { message?: unknown }).message === "string"
-      ? (body as { message: string }).message
-      : m.strangeReply(res.status);
-  return { ok: false, status: res.ok ? 502 : res.status, message };
 }
 
 function object(v: unknown): v is Record<string, unknown> {
@@ -143,9 +139,8 @@ export interface CallsPage {
 export function fetchCalls(
   filter: AdminCallFilter,
   cursor: string | undefined,
-  token: string,
-  m: AdminMessages,
-): Promise<Read<CallsPage>> {
+  by: Credentials,
+): Promise<CallsPage> {
   const q = new URLSearchParams();
   if (cursor) q.set("cursor", cursor);
   if (filter.interface) q.set("interface", filter.interface);
@@ -154,7 +149,7 @@ export function fetchCalls(
   if (filter.private !== undefined) q.set("private", String(filter.private));
   if (filter.q) q.set("q", filter.q);
   const s = q.toString();
-  return read(`/admin/api/calls${s === "" ? "" : `?${s}`}`, token, m, isCallsPage);
+  return ask(`/admin/api/calls${s === "" ? "" : `?${s}`}`, by, isCallsPage);
 }
 
 function isCallsPage(v: unknown): v is CallsPage {
@@ -239,8 +234,8 @@ export interface CallDetail {
 }
 
 /** GET /admin/api/calls/{id}. */
-export function fetchCall(id: string, token: string, m: AdminMessages): Promise<Read<CallDetail>> {
-  return read(`/admin/api/calls/${encodeURIComponent(id)}`, token, m, isCallDetail);
+export function fetchCall(id: string, by: Credentials): Promise<CallDetail> {
+  return ask(`/admin/api/calls/${encodeURIComponent(id)}`, by, isCallDetail);
 }
 
 function isCallDetail(v: unknown): v is CallDetail {
@@ -269,11 +264,8 @@ export interface Failure {
 }
 
 /** GET /admin/api/failures. */
-export function fetchFailures(
-  token: string,
-  m: AdminMessages,
-): Promise<Read<{ failures: Failure[] }>> {
-  return read("/admin/api/failures?limit=100", token, m, isFailures);
+export function fetchFailures(by: Credentials): Promise<{ failures: Failure[] }> {
+  return ask("/admin/api/failures?limit=100", by, isFailures);
 }
 
 function isFailures(v: unknown): v is { failures: Failure[] } {
@@ -373,11 +365,7 @@ export interface QueueCount {
 }
 
 /** GET /admin/api/usage. */
-export function fetchUsage(
-  filter: AdminUsageFilter,
-  token: string,
-  m: AdminMessages,
-): Promise<Read<Usage>> {
+export function fetchUsage(filter: AdminUsageFilter, by: Credentials): Promise<Usage> {
   const q = new URLSearchParams();
   if (filter.from) q.set("from", filter.from);
   else q.set("days", String(filter.days ?? 30));
@@ -385,7 +373,7 @@ export function fetchUsage(
   if (filter.interface) q.set("interface", filter.interface);
   if (filter.asker) q.set("asker", filter.asker);
   if (filter.model) q.set("model", filter.model);
-  return read(`/admin/api/usage?${q.toString()}`, token, m, isUsage);
+  return ask(`/admin/api/usage?${q.toString()}`, by, isUsage);
 }
 
 function isUsage(v: unknown): v is Usage {
@@ -446,9 +434,8 @@ export interface QueuePage {
 export function fetchQueue(
   filter: AdminQueueFilter,
   cursor: string | undefined,
-  token: string,
-  m: AdminMessages,
-): Promise<Read<QueuePage>> {
+  by: Credentials,
+): Promise<QueuePage> {
   const q = new URLSearchParams();
   if (cursor) q.set("cursor", cursor);
   if (filter.status) q.set("status", filter.status);
@@ -457,7 +444,7 @@ export function fetchQueue(
   if (filter.interface) q.set("interface", filter.interface);
   if (filter.rater) q.set("rater", filter.rater);
   const s = q.toString();
-  return read(`/admin/api/queue${s === "" ? "" : `?${s}`}`, token, m, isQueuePage);
+  return ask(`/admin/api/queue${s === "" ? "" : `?${s}`}`, by, isQueuePage);
 }
 
 function isQueueItem(v: unknown): v is QueueItem {
@@ -487,8 +474,8 @@ export interface ItemView {
 }
 
 /** GET /admin/api/queue/{id}. */
-export function fetchItem(id: string, token: string, m: AdminMessages): Promise<Read<ItemView>> {
-  return read(`/admin/api/queue/${encodeURIComponent(id)}`, token, m, isItemView);
+export function fetchItem(id: string, by: Credentials): Promise<ItemView> {
+  return ask(`/admin/api/queue/${encodeURIComponent(id)}`, by, isItemView);
 }
 
 function isItemView(v: unknown): v is ItemView {
@@ -501,10 +488,9 @@ export function closeItem(
   id: string,
   closing: "resolve" | "dismiss",
   body: { note: string; fixed_by?: string },
-  token: string,
-  m: AdminMessages,
-): Promise<Read<QueueItem>> {
-  return writeItem(id, closing, body, token, m);
+  by: Credentials,
+): Promise<QueueItem> {
+  return writeItem(id, closing, body, by);
 }
 
 /** POST /admin/api/queue/{id}/tags: file item `id`'s comment under `tags`,
@@ -515,34 +501,20 @@ export function tagItem(
   id: string,
   seen: string | null,
   tags: FeedbackTag[],
-  token: string,
-  m: AdminMessages,
-): Promise<Read<QueueItem>> {
-  return writeItem(id, "tags", { tags, seen }, token, m);
+  by: Credentials,
+): Promise<QueueItem> {
+  return writeItem(id, "tags", { tags, seen }, by);
 }
 
 /** One of the queue's writes, each answered with the item. */
-async function writeItem(
+function writeItem(
   id: string,
   action: "resolve" | "dismiss" | "tags",
   body: unknown,
-  token: string,
-  m: AdminMessages,
-): Promise<Read<QueueItem>> {
-  let res: Response;
-  try {
-    res = await fetch(`/admin/api/queue/${encodeURIComponent(id)}/${action}`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: JSON.stringify(body),
-      cache: "no-store",
-    });
-  } catch {
-    return { ok: false, status: 0, message: m.unreachable };
-  }
-  const reply: unknown = await res.json().catch(() => null);
-  if (res.ok && isQueueItem(reply)) return { ok: true, value: reply };
-  const message =
-    object(reply) && typeof reply.message === "string" ? reply.message : m.strangeReply(res.status);
-  return { ok: false, status: res.ok ? 502 : res.status, message };
+  by: Credentials,
+): Promise<QueueItem> {
+  return ask(`/admin/api/queue/${encodeURIComponent(id)}/${action}`, by, isQueueItem, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
 }

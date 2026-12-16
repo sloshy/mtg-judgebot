@@ -78,6 +78,9 @@ test("a slow call does not land on the call opened after it", async ({ page, api
   await page.goBack();
   await expect(page).toHaveURL("/calls/b");
   await expect.poll(() => api.requests("GET", "/api/calls/b").length).toBe(2);
+  // Another call: the one before is not shown under this address meanwhile.
+  await expect(page.getByRole("status")).toContainText(en.loading);
+  await expect(current(page)).toHaveCount(0);
   await page.goForward();
   await expect(page).toHaveURL("/calls/a");
   await expect.poll(() => api.requests("GET", "/api/calls/a").length).toBe(2);
@@ -87,6 +90,23 @@ test("a slow call does not land on the call opened after it", async ({ page, api
   await settle(page, api);
   await expect(current(page)).toContainText("Does lifelink stack?");
   await expect(page).toHaveURL("/calls/a");
+});
+
+test("after a missing call, the next shows that it is loading", async ({ page, api }) => {
+  const slow = gate();
+  api.get("/api/calls/a", async () => {
+    if (api.requests("GET", "/api/calls/a").length > 1) await slow.wait;
+    return ok(threadA);
+  });
+  api.get("/api/calls/b", () => refusal(404, "No such answer."));
+  await page.goto("/calls/a");
+  await timeLink(page, "b").click();
+  await expect(page.getByText(en.callMissingTitle)).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole("status")).toContainText(en.loading);
+  await expect(page.getByText(en.callMissingTitle)).toHaveCount(0);
+  slow.open();
+  await expect(current(page)).toContainText("Does lifelink stack?");
 });
 
 test("a rating's state starts afresh on another call's page", async ({ page, api }) => {

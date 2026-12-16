@@ -3,11 +3,12 @@
 // address, so a view is a link like any other; one user's figures link to
 // their answers, and the figures link into the feed.
 
-import { createEffect, createSignal, For, Match, Show, Switch, useContext } from "solid-js";
-import { type Dashboard, failed, fetchStats, type Interface, succeeded } from "./api";
-import { BotMessage, Notice, PersonAvatar, Typing } from "./Chat";
-import { createLoad } from "./load";
+import { createMemo, For, latest, Show, useContext } from "solid-js";
+import { type Dashboard, fetchStats, type Interface } from "./api";
+import { BotMessage, PersonAvatar } from "./Chat";
+import { Arriving, LoadBoundary, publicWords } from "./LoadBoundary";
 import type { Locale, Messages } from "./messages";
+import { createOfferedModels, type OfferedModels } from "./offered";
 import { href, type Route, RouterContext } from "./router";
 import { answeredShare, DashboardSections, type StatsLinks, StatTiles } from "./Stats";
 
@@ -36,73 +37,46 @@ export function DashboardPage(props: {
 }) {
   const router = useContext(RouterContext);
   const m = () => props.m;
-  const read = createLoad(
-    () => ({
-      route: { ...props.route },
+  const offered = createOfferedModels();
+  const report = createMemo(() =>
+    readReport(offered, {
+      route: props.route,
       models: props.models,
       locale: props.locale,
-      m: props.m,
+      // The Dashboard tab clicked on the dashboard reads it again.
       visit: router.location().visit,
     }),
-    ({ route: r, models, locale, m }) =>
-      fetchStats(
-        {
-          days: r.from === undefined ? (r.days ?? DEFAULT_DAYS) : undefined,
-          from: r.from,
-          to: r.to,
-          interface: r.interface,
-          user: r.user,
-          model: models ? r.model : undefined,
-        },
-        locale,
-        m,
-      ),
   );
-  const report = () => succeeded(read());
-  const failure = () => failed(read());
-  // The model chips: the models of the last report read with no model chosen,
-  // for the same range and filters. A report with a model chosen names only
-  // that model, so choosing one would otherwise hide the rest.
-  const scope = () => JSON.stringify({ ...props.route, model: undefined });
-  const [offered, setOffered] = createSignal<{ scope: string; names: string[] }>({
-    scope: "",
-    names: [],
-  });
-  createEffect(
-    () => ({
-      report: report(),
-      loading: read.loading,
-      model: props.route.model,
-      scope: scope(),
-    }),
-    (now) => {
-      if (now.report !== undefined && !now.loading && now.model === undefined)
-        setOffered({ scope: now.scope, names: (now.report.models ?? []).map((x) => x.model) });
-    },
-  );
-  const modelNames = () => {
-    const kept = offered().scope === scope() ? offered().names : [];
-    const chosen = props.route.model;
-    return chosen && !kept.includes(chosen) ? [...kept, chosen] : kept;
+  // A range or a filter is the address, and a new address waits for its
+  // report. The heading and the chips do not: they show what was asked for,
+  // while the report on screen stays, dimmed, until the next one lands.
+  const asked = (): DashboardRoute => {
+    const r = latest(router.route);
+    return r.page === "dashboard" ? r : props.route;
   };
-  const at = (change: Partial<DashboardRoute>): string => href({ ...props.route, ...change });
-  const days = () =>
-    props.route.from === undefined ? (props.route.days ?? DEFAULT_DAYS) : undefined;
+  const user = () => asked().user ?? "";
+  const at = (change: Partial<DashboardRoute>): string => href({ ...asked(), ...change });
+  const days = () => (asked().from === undefined ? (asked().days ?? DEFAULT_DAYS) : undefined);
   return (
     <section class="page dashboard">
       <header class="page-head">
-        <Show when={props.route.user}>{(name) => <PersonAvatar name={name()} large={true} />}</Show>
+        {/* No function child under a condition that reads ahead: its value
+            can be gone while the child still draws (CONVENTIONS.md). */}
+        <Show when={asked().user !== undefined}>
+          <PersonAvatar name={user()} large={true} />
+        </Show>
         <div>
           <h2>
-            {props.route.user ? m().dashboardUserTitle(props.route.user) : m().dashboardTitle}
+            {asked().user === undefined ? m().dashboardTitle : m().dashboardUserTitle(user())}
           </h2>
-          <Show when={props.route.user} fallback={<p class="page-intro">{m().dashboardIntro}</p>}>
-            {(name) => (
-              <p class="page-intro quick-links">
-                <a href={href({ page: "user", name: name() })}>{m().userAnswers(name())}</a>
-                <a href={at({ user: undefined })}>{m().everyone}</a>
-              </p>
-            )}
+          <Show
+            when={asked().user !== undefined}
+            fallback={<p class="page-intro">{m().dashboardIntro}</p>}
+          >
+            <p class="page-intro quick-links">
+              <a href={href({ page: "user", name: user() })}>{m().userAnswers(user())}</a>
+              <a href={at({ user: undefined })}>{m().everyone}</a>
+            </p>
           </Show>
         </div>
       </header>
@@ -129,7 +103,7 @@ export function DashboardPage(props: {
           <a
             class="chip"
             href={at({ interface: undefined })}
-            aria-current={props.route.interface === undefined ? "page" : undefined}
+            aria-current={asked().interface === undefined ? "page" : undefined}
           >
             {m().feedAll}
           </a>
@@ -138,61 +112,93 @@ export function DashboardPage(props: {
               <a
                 class="chip"
                 href={at({ interface: i })}
-                aria-current={props.route.interface === i ? "page" : undefined}
+                aria-current={asked().interface === i ? "page" : undefined}
               >
                 {m().interfaceName[i]}
               </a>
             )}
           </For>
         </nav>
-        <Show when={props.models && modelNames().length > 0}>
-          <nav class="filters" aria-label={m().modelFilterLabel}>
-            <a
-              class="chip"
-              href={at({ model: undefined })}
-              aria-current={props.route.model === undefined ? "page" : undefined}
-            >
-              {m().allModels}
-            </a>
-            <For each={modelNames()}>
-              {(name) => (
-                <a
-                  class="chip chip-mono"
-                  href={at({ model: name })}
-                  aria-current={props.route.model === name ? "page" : undefined}
-                >
-                  {name}
-                </a>
-              )}
-            </For>
-          </nav>
+        <Show when={props.models}>
+          <ModelChips
+            m={m()}
+            asked={asked()}
+            names={offered.names(scopeOf(asked()), asked().model)}
+          />
         </Show>
       </div>
 
-      <Switch fallback={<Typing m={m()} loading={true} />}>
-        <Match when={report()}>{(d) => <Report m={m()} d={d()} />}</Match>
-        <Match when={failure()}>
-          {(f) => (
-            <BotMessage m={m()}>
-              <Notice
-                tone={f().status === 503 ? "note" : "danger"}
-                title={
-                  f().status === 503
-                    ? m().replyTitle.maintenance
-                    : f().status === 429
-                      ? m().replyTitle.rate_limited
-                      : m().replyTitle.error
-                }
-                role="alert"
-              >
-                <p>{f().message}</p>
-              </Notice>
-            </BotMessage>
-          )}
-        </Match>
-      </Switch>
+      <Arriving>
+        <LoadBoundary m={m()} words={publicWords(m())}>
+          <Report m={m()} d={report()} />
+        </LoadBoundary>
+      </Arriving>
     </section>
   );
+}
+
+/** The model filter, when there is a model to offer. */
+function ModelChips(props: { m: Messages; asked: DashboardRoute; names: readonly string[] }) {
+  const at = (model: string | undefined) => href({ ...props.asked, model });
+  return (
+    <Show when={props.names.length > 0}>
+      <nav class="filters" aria-label={props.m.modelFilterLabel}>
+        <a
+          class="chip"
+          href={at(undefined)}
+          aria-current={props.asked.model === undefined ? "page" : undefined}
+        >
+          {props.m.allModels}
+        </a>
+        <For each={props.names}>
+          {(name) => (
+            <a
+              class="chip chip-mono"
+              href={at(name)}
+              aria-current={props.asked.model === name ? "page" : undefined}
+            >
+              {name}
+            </a>
+          )}
+        </For>
+      </nav>
+    </Show>
+  );
+}
+
+/** What a report covers, the model aside: the key its models are offered under. */
+function scopeOf(route: DashboardRoute): string {
+  return JSON.stringify({ ...route, model: undefined });
+}
+
+async function readReport(
+  offered: OfferedModels,
+  by: {
+    route: DashboardRoute;
+    models: boolean;
+    locale: Locale | undefined;
+    visit: number;
+  },
+): Promise<Dashboard> {
+  const r = by.route;
+  const report = await fetchStats(
+    {
+      days: r.from === undefined ? (r.days ?? DEFAULT_DAYS) : undefined,
+      from: r.from,
+      to: r.to,
+      interface: r.interface,
+      user: r.user,
+      model: by.models ? r.model : undefined,
+    },
+    by.locale,
+  );
+  if (r.model === undefined) {
+    offered.learn(
+      scopeOf(r),
+      (report.models ?? []).map((x) => x.model),
+    );
+  }
+  return report;
 }
 
 function Report(props: { m: Messages; d: Dashboard }) {

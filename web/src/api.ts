@@ -3,6 +3,7 @@
 // crates/api/src/feed.rs (the feed's pages and entries).
 
 import type { Locale, Messages } from "./messages";
+import { readJson } from "./request";
 import type { FeedbackTag } from "./router";
 
 export interface Pin {
@@ -279,28 +280,6 @@ export interface FeedPage {
   next: string | null;
 }
 
-/** A read of the feed: the value, or the server's message (in `m` when it
- * sent none). */
-export type Read<T> = { ok: true; value: T } | { ok: false; status: number; message: string };
-
-/** A read's value, else `undefined` (loading or failed).
- *
- * Use it as the `when` of a `<Show>`/`<Match>` and read the children's
- * accessor where the value is used. The condition stays true from one value to
- * the next (a dashboard filter, another call), so the children are not
- * rebuilt. A value copied out of the accessor once would stay on screen. */
-export function succeeded<T extends object>(r: Read<T> | undefined): T | undefined {
-  return r?.ok ? r.value : undefined;
-}
-
-/** A read's failure, else `undefined`; read it as `succeeded` says. Generic
- * over the read's type, so the admin pages' `Read` keeps its own fields. */
-export function failed<R extends { ok: boolean }>(
-  r: R | undefined,
-): Extract<R, { ok: false }> | undefined {
-  return r !== undefined && !r.ok ? (r as Extract<R, { ok: false }>) : undefined;
-}
-
 /** Which calls a feed page holds. */
 export interface FeedQuery {
   cursor?: string;
@@ -310,24 +289,6 @@ export interface FeedQuery {
   q?: string;
 }
 
-async function read<T>(path: string, m: Messages, valid: (v: unknown) => v is T): Promise<Read<T>> {
-  let res: Response;
-  try {
-    res = await fetch(path);
-  } catch {
-    return { ok: false, status: 0, message: m.unreachable };
-  }
-  const body: unknown = await res.json().catch(() => null);
-  if (res.ok && valid(body)) return { ok: true, value: body };
-  const message =
-    typeof body === "object" &&
-    body !== null &&
-    typeof (body as { message?: unknown }).message === "string"
-      ? (body as { message: string }).message
-      : m.strangeReply(res.status);
-  return { ok: false, status: res.status, message };
-}
-
 function withLocale(params: URLSearchParams, locale: Locale | undefined): string {
   if (locale !== undefined) params.set("locale", locale);
   const q = params.toString();
@@ -335,28 +296,19 @@ function withLocale(params: URLSearchParams, locale: Locale | undefined): string
 }
 
 /** GET /api/feed. */
-export function fetchFeed(
-  q: FeedQuery,
-  locale: Locale | undefined,
-  m: Messages,
-): Promise<Read<FeedPage>> {
+export function fetchFeed(q: FeedQuery, locale: Locale | undefined): Promise<FeedPage> {
   const params = new URLSearchParams();
   if (q.cursor) params.set("cursor", q.cursor);
   if (q.interface) params.set("interface", q.interface);
   if (q.user) params.set("user", q.user);
   if (q.q) params.set("q", q.q);
-  return read(`/api/feed${withLocale(params, locale)}`, m, isFeedPage);
+  return readJson(`/api/feed${withLocale(params, locale)}`, isFeedPage);
 }
 
 /** GET /api/calls/{id}. */
-export function fetchCall(
-  id: string,
-  locale: Locale | undefined,
-  m: Messages,
-): Promise<Read<CallThread>> {
-  return read(
+export function fetchCall(id: string, locale: Locale | undefined): Promise<CallThread> {
+  return readJson(
     `/api/calls/${encodeURIComponent(id)}${withLocale(new URLSearchParams(), locale)}`,
-    m,
     isThread,
   );
 }
@@ -519,11 +471,7 @@ export interface StatsQuery {
 }
 
 /** GET /api/stats. */
-export function fetchStats(
-  q: StatsQuery,
-  locale: Locale | undefined,
-  m: Messages,
-): Promise<Read<Dashboard>> {
+export function fetchStats(q: StatsQuery, locale: Locale | undefined): Promise<Dashboard> {
   const params = new URLSearchParams();
   if (q.days !== undefined) params.set("days", String(q.days));
   if (q.from) params.set("from", q.from);
@@ -531,7 +479,7 @@ export function fetchStats(
   if (q.interface) params.set("interface", q.interface);
   if (q.user) params.set("user", q.user);
   if (q.model) params.set("model", q.model);
-  return read(`/api/stats${withLocale(params, locale)}`, m, isDashboard);
+  return readJson(`/api/stats${withLocale(params, locale)}`, isDashboard);
 }
 
 /** Whether `v` reads as a dashboard. */

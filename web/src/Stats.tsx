@@ -253,33 +253,34 @@ export function QuestionsChart(props: { m: Messages; d: Dashboard; links: StatsL
         )}
       >
         <line class="chart-axis" x1="0" x2={WIDTH} y1={HEIGHT - 1} y2={HEIGHT - 1} />
-        <For each={bars()}>
+        {/* By day: the bars are built anew for every report. */}
+        <For each={bars()} keyed={(bar) => bar.day}>
           {(b, i) => {
             const x = () => i() * step() + (step() - width()) / 2;
             // Each segment stands on the ones below it, a gap of the
             // surface between them.
             const segments = () => {
               let base = HEIGHT - AXIS;
-              return SERIES.filter((s) => b.counts[s] > 0).map((s) => {
-                const h = Math.max(scale(b.counts[s]), 1.5);
+              return SERIES.filter((s) => b().counts[s] > 0).map((s) => {
+                const h = Math.max(scale(b().counts[s]), 1.5);
                 const y = base - h;
                 base = y;
                 return { s, y, h };
               });
             };
             return (
-              <Show when={b.total > 0}>
+              <Show when={b().total > 0}>
                 <g class="chart-bar">
-                  <title>{hover(b)}</title>
+                  <title>{hover(b())}</title>
                   <rect class="chart-hit" x={i() * step()} y="0" width={step()} height={HEIGHT} />
-                  <For each={segments()}>
+                  <For each={segments()} keyed={(seg) => seg.s}>
                     {(seg, j) => (
                       <rect
-                        class={["chart-seg", `series-${seg.s}`]}
+                        class={["chart-seg", `series-${seg().s}`]}
                         x={x()}
-                        y={seg.y}
+                        y={seg().y}
                         width={width()}
-                        height={Math.max(seg.h - (j() === 0 ? 0 : 1), 0.75)}
+                        height={Math.max(seg().h - (j() === 0 ? 0 : 1), 0.75)}
                       />
                     )}
                   </For>
@@ -321,12 +322,12 @@ export function QuestionsChart(props: { m: Messages; d: Dashboard; links: StatsL
               </tr>
             </thead>
             <tbody>
-              <For each={bars().filter((b) => b.total > 0)}>
+              <For each={bars().filter((bar) => bar.total > 0)} keyed={(bar) => bar.day}>
                 {(b) => (
                   <tr>
-                    <th scope="row">{label(b)}</th>
-                    <For each={present()}>{(s) => <td>{props.m.count(b.counts[s])}</td>}</For>
-                    <td>{props.m.count(b.total)}</td>
+                    <th scope="row">{label(b())}</th>
+                    <For each={present()}>{(s) => <td>{props.m.count(b().counts[s])}</td>}</For>
+                    <td>{props.m.count(b().total)}</td>
                   </tr>
                 )}
               </For>

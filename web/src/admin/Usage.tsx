@@ -7,14 +7,15 @@
 // queue and the latest data refreshes. `judge-cli stats` prints the same
 // report.
 
-import { createEffect, createSignal, For, Match, Show, Switch, useContext } from "solid-js";
-import { failed, type Interface, succeeded } from "../api";
-import { Typing } from "../Chat";
-import { createLoad } from "../load";
+import { createMemo, For, latest, Show, useContext } from "solid-js";
+import type { Interface } from "../api";
+import { createDraft } from "../draft";
+import { Arriving, LoadBoundary } from "../LoadBoundary";
+import { createOfferedModels, withChosen } from "../offered";
 import { type AdminUsageFilter, href, RouterContext } from "../router";
 import { BarList, DashboardSections, type StatsLinks, StatsSection, StatTiles } from "../Stats";
-import { type AdminContext, ReadFailure } from "./Admin";
-import { fetchUsage, type RunStats, type Usage } from "./api";
+import { type AdminContext, adminWords } from "./Admin";
+import { type Credentials, fetchUsage, type RunStats, type Usage } from "./api";
 
 /** The windows offered, in days. */
 const WINDOWS = [7, 30, 90, 366] as const;
@@ -30,34 +31,36 @@ const LINKS: StatsLinks = {
 
 export function UsagePage(props: { ctx: AdminContext; filter: AdminUsageFilter }) {
   const m = () => props.ctx.m;
-  const read = createLoad(
-    () => ({ filter: { ...props.filter }, token: props.ctx.token, m: props.ctx.m }),
-    (by) => fetchUsage(by.filter, by.token, by.m),
-  );
-  const days = () =>
-    props.filter.from === undefined ? (props.filter.days ?? DEFAULT_DAYS) : undefined;
-  // The models offered: those of the last report read with no model chosen,
-  // for the same range and filters (a report with a model chosen names only
-  // that one), as the public dashboard's chips.
-  const scope = () => JSON.stringify({ ...props.filter, model: undefined });
-  const [offered, setOffered] = createSignal<{ scope: string; names: string[] }>({
-    scope: "",
-    names: [],
+  const router = useContext(RouterContext);
+  const offered = createOfferedModels();
+  const reading = () => ({
+    filter: props.filter,
+    by: props.ctx.by,
+    visit: router.location().visit,
   });
-  createEffect(
-    () => ({
-      usage: succeeded(read()),
-      loading: read.loading,
-      model: props.filter.model,
-      scope: scope(),
-    }),
-    (now) => {
-      if (now.usage !== undefined && !now.loading && now.model === undefined)
-        setOffered({ scope: now.scope, names: (now.usage.models ?? []).map((x) => x.model) });
-    },
-  );
+  const usage = createMemo(() => {
+    const { filter, by } = reading();
+    return readUsage(filter, by);
+  });
+  async function readUsage(filter: AdminUsageFilter, by: Credentials): Promise<Usage> {
+    const got = await fetchUsage(filter, by);
+    if (filter.model === undefined) {
+      offered.learn(
+        scopeOf(filter),
+        (got.models ?? []).map((x) => x.model),
+      );
+    }
+    return got;
+  }
+  // As on the public dashboard: the chips and the form show what was asked
+  // for at once, and the report on screen stays, dimmed, until its own lands.
+  const asked = (): AdminUsageFilter => {
+    const r = latest(router.route);
+    return r.page === "admin" && r.view.view === "usage" ? r.view.filter : props.filter;
+  };
+  const days = () => (asked().from === undefined ? (asked().days ?? DEFAULT_DAYS) : undefined);
   const at = (change: Partial<AdminUsageFilter>) =>
-    href({ page: "admin", view: { view: "usage", filter: { ...props.filter, ...change } } });
+    href({ page: "admin", view: { view: "usage", filter: { ...asked(), ...change } } });
   return (
     <section class="page">
       <header class="page-head">
@@ -85,22 +88,30 @@ export function UsagePage(props: { ctx: AdminContext; filter: AdminUsageFilter }
       </nav>
       <Filters
         ctx={props.ctx}
-        filter={props.filter}
-        models={offered().scope === scope() ? offered().names : []}
+        filter={asked()}
+        models={offered.names(scopeOf(asked()), asked().model)}
       />
-      <Switch fallback={<Typing m={props.ctx.pub} loading={true} />}>
-        <Match when={succeeded(read())}>
-          {(usage) => <Report ctx={props.ctx} usage={usage()} />}
-        </Match>
-        <Match when={failed(read())}>{(f) => <ReadFailure ctx={props.ctx} read={f()} />}</Match>
-      </Switch>
+      <Arriving>
+        <LoadBoundary m={props.ctx.pub} words={adminWords(props.ctx)}>
+          <Report ctx={props.ctx} usage={usage()} />
+        </LoadBoundary>
+      </Arriving>
     </section>
   );
 }
 
+/** What a report covers, the model aside: the key its models are kept under. */
+function scopeOf(filter: AdminUsageFilter): string {
+  return JSON.stringify({ ...filter, model: undefined });
+}
+
 /** Interface, asker and model, as a form whose submission is a new
  * address; the range stays as chosen. */
-function Filters(props: { ctx: AdminContext; filter: AdminUsageFilter; models: string[] }) {
+function Filters(props: {
+  ctx: AdminContext;
+  filter: AdminUsageFilter;
+  models: readonly string[];
+}) {
   const router = useContext(RouterContext);
   const m = () => props.ctx.m;
   let form: HTMLFormElement | undefined;
@@ -108,10 +119,9 @@ function Filters(props: { ctx: AdminContext; filter: AdminUsageFilter; models: s
     const v = form?.elements.namedItem(name);
     return v instanceof HTMLInputElement || v instanceof HTMLSelectElement ? v.value.trim() : "";
   };
-  const models = () => {
-    const chosen = props.filter.model;
-    return chosen && !props.models.includes(chosen) ? [...props.models, chosen] : props.models;
-  };
+  const [where, setWhere] = createDraft(() => props.filter.interface ?? "");
+  const [asker, setAsker] = createDraft(() => props.filter.asker ?? "");
+  const [model, setModel] = createDraft(() => props.filter.model ?? "");
   return (
     <form
       ref={form}
@@ -139,7 +149,7 @@ function Filters(props: { ctx: AdminContext; filter: AdminUsageFilter; models: s
     >
       <label class="admin-field">
         <span>{m().filterInterface}</span>
-        <select name="interface" value={props.filter.interface ?? ""}>
+        <select name="interface" value={where()} onChange={(e) => setWhere(e.currentTarget.value)}>
           <option value="">{m().any}</option>
           <For each={INTERFACES}>{(i) => <option value={i}>{m().interfaceName[i]}</option>}</For>
         </select>
@@ -149,7 +159,8 @@ function Filters(props: { ctx: AdminContext; filter: AdminUsageFilter; models: s
         <input
           name="asker"
           type="text"
-          value={props.filter.asker ?? ""}
+          value={asker()}
+          onInput={(e) => setAsker(e.currentTarget.value)}
           placeholder={m().filterAskerPlaceholder}
           maxlength={100}
           autocomplete="off"
@@ -157,9 +168,11 @@ function Filters(props: { ctx: AdminContext; filter: AdminUsageFilter; models: s
       </label>
       <label class="admin-field">
         <span>{m().filterModel}</span>
-        <select name="model" value={props.filter.model ?? ""}>
+        <select name="model" value={model()} onChange={(e) => setModel(e.currentTarget.value)}>
           <option value="">{m().any}</option>
-          <For each={models()}>{(name) => <option value={name}>{name}</option>}</For>
+          <For each={withChosen(props.models, [model()])}>
+            {(name) => <option value={name}>{name}</option>}
+          </For>
         </select>
       </label>
       <p class="admin-actions">
@@ -167,6 +180,11 @@ function Filters(props: { ctx: AdminContext; filter: AdminUsageFilter; models: s
           {m().applyFilters}
         </button>
         <a
+          onClick={() => {
+            setWhere("");
+            setAsker("");
+            setModel("");
+          }}
           class="chip"
           href={href({
             page: "admin",
@@ -260,11 +278,11 @@ function Report(props: { ctx: AdminContext; usage: Usage }) {
         <Show when={u().spend_by_month.length > 0}>
           <h4 class="stats-subhead">{m().byMonthTitle}</h4>
           <ul class="admin-list">
-            <For each={u().spend_by_month}>
+            <For each={u().spend_by_month} keyed={(mo) => mo.month}>
               {(mo) => (
                 <li>
-                  <strong>{m().month(mo.month)}</strong>
-                  <span>{m().monthLine(m().usd(mo.usd, false), mo.llm_calls)}</span>
+                  <strong>{m().month(mo().month)}</strong>
+                  <span>{m().monthLine(m().usd(mo().usd, false), mo().llm_calls)}</span>
                 </li>
               )}
             </For>
@@ -286,15 +304,15 @@ function Report(props: { ctx: AdminContext; usage: Usage }) {
           fallback={<p class="admin-empty">{m().nothingYet}</p>}
         >
           <ul class="admin-list">
-            <For each={u().lowest_rated}>
+            <For each={u().lowest_rated} keyed={(c) => c.call}>
               {(c) => (
                 <li>
-                  <a href={href({ page: "admin", view: { view: "call", id: c.call } })}>
-                    {c.question}
+                  <a href={href({ page: "admin", view: { view: "call", id: c().call } })}>
+                    {c().question}
                   </a>
                   <span>
-                    {m().lowestLine(c.effective_score, c.ratings)}
-                    <Show when={c.retired}>
+                    {m().lowestLine(c().effective_score, c().ratings)}
+                    <Show when={c().retired}>
                       {" "}
                       <span class="tag-retired">{m().retiredTag}</span>
                     </Show>
@@ -313,10 +331,13 @@ function Report(props: { ctx: AdminContext; usage: Usage }) {
           fallback={<p class="admin-empty">{m().nothingYet}</p>}
         >
           <ul class="admin-list">
-            <For each={(u().feedback ?? []).filter((c) => c.open + c.resolved + c.dismissed > 0)}>
+            <For
+              each={(u().feedback ?? []).filter((c) => c.open + c.resolved + c.dismissed > 0)}
+              keyed={(c) => c.tag}
+            >
               {(c) => (
                 <li>
-                  <Show when={c.tag} fallback={<span>{m().noTags}</span>}>
+                  <Show when={c().tag} fallback={<span>{m().noTags}</span>}>
                     {(tag) => (
                       <a
                         href={href({
@@ -328,7 +349,7 @@ function Report(props: { ctx: AdminContext; usage: Usage }) {
                       </a>
                     )}
                   </Show>
-                  <span>{m().queueCountLine(c.open, c.resolved, c.dismissed)}</span>
+                  <span>{m().queueCountLine(c().open, c().resolved, c().dismissed)}</span>
                 </li>
               )}
             </For>
@@ -343,15 +364,15 @@ function Report(props: { ctx: AdminContext; usage: Usage }) {
           fallback={<p class="admin-empty">{m().nothingYet}</p>}
         >
           <ul class="admin-list">
-            <For each={u().refresh_runs}>
+            <For each={u().refresh_runs} keyed={(r) => r.started_at}>
               {(r) => (
                 <li>
-                  <strong>{r.started_at}</strong>
+                  <strong>{r().started_at}</strong>
                   <span>
-                    {m().refreshLine(r)}
-                    <Show when={r.failed_steps.length > 0}>
+                    {m().refreshLine(r())}
+                    <Show when={r().failed_steps.length > 0}>
                       {" · "}
-                      {m().refreshFailedSteps(r.failed_steps)}
+                      {m().refreshFailedSteps(r().failed_steps)}
                     </Show>
                   </span>
                 </li>
@@ -400,19 +421,19 @@ function Runs(props: { ctx: AdminContext; runs: RunStats }) {
       <h4 class="stats-subhead">{m().byModelTitle}</h4>
       <Show when={r().by_model.length > 0} fallback={<p class="admin-empty">{m().nothingYet}</p>}>
         <ul class="admin-list">
-          <For each={r().by_model}>
+          <For each={r().by_model} keyed={(model) => `${model.provider}/${model.model}`}>
             {(model) => (
               <li>
                 <span>
-                  <strong>{model.model}</strong> · {model.provider}
+                  <strong>{model().model}</strong> · {model().provider}
                 </span>
                 <span>
                   {m().modelLine(
-                    model.requests,
-                    m().tokens(model.input_tokens, model.output_tokens),
-                    model.estimated,
+                    model().requests,
+                    m().tokens(model().input_tokens, model().output_tokens),
+                    model().estimated,
                   )}{" "}
-                  · <strong>{m().usd(model.usd, model.estimated > 0)}</strong>
+                  · <strong>{m().usd(model().usd, model().estimated > 0)}</strong>
                 </span>
               </li>
             )}
@@ -426,11 +447,11 @@ function Runs(props: { ctx: AdminContext; runs: RunStats }) {
         fallback={<p class="admin-empty">{m().nothingYet}</p>}
       >
         <ul class="admin-list">
-          <For each={r().by_interface}>
+          <For each={r().by_interface} keyed={(i) => i.interface}>
             {(i) => (
               <li>
-                <strong>{m().interfaceName[i.interface as Interface] ?? i.interface}</strong>
-                <span>{m().spendLine(i.runs, "runs", m().usd(i.usd, false))}</span>
+                <strong>{m().interfaceName[i().interface as Interface] ?? i().interface}</strong>
+                <span>{m().spendLine(i().runs, "runs", m().usd(i().usd, false))}</span>
               </li>
             )}
           </For>
@@ -440,11 +461,11 @@ function Runs(props: { ctx: AdminContext; runs: RunStats }) {
       <h4 class="stats-subhead">{m().byStageTitle}</h4>
       <Show when={r().by_stage.length > 0} fallback={<p class="admin-empty">{m().nothingYet}</p>}>
         <ul class="admin-list">
-          <For each={r().by_stage}>
+          <For each={r().by_stage} keyed={(s) => s.stage}>
             {(s) => (
               <li>
-                <strong>{stageName(s.stage)}</strong>
-                <span>{m().spendLine(s.requests, "requests", m().usd(s.usd, false))}</span>
+                <strong>{stageName(s().stage)}</strong>
+                <span>{m().spendLine(s().requests, "requests", m().usd(s().usd, false))}</span>
               </li>
             )}
           </For>
@@ -457,23 +478,23 @@ function Runs(props: { ctx: AdminContext; runs: RunStats }) {
         fallback={<p class="admin-empty">{m().nothingYet}</p>}
       >
         <ul class="admin-list">
-          <For each={r().most_expensive}>
+          <For each={r().most_expensive} keyed={(e) => e.run}>
             {(e) => (
               <li>
-                <Show when={e.call} fallback={<span>{e.question ?? m().noQuestion}</span>}>
+                <Show when={e().call} fallback={<span>{e().question ?? m().noQuestion}</span>}>
                   {(call) => (
                     <a href={href({ page: "admin", view: { view: "call", id: call() } })}>
-                      {e.question ?? m().noQuestion}
+                      {e().question ?? m().noQuestion}
                     </a>
                   )}
                 </Show>
                 <span>
                   {m().expensiveLine(
-                    m().interfaceName[e.interface as Interface] ?? e.interface,
-                    e.outcome,
-                    m().when(e.at),
+                    m().interfaceName[e().interface as Interface] ?? e().interface,
+                    e().outcome,
+                    m().when(e().at),
                   )}{" "}
-                  · <strong>{m().usd(e.usd, e.estimated)}</strong>
+                  · <strong>{m().usd(e().usd, e().estimated)}</strong>
                 </span>
               </li>
             )}

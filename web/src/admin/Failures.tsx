@@ -1,20 +1,20 @@
 // /admin/failures: the calls that failed for a reason to look into, each a
 // line that opens onto the error and what the model sent.
 
-import { For, Match, Show, Switch } from "solid-js";
-import { failed, succeeded } from "../api";
-import { PersonAvatar, Typing } from "../Chat";
-import { createLoad } from "../load";
-import { type AdminContext, ReadFailure } from "./Admin";
+import { createMemo, For, Show, useContext } from "solid-js";
+import { PersonAvatar } from "../Chat";
+import { LoadBoundary } from "../LoadBoundary";
+import { RouterContext } from "../router";
+import { type AdminContext, adminWords } from "./Admin";
 import { type Failure, fetchFailures } from "./api";
 import { askerText } from "./Calls";
 
 export function FailuresPage(props: { ctx: AdminContext }) {
   const m = () => props.ctx.m;
-  const read = createLoad(
-    () => ({ token: props.ctx.token, m: props.ctx.m }),
-    (by) => fetchFailures(by.token, by.m),
-  );
+  const router = useContext(RouterContext);
+  const asked = () => ({ by: props.ctx.by, visit: router.location().visit });
+  const read = createMemo(() => fetchFailures(asked().by));
+  const failures = () => read().failures;
   return (
     <section class="page">
       <header class="page-head">
@@ -23,30 +23,22 @@ export function FailuresPage(props: { ctx: AdminContext }) {
           <p class="page-intro">{m().failuresIntro}</p>
         </div>
       </header>
-      <Switch fallback={<Typing m={props.ctx.pub} loading={true} />}>
-        <Match when={succeeded(read())}>
-          {(got) => {
-            const failures = () => got().failures;
-            return (
-              <Show
-                when={failures().length > 0}
-                fallback={<p class="admin-empty">{m().failuresEmpty}</p>}
-              >
-                <ul class="rows">
-                  <For each={failures()}>
-                    {(f) => (
-                      <li>
-                        <FailureRow ctx={props.ctx} failure={f} />
-                      </li>
-                    )}
-                  </For>
-                </ul>
-              </Show>
-            );
-          }}
-        </Match>
-        <Match when={failed(read())}>{(f) => <ReadFailure ctx={props.ctx} read={f()} />}</Match>
-      </Switch>
+      <LoadBoundary m={props.ctx.pub} words={adminWords(props.ctx)} on={router.location()}>
+        <Show
+          when={failures().length > 0}
+          fallback={<p class="admin-empty">{m().failuresEmpty}</p>}
+        >
+          <ul class="rows">
+            <For each={failures()}>
+              {(f) => (
+                <li>
+                  <FailureRow ctx={props.ctx} failure={f} />
+                </li>
+              )}
+            </For>
+          </ul>
+        </Show>
+      </LoadBoundary>
     </section>
   );
 }

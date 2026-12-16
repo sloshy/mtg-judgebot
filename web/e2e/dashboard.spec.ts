@@ -62,9 +62,13 @@ test("a range chosen while another loads wins, whichever answers last", async ({
   );
   await expect(page).toHaveURL("/dashboard?days=7");
   await expect(questions(page)).toHaveText("30");
+  // …and says that it is not the one asked for any more.
+  await expect(page.locator(".report")).toHaveAttribute("aria-busy", "true");
+  await expect(page.locator(".report")).toHaveClass(/is-pending/);
 
   await ranges(page).getByRole("link", { name: "90 days" }).click();
   await expect(questions(page)).toHaveText("90");
+  await expect(page.locator(".report")).not.toHaveAttribute("aria-busy");
   await expect(ranges(page).getByRole("link", { name: "90 days" })).toHaveAttribute(
     "aria-current",
     "page",
@@ -131,6 +135,8 @@ test("the model chips stay when one is chosen", async ({ page, api }) => {
   await models(page).getByRole("link", { name: "model-a" }).click();
   await expect(page).toHaveURL("/dashboard?model=model-a");
   await expect(questions(page)).toHaveText("8");
+  // The chip is the same element, so the focus stays on it.
+  await expect(models(page).getByRole("link", { name: "model-a" })).toBeFocused();
   // The report now names one model; the chips still offer both.
   await expect(models(page).getByRole("link")).toHaveText([en.allModels, "model-a", "model-b"]);
   await expect(models(page).getByRole("link", { name: "model-a" })).toHaveAttribute(
@@ -242,6 +248,12 @@ test("one user's figures link to their answers and back to everyone's", async ({
   await expect(page).toHaveURL("/dashboard");
   await expect(page.getByRole("heading", { name: en.dashboardTitle })).toBeVisible();
   await expect(questions(page)).toHaveText("12");
+  await page.goBack();
+  await expect(page.getByRole("heading", { name: en.dashboardUserTitle("alice") })).toBeVisible();
+  await expect(questions(page)).toHaveText("4");
+  await page.goForward();
+  await expect(page.getByRole("heading", { name: en.dashboardTitle })).toBeVisible();
+  await expect(questions(page)).toHaveText("12");
 });
 
 test("an empty range says so", async ({ page, api }) => {
@@ -292,10 +304,56 @@ test("a report that fails after one was shown replaces it with the failure", asy
   await expect(questions(page)).toHaveText("12");
   await ranges(page).getByRole("link", { name: "7 days" }).click();
   await expect(page.getByRole("alert")).toContainText("The database is busy.");
+  // One that fails again is another failure, not the dots for ever.
+  await tabs(page).getByRole("link", { name: en.navDashboard }).click();
+  await expect(questions(page)).toHaveText("12");
+  await page.goBack();
+  await expect(page.getByRole("alert")).toContainText("The database is busy.");
   await expect(questions(page)).toHaveCount(0);
   // The chips stay, so there is a way out.
   await ranges(page).getByRole("link", { name: "30 days" }).click();
   await expect(questions(page)).toHaveText("12");
+});
+
+test("after a failure, a slow report shows that it is loading", async ({ page, api }) => {
+  const slow = gate();
+  api.get("/api/stats", async (asked) => {
+    const days = asked.query.get("days");
+    if (days === "7") return refusal(500, "The database is busy.");
+    if (days === "90") await slow.wait;
+    return ok(dashboard({ questions: Number(days) }));
+  });
+  await page.goto("/dashboard");
+  await ranges(page).getByRole("link", { name: "7 days" }).click();
+  await expect(page.getByRole("alert")).toContainText("The database is busy.");
+  await ranges(page).getByRole("link", { name: "90 days" }).click();
+  await expect(page.getByRole("status")).toContainText(en.loading);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  slow.open();
+  await expect(questions(page)).toHaveText("90");
+  await expect(page.locator(".report")).not.toHaveAttribute("aria-busy");
+});
+
+test("a model whose report fails keeps its chip, the others and the focus", async ({
+  page,
+  api,
+}) => {
+  api.get("/api/stats", (asked) =>
+    asked.query.get("model") === null
+      ? ok(
+          dashboard({
+            models: ["model-a", "model-b"].map((model) => ({ model, answered: 4, extracted: 4 })),
+          }),
+        )
+      : refusal(503, "Down for an upgrade."),
+  );
+  await page.goto("/dashboard");
+  const chip = models(page).getByRole("link", { name: "model-a" });
+  await chip.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("alert")).toContainText("Down for an upgrade.");
+  await expect(models(page).getByRole("link")).toHaveText([en.allModels, "model-a", "model-b"]);
+  await expect(chip).toBeFocused();
 });
 
 test("the dashboard is missing where the server does not serve it", async ({ page, api }) => {

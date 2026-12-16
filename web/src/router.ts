@@ -3,7 +3,14 @@
 // loads directly and survives a refresh; moving between routes uses the
 // History API and never reloads the page.
 
-import { type Accessor, createContext, createMemo, createSignal, onCleanup } from "solid-js";
+import {
+  type Accessor,
+  createContext,
+  createMemo,
+  createSignal,
+  latest,
+  onCleanup,
+} from "solid-js";
 import type { Interface } from "./api";
 
 export type Route =
@@ -324,6 +331,9 @@ export interface Router {
   location: Accessor<Location>;
   /** The location's route; unchanged by a visit to the same address. */
   route: Accessor<Route>;
+  /** Whether the visitor has gone somewhere and the page still shows where
+   * they were, until what the new address reads has landed. */
+  arriving: Accessor<boolean>;
   /** Go to `to` without reloading, as a new history entry. */
   navigate: (to: string) => void;
 }
@@ -386,7 +396,8 @@ export function createRouter(): Router {
   });
 
   const route = createMemo(() => location().route);
-  return { location, route, navigate };
+  const arriving = () => latest(location) !== location();
+  return { location, route, arriving, navigate };
 }
 
 /** The address a click asks the page to go to by itself, or undefined when

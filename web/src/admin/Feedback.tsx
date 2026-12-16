@@ -4,10 +4,21 @@
 // for. /admin/feedback/<id>: one item, its comment beside the call's full
 // material, the form that files it under tags and the form that closes it.
 
-import { createSignal, For, Match, Show, Switch, useContext } from "solid-js";
-import { failed, type Interface, succeeded } from "../api";
-import { BotMessage, Message, Notice, PersonAvatar, Typing } from "../Chat";
-import { createLoad } from "../load";
+import {
+  action,
+  createMemo,
+  createOptimistic,
+  createSignal,
+  For,
+  Show,
+  useContext,
+} from "solid-js";
+import { call } from "../action";
+import type { Interface } from "../api";
+import { Message, PersonAvatar } from "../Chat";
+import { createDraft } from "../draft";
+import { LoadBoundary, LoadFailure } from "../LoadBoundary";
+import { createPages } from "../pages";
 import {
   type AdminQueueFilter,
   FEEDBACK_TAGS,
@@ -17,51 +28,32 @@ import {
   RATER_KINDS,
   RouterContext,
 } from "../router";
-import { type AdminContext, ReadFailure } from "./Admin";
+import { type AdminContext, adminWords } from "./Admin";
 import {
+  type Credentials,
   closeItem,
   fetchItem,
   fetchQueue,
   type ItemView,
   type QueueItem,
-  type Read,
   tagItem,
 } from "./api";
 import { CallDetailView } from "./Call";
+import type { AdminMessages } from "./messages";
 
 const INTERFACES: readonly Interface[] = ["discord", "web", "mcp", "cli", "agent_session", "agent"];
 
 export function FeedbackPage(props: { ctx: AdminContext; filter: AdminQueueFilter }) {
+  const router = useContext(RouterContext);
   const m = () => props.ctx.m;
-  const [items, setItems] = createSignal<QueueItem[]>([]);
-  const [next, setNext] = createSignal<string | null>(null);
-  const [failure, setFailure] = createSignal<Read<unknown> | null>(null);
-  const [loading, setLoading] = createSignal(false);
-  let latest = 0;
-
-  /** What a page of this queue is read with. */
-  const asking = () => ({ filter: { ...props.filter }, token: props.ctx.token, m: props.ctx.m });
-
-  async function load(by: ReturnType<typeof asking>, cursor?: string) {
-    const mine = ++latest;
-    if (cursor === undefined) {
-      setItems([]);
-      setNext(null);
-      setFailure(null);
-    }
-    setLoading(true);
-    const page = await fetchQueue(by.filter, cursor, by.token, by.m);
-    if (mine !== latest) return;
-    setLoading(false);
-    if (page.ok) {
-      setItems((had) => (cursor === undefined ? page.value.items : [...had, ...page.value.items]));
-      setNext(page.value.next);
-      setFailure(null);
-    } else {
-      setFailure(page);
-    }
-  }
-  const first = createLoad(asking, (by) => load(by));
+  const pages = createPages(
+    () => ({
+      filter: { ...props.filter },
+      by: props.ctx.by,
+      visit: router.location().visit,
+    }),
+    ({ filter, by }, cursor) => fetchQueue(filter, cursor, by),
+  );
 
   return (
     <section class="page">
@@ -72,19 +64,19 @@ export function FeedbackPage(props: { ctx: AdminContext; filter: AdminQueueFilte
         </div>
       </header>
       <Filters ctx={props.ctx} filter={props.filter} />
-      <Show when={!first.loading} fallback={<Typing m={props.ctx.pub} loading={true} />}>
+      <LoadBoundary m={props.ctx.pub} words={adminWords(props.ctx)} on={router.location()}>
         <Show
-          when={items().length > 0}
+          when={pages.items().length > 0}
           fallback={
             // A page whose every item the server left out (values it could
             // not read) is empty but has a next: not "nothing here".
-            <Show when={failure() === null && !next()}>
+            <Show when={!pages.hasMore()}>
               <p class="admin-empty">{m().feedbackEmpty}</p>
             </Show>
           }
         >
           <ul class="rows">
-            <For each={items()}>
+            <For each={pages.items()}>
               {(item) => (
                 <li>
                   <Row ctx={props.ctx} item={item} />
@@ -93,22 +85,24 @@ export function FeedbackPage(props: { ctx: AdminContext; filter: AdminQueueFilte
             </For>
           </ul>
         </Show>
-      </Show>
-      <Show when={failure()}>{(f) => <ReadFailure ctx={props.ctx} read={f()} />}</Show>
-      <Show when={next()}>
-        {(cursor) => (
+        <Show when={pages.failure()}>
+          {(error) => (
+            <LoadFailure m={props.ctx.pub} words={adminWords(props.ctx)} error={error()} />
+          )}
+        </Show>
+        <Show when={pages.hasMore()}>
           <p class="more">
             <button
               type="button"
               class="button-quiet"
-              disabled={loading()}
-              onClick={() => void load(asking(), cursor())}
+              disabled={pages.loading()}
+              onClick={() => pages.more()}
             >
-              {loading() ? m().loading : m().loadMoreFeedback}
+              {pages.loading() ? m().loading : m().loadMoreFeedback}
             </button>
           </p>
-        )}
-      </Show>
+        </Show>
+      </LoadBoundary>
     </section>
   );
 }
@@ -126,6 +120,11 @@ function Filters(props: { ctx: AdminContext; filter: AdminQueueFilter }) {
     const v = form?.elements.namedItem(name);
     return v instanceof HTMLInputElement && v.checked;
   };
+  const [status, setStatus] = createDraft(() => props.filter.status ?? "");
+  const [tag, setTag] = createDraft(() => props.filter.tag ?? "");
+  const [where, setWhere] = createDraft(() => props.filter.interface ?? "");
+  const [rater, setRater] = createDraft(() => props.filter.rater ?? "");
+  const [unwanted, setUnwanted] = createDraft(() => (props.filter.unwanted === true ? "true" : ""));
   return (
     <form
       ref={form}
@@ -151,41 +150,56 @@ function Filters(props: { ctx: AdminContext; filter: AdminQueueFilter }) {
     >
       <label class="admin-field">
         <span>{m().filterStatus}</span>
-        <select name="status" value={props.filter.status ?? ""}>
+        <select name="status" value={status()} onChange={(e) => setStatus(e.currentTarget.value)}>
           <option value="">{m().any}</option>
           <For each={QUEUE_STATUSES}>{(s) => <option value={s}>{m().statusName[s]}</option>}</For>
         </select>
       </label>
       <label class="admin-field">
         <span>{m().filterTag}</span>
-        <select name="tag" value={props.filter.tag ?? ""}>
+        <select name="tag" value={tag()} onChange={(e) => setTag(e.currentTarget.value)}>
           <option value="">{m().any}</option>
           <For each={FEEDBACK_TAGS}>{(t) => <option value={t}>{m().tagName[t]}</option>}</For>
         </select>
       </label>
       <label class="admin-field">
         <span>{m().filterInterface}</span>
-        <select name="interface" value={props.filter.interface ?? ""}>
+        <select name="interface" value={where()} onChange={(e) => setWhere(e.currentTarget.value)}>
           <option value="">{m().any}</option>
           <For each={INTERFACES}>{(i) => <option value={i}>{m().interfaceName[i]}</option>}</For>
         </select>
       </label>
       <label class="admin-field">
         <span>{m().filterRater}</span>
-        <select name="rater" value={props.filter.rater ?? ""}>
+        <select name="rater" value={rater()} onChange={(e) => setRater(e.currentTarget.value)}>
           <option value="">{m().any}</option>
           <For each={RATER_KINDS}>{(k) => <option value={k}>{m().raterName[k]}</option>}</For>
         </select>
       </label>
       <label class="admin-check">
-        <input type="checkbox" name="unwanted" checked={props.filter.unwanted === true} />
+        <input
+          type="checkbox"
+          name="unwanted"
+          checked={unwanted() === "true"}
+          onChange={(e) => setUnwanted(e.currentTarget.checked ? "true" : "")}
+        />
         {m().filterUnwanted}
       </label>
       <p class="admin-actions">
         <button type="submit" class="chip chip-action">
           {m().applyFilters}
         </button>
-        <a class="chip" href={href({ page: "admin", view: { view: "feedback", filter: {} } })}>
+        <a
+          onClick={() => {
+            setStatus("");
+            setTag("");
+            setWhere("");
+            setRater("");
+            setUnwanted("");
+          }}
+          class="chip"
+          href={href({ page: "admin", view: { view: "feedback", filter: {} } })}
+        >
           {m().clearFilters}
         </a>
       </p>
@@ -236,16 +250,12 @@ function Tags(props: { ctx: AdminContext; item: QueueItem }) {
 
 export function ItemPage(props: { ctx: AdminContext; id: string }) {
   const m = () => props.ctx.m;
-  const read = createLoad(
-    () => ({ id: props.id, token: props.ctx.token, m: props.ctx.m }),
-    (by) => fetchItem(by.id, by.token, by.m),
-  );
-  // Only onto the item it changed: a reply that lands once the page shows
-  // another item is not that item's.
-  const changed = (item: QueueItem) => {
-    const r = read();
-    if (r?.ok && r.value.item.id === item.id) read.set({ ok: true, value: { ...r.value, item } });
-  };
+  const router = useContext(RouterContext);
+  const asked = () => ({ id: props.id, by: props.ctx.by, visit: router.location().visit });
+  const read = createMemo(() => {
+    const { id, by } = asked();
+    return fetchItem(id, by);
+  });
   return (
     <section class="page">
       <p class="back">
@@ -254,38 +264,33 @@ export function ItemPage(props: { ctx: AdminContext; id: string }) {
           {m().backToFeedback}
         </a>
       </p>
-      <Switch fallback={<Typing m={props.ctx.pub} loading={true} />}>
-        {/* Keyed on the item's id, not the value: closing or tagging the item
-            replaces the value and its forms keep their confirmations, while
-            another item (a jump through history) starts with fresh forms. */}
-        <Match when={succeeded(read())}>
-          {(view) => (
-            <Show when={view().item.id} keyed>
-              {(_id) => <Item ctx={props.ctx} view={view()} changed={changed} />}
-            </Show>
-          )}
-        </Match>
-        <Match when={failed(read())}>
-          {(f) => (
-            <Show when={f().status === 404} fallback={<ReadFailure ctx={props.ctx} read={f()} />}>
-              <BotMessage m={props.ctx.pub}>
-                <Notice tone="note" title={m().itemMissingTitle}>
-                  <p>{f().message}</p>
-                </Notice>
-              </BotMessage>
-            </Show>
-          )}
-        </Match>
-      </Switch>
+      <LoadBoundary
+        m={props.ctx.pub}
+        words={adminWords(props.ctx)}
+        missing={m().itemMissingTitle}
+        on={router.location()}
+      >
+        {/* Keyed on the id, not the value: the same item read again (a new
+            token, another visit) keeps its forms and what they hold, while
+            another item (a jump through history) starts with fresh ones. */}
+        <Show when={read().item.id} keyed>
+          {(_id) => <Item ctx={props.ctx} view={read()} />}
+        </Show>
+      </LoadBoundary>
     </section>
   );
 }
 
 /** The rater's comment as their message, the item's facts, the forms that
  * tag and close it, then the call whole. */
-function Item(props: { ctx: AdminContext; view: ItemView; changed: (item: QueueItem) => void }) {
+function Item(props: { ctx: AdminContext; view: ItemView }) {
+  // The item as read, then as the server answered the last save with it.
+  const [item, setItem] = createSignal(() => props.view.item);
+  // Which form is being saved. Both are locked meanwhile: each answer brings
+  // the whole item, so two saves at once could leave the older one on screen.
+  const [saving, setSaving] = createOptimistic<Saving>(null);
   const m = () => props.ctx.m;
-  const i = () => props.view.item;
+  const i = item;
   return (
     <>
       <article class="exchange">
@@ -387,10 +392,10 @@ function Item(props: { ctx: AdminContext; view: ItemView; changed: (item: QueueI
       </section>
 
       <Show when={i().comment !== null}>
-        <TagForm ctx={props.ctx} item={i()} tagged={props.changed} />
+        <TagForm ctx={props.ctx} item={i()} saving={saving()} lock={setSaving} saved={setItem} />
       </Show>
 
-      <CloseForm ctx={props.ctx} item={i()} closed={props.changed} />
+      <CloseForm ctx={props.ctx} item={i()} saving={saving()} lock={setSaving} saved={setItem} />
 
       <CallDetailView ctx={props.ctx} call={props.view.call} />
     </>
@@ -399,11 +404,9 @@ function Item(props: { ctx: AdminContext; view: ItemView; changed: (item: QueueI
 
 /** File the comment under tags of the operator's choosing: one checkbox
  * per tag, the comment's own ticked. */
-function TagForm(props: { ctx: AdminContext; item: QueueItem; tagged: (item: QueueItem) => void }) {
+function TagForm(props: FormProps) {
   const m = () => props.ctx.m;
-  const [saving, setSaving] = createSignal(false);
-  const [done, setDone] = createSignal<string | null>(null);
-  const [failure, setFailure] = createSignal<Read<unknown> | null>(null);
+  const [outcome, setOutcome] = createSignal<Outcome | null>(null);
   // The operator's unsaved ticks, with the comment they were made on
   // (`commented_at`); null while the boxes are as the item has them. The
   // item is replaced by every save, the other form's too: a draft outlives
@@ -413,27 +416,20 @@ function TagForm(props: { ctx: AdminContext; item: QueueItem; tagged: (item: Que
   const current = (): TagDraft =>
     draft() ?? { tags: props.item.tags, seen: props.item.commented_at };
 
-  async function save() {
-    const { tags: ticked, seen } = current();
-    const tags = FEEDBACK_TAGS.filter((t) => ticked.includes(t));
-    setFailure(null);
-    if (tags.length === 0) {
-      setDone(m().tagsNeedOne);
-      return;
-    }
-    setSaving(true);
-    setDone(null);
-    const r = await tagItem(props.item.id, seen, tags, props.ctx.token, m());
-    setSaving(false);
-    if (r.ok) {
-      setDone(m().tagsSaved);
+  // Everything it needs is handed over: by the time the server answers, the
+  // page it was started from may be gone.
+  const save = action(function* (by: SaveBy, seen: string | null, tags: FeedbackTag[]) {
+    by.lock("tags");
+    try {
+      const item = yield* call(tagItem(by.id, seen, tags, by.by));
       // Stored: the boxes are the item's again.
       setDraft(null);
-      props.tagged(r.value);
-    } else {
-      setFailure(r);
+      setOutcome({ done: by.m.tagsSaved });
+      by.saved(item);
+    } catch (error) {
+      setOutcome({ error });
     }
-  }
+  });
 
   return (
     <section class="admin-section" aria-labelledby="tags-title">
@@ -443,11 +439,14 @@ function TagForm(props: { ctx: AdminContext; item: QueueItem; tagged: (item: Que
         class="admin-filters"
         onSubmit={(e) => {
           e.preventDefault();
-          void save();
+          const { tags: ticked, seen } = current();
+          const tags = FEEDBACK_TAGS.filter((t) => ticked.includes(t));
+          if (tags.length === 0) setOutcome({ done: m().tagsNeedOne });
+          else void save(saveBy(props), seen, tags);
         }}
       >
         {/* Locked while a save is out: its answer replaces what is ticked. */}
-        <fieldset class="admin-tags" aria-labelledby="tags-title" disabled={saving()}>
+        <fieldset class="admin-tags" aria-labelledby="tags-title" disabled={props.saving !== null}>
           <For each={FEEDBACK_TAGS}>
             {(t) => (
               <label>
@@ -468,20 +467,81 @@ function TagForm(props: { ctx: AdminContext; item: QueueItem; tagged: (item: Que
           </For>
         </fieldset>
         <p class="admin-actions">
-          <button type="submit" class="chip chip-action" disabled={saving()}>
-            {saving() ? m().saving : m().tagsSave}
+          <button type="submit" class="chip chip-action" disabled={props.saving !== null}>
+            {props.saving === "tags" ? m().saving : m().tagsSave}
           </button>
-          <Show when={done()}>
-            {(text) => (
-              <span class="admin-note" role="status">
-                {text()}
-              </span>
-            )}
-          </Show>
+          <Done outcome={props.saving === "tags" ? null : outcome()} />
         </p>
       </form>
-      <Show when={failure()}>{(f) => <ReadFailure ctx={props.ctx} read={f()} />}</Show>
+      <Failed ctx={props.ctx} outcome={props.saving === "tags" ? null : outcome()} />
     </section>
+  );
+}
+
+/** Which of an item's forms is being saved. */
+type Saving = "tags" | "close" | null;
+
+/** What each of an item's forms is given. */
+interface FormProps {
+  ctx: AdminContext;
+  item: QueueItem;
+  saving: Saving;
+  /** Lock both forms for the action that calls it. */
+  lock: (saving: Saving) => void;
+  /** The server stored a save and answered with the item as it now stands. */
+  saved: (item: QueueItem) => void;
+}
+
+/** What a save takes with it from its form. */
+interface SaveBy extends Pick<FormProps, "lock" | "saved"> {
+  id: string;
+  by: Credentials;
+  m: AdminMessages;
+}
+
+/** For a handler: the form's props as they are now. */
+function saveBy(form: FormProps): SaveBy {
+  return {
+    id: form.item.id,
+    by: form.ctx.by,
+    m: form.ctx.m,
+    lock: form.lock,
+    saved: form.saved,
+  };
+}
+
+/** How a form's last save went: what to say, or the error it failed with. */
+type Outcome = { done: string } | { error: unknown };
+
+function Done(props: { outcome: Outcome | null }) {
+  const text = () =>
+    props.outcome !== null && "done" in props.outcome ? props.outcome.done : undefined;
+  return (
+    <Show when={text()}>
+      {(said) => (
+        <span class="admin-note" role="status">
+          {said()}
+        </span>
+      )}
+    </Show>
+  );
+}
+
+function Failed(props: { ctx: AdminContext; outcome: Outcome | null }) {
+  const error = () =>
+    props.outcome !== null && "error" in props.outcome ? props.outcome.error : undefined;
+  return (
+    <Show when={error()}>
+      {(e) => (
+        <LoadFailure
+          m={props.ctx.pub}
+          // A 401 too: a form still here to show it was refused for a token
+          // that another has replaced.
+          words={{ ...adminWords(props.ctx), refusedElsewhere: false }}
+          error={e()}
+        />
+      )}
+    </Show>
   );
 }
 
@@ -498,15 +558,9 @@ interface CloseDraft {
 }
 
 /** Resolve or dismiss, with a note and what fixed it. */
-function CloseForm(props: {
-  ctx: AdminContext;
-  item: QueueItem;
-  closed: (item: QueueItem) => void;
-}) {
+function CloseForm(props: FormProps) {
   const m = () => props.ctx.m;
-  const [saving, setSaving] = createSignal(false);
-  const [done, setDone] = createSignal<string | null>(null);
-  const [failure, setFailure] = createSignal<Read<unknown> | null>(null);
+  const [outcome, setOutcome] = createSignal<Outcome | null>(null);
   // What the operator typed and has not sent; null while the fields are as
   // the item has them. The item is replaced by every save, the tags' too,
   // and a draft outlives that.
@@ -515,34 +569,33 @@ function CloseForm(props: {
     draft() ?? { note: props.item.note ?? "", fixedBy: props.item.fixed_by ?? "" };
   let noteBox: HTMLTextAreaElement | undefined;
 
-  async function close(closing: "resolve" | "dismiss") {
+  const send = action(function* (
+    by: SaveBy,
+    closing: "resolve" | "dismiss",
+    body: { note: string; fixed_by?: string },
+  ) {
+    by.lock("close");
+    try {
+      const item = yield* call(closeItem(by.id, closing, body, by.by));
+      // Stored: the fields are the item's again.
+      setDraft(null);
+      setOutcome({ done: by.m.closed(item.status) });
+      by.saved(item);
+    } catch (error) {
+      setOutcome({ error });
+    }
+  });
+
+  function close(closing: "resolve" | "dismiss") {
     const typed = current();
-    const text = typed.note.trim();
-    if (text === "") {
+    const note = typed.note.trim();
+    if (note === "") {
       noteBox?.focus();
       noteBox?.reportValidity();
       return;
     }
-    setSaving(true);
-    setDone(null);
-    setFailure(null);
     const fix = typed.fixedBy.trim();
-    const r = await closeItem(
-      props.item.id,
-      closing,
-      fix === "" ? { note: text } : { note: text, fixed_by: fix },
-      props.ctx.token,
-      m(),
-    );
-    setSaving(false);
-    if (r.ok) {
-      setDone(m().closed(r.value.status));
-      // Stored: the fields are the item's again.
-      setDraft(null);
-      props.closed(r.value);
-    } else {
-      setFailure(r);
-    }
+    void send(saveBy(props), closing, fix === "" ? { note } : { note, fixed_by: fix });
   }
 
   return (
@@ -553,12 +606,12 @@ function CloseForm(props: {
         class="admin-filters admin-close"
         onSubmit={(e) => {
           e.preventDefault();
-          void close("resolve");
+          close("resolve");
         }}
       >
         <label class="admin-field admin-field-wide">
           <span>{m().closeNote}</span>
-          {/* Both fields are locked while a close is out: its answer
+          {/* Both fields are locked while a save is out: its answer
               replaces what they hold. */}
           <textarea
             ref={noteBox}
@@ -567,7 +620,7 @@ function CloseForm(props: {
             rows={3}
             maxlength={2000}
             placeholder={m().closeNotePlaceholder}
-            readonly={saving()}
+            readonly={props.saving !== null}
             value={current().note}
             onInput={(e) => setDraft({ ...current(), note: e.currentTarget.value })}
           />
@@ -579,33 +632,27 @@ function CloseForm(props: {
             maxlength={200}
             autocomplete="off"
             placeholder={m().closeFixedByPlaceholder}
-            readonly={saving()}
+            readonly={props.saving !== null}
             value={current().fixedBy}
             onInput={(e) => setDraft({ ...current(), fixedBy: e.currentTarget.value })}
           />
         </label>
         <p class="admin-actions">
-          <button type="submit" class="chip chip-action" disabled={saving()}>
-            {saving() ? m().saving : m().resolve}
+          <button type="submit" class="chip chip-action" disabled={props.saving !== null}>
+            {props.saving === "close" ? m().saving : m().resolve}
           </button>
           <button
             type="button"
             class="chip"
-            disabled={saving()}
-            onClick={() => void close("dismiss")}
+            disabled={props.saving !== null}
+            onClick={() => close("dismiss")}
           >
             {m().dismiss}
           </button>
-          <Show when={done()}>
-            {(text) => (
-              <span class="admin-note" role="status">
-                {text()}
-              </span>
-            )}
-          </Show>
+          <Done outcome={props.saving === "close" ? null : outcome()} />
         </p>
       </form>
-      <Show when={failure()}>{(f) => <ReadFailure ctx={props.ctx} read={f()} />}</Show>
+      <Failed ctx={props.ctx} outcome={props.saving === "close" ? null : outcome()} />
     </section>
   );
 }

@@ -3,47 +3,36 @@
 
 import { createSignal, For, Show, useContext } from "solid-js";
 import type { Interface } from "../api";
-import { PersonAvatar, Typing } from "../Chat";
-import { createLoad } from "../load";
+import { PersonAvatar } from "../Chat";
+import { createDraft } from "../draft";
+import { LoadBoundary, LoadFailure } from "../LoadBoundary";
+import { withChosen } from "../offered";
+import { createPages } from "../pages";
 import { type AdminCallFilter, href, RouterContext } from "../router";
-import { type AdminContext, ReadFailure } from "./Admin";
-import { type CallRow, fetchCalls, type Read } from "./api";
+import { type AdminContext, adminWords } from "./Admin";
+import { type CallRow, fetchCalls } from "./api";
 
 const INTERFACES: readonly Interface[] = ["discord", "web", "mcp", "cli", "agent_session", "agent"];
 
 export function CallsPage(props: { ctx: AdminContext; filter: AdminCallFilter }) {
+  const router = useContext(RouterContext);
   const m = () => props.ctx.m;
-  const [rows, setRows] = createSignal<CallRow[]>([]);
-  const [next, setNext] = createSignal<string | null>(null);
-  const [models, setModels] = createSignal<string[]>([]);
-  const [failure, setFailure] = createSignal<Read<unknown> | null>(null);
-  const [loading, setLoading] = createSignal(false);
-  let latest = 0;
-
-  /** What a page of this list is read with. */
-  const asking = () => ({ filter: { ...props.filter }, token: props.ctx.token, m: props.ctx.m });
-
-  async function load(by: ReturnType<typeof asking>, cursor?: string) {
-    const mine = ++latest;
-    if (cursor === undefined) {
-      setRows([]);
-      setNext(null);
-      setFailure(null);
-    }
-    setLoading(true);
-    const page = await fetchCalls(by.filter, cursor, by.token, by.m);
-    if (mine !== latest) return;
-    setLoading(false);
-    if (page.ok) {
-      setRows((had) => (cursor === undefined ? page.value.calls : [...had, ...page.value.calls]));
-      setNext(page.value.next);
-      setModels(page.value.models);
-      setFailure(null);
-    } else {
-      setFailure(page);
-    }
-  }
-  const first = createLoad(asking, (by) => load(by));
+  // The models a page of calls names, for the filter. Written where a page
+  // lands and not derived from the list: the form must stand, with what is
+  // typed into it, while the list is read and when it cannot be.
+  const [models, setModels] = createSignal<readonly string[]>([]);
+  const pages = createPages(
+    () => ({
+      filter: { ...props.filter },
+      by: props.ctx.by,
+      visit: router.location().visit,
+    }),
+    async ({ filter, by }, cursor) => {
+      const page = await fetchCalls(filter, cursor, by);
+      setModels(page.models);
+      return { items: page.calls, next: page.next };
+    },
+  );
 
   return (
     <section class="page">
@@ -54,17 +43,19 @@ export function CallsPage(props: { ctx: AdminContext; filter: AdminCallFilter })
         </div>
       </header>
       <Filters ctx={props.ctx} filter={props.filter} models={models()} />
-      <Show when={!first.loading} fallback={<Typing m={props.ctx.pub} loading={true} />}>
+      <LoadBoundary m={props.ctx.pub} words={adminWords(props.ctx)} on={router.location()}>
         <Show
-          when={rows().length > 0}
+          when={pages.items().length > 0}
           fallback={
-            <Show when={failure() === null}>
+            // A page whose every row the server left out (values it could
+            // not read) is empty but has a next: not "no calls match".
+            <Show when={!pages.hasMore()}>
               <p class="admin-empty">{m().callsEmpty}</p>
             </Show>
           }
         >
           <ul class="rows">
-            <For each={rows()}>
+            <For each={pages.items()}>
               {(row) => (
                 <li>
                   <Row ctx={props.ctx} row={row} />
@@ -73,29 +64,31 @@ export function CallsPage(props: { ctx: AdminContext; filter: AdminCallFilter })
             </For>
           </ul>
         </Show>
-      </Show>
-      <Show when={failure()}>{(f) => <ReadFailure ctx={props.ctx} read={f()} />}</Show>
-      <Show when={next()}>
-        {(cursor) => (
+        <Show when={pages.failure()}>
+          {(error) => (
+            <LoadFailure m={props.ctx.pub} words={adminWords(props.ctx)} error={error()} />
+          )}
+        </Show>
+        <Show when={pages.hasMore()}>
           <p class="more">
             <button
               type="button"
               class="button-quiet"
-              disabled={loading()}
-              onClick={() => void load(asking(), cursor())}
+              disabled={pages.loading()}
+              onClick={() => pages.more()}
             >
-              {loading() ? m().loading : m().loadMore}
+              {pages.loading() ? m().loading : m().loadMore}
             </button>
           </p>
-        )}
-      </Show>
+        </Show>
+      </LoadBoundary>
     </section>
   );
 }
 
 /** The filters, as a form whose submission is a new address: a filtered
  * list is a link like any other. */
-function Filters(props: { ctx: AdminContext; filter: AdminCallFilter; models: string[] }) {
+function Filters(props: { ctx: AdminContext; filter: AdminCallFilter; models: readonly string[] }) {
   const router = useContext(RouterContext);
   const m = () => props.ctx.m;
   let form: HTMLFormElement | undefined;
@@ -103,14 +96,16 @@ function Filters(props: { ctx: AdminContext; filter: AdminCallFilter; models: st
     const v = form?.elements.namedItem(name);
     return v instanceof HTMLInputElement || v instanceof HTMLSelectElement ? v.value.trim() : "";
   };
-  // The models to offer: the ones a page of calls named, and the address's
-  // own when none has. One list under one `<For>`, so that model's option is
-  // the same element before and after the page arrives, and the select keeps
-  // it chosen.
-  const models = () => {
-    const chosen = props.filter.model;
-    return chosen && !props.models.includes(chosen) ? [...props.models, chosen] : props.models;
-  };
+  const [text, setText] = createDraft(() => props.filter.q ?? "");
+  const [where, setWhere] = createDraft(() => props.filter.interface ?? "");
+  const [asker, setAsker] = createDraft(() => props.filter.asker ?? "");
+  const [model, setModel] = createDraft(() => props.filter.model ?? "");
+  const [visibility, setVisibility] = createDraft(() =>
+    props.filter.private === undefined ? "" : String(props.filter.private),
+  );
+  // One list under one `<For>`, so the chosen model's option is the same
+  // element before and after a page arrives, and the select keeps it.
+  const models = () => withChosen(props.models, [props.filter.model, model()]);
   return (
     <form
       ref={form}
@@ -141,7 +136,8 @@ function Filters(props: { ctx: AdminContext; filter: AdminCallFilter; models: st
         <input
           name="q"
           type="search"
-          value={props.filter.q ?? ""}
+          value={text()}
+          onInput={(e) => setText(e.currentTarget.value)}
           placeholder={m().filterSearchPlaceholder}
           maxlength={100}
           autocomplete="off"
@@ -149,7 +145,7 @@ function Filters(props: { ctx: AdminContext; filter: AdminCallFilter; models: st
       </label>
       <label class="admin-field">
         <span>{m().filterInterface}</span>
-        <select name="interface" value={props.filter.interface ?? ""}>
+        <select name="interface" value={where()} onChange={(e) => setWhere(e.currentTarget.value)}>
           <option value="">{m().any}</option>
           <For each={INTERFACES}>{(i) => <option value={i}>{m().interfaceName[i]}</option>}</For>
         </select>
@@ -158,7 +154,8 @@ function Filters(props: { ctx: AdminContext; filter: AdminCallFilter; models: st
         <span>{m().filterAsker}</span>
         <input
           name="asker"
-          value={props.filter.asker ?? ""}
+          value={asker()}
+          onInput={(e) => setAsker(e.currentTarget.value)}
           placeholder={m().filterAskerPlaceholder}
           maxlength={100}
           autocomplete="off"
@@ -166,7 +163,7 @@ function Filters(props: { ctx: AdminContext; filter: AdminCallFilter; models: st
       </label>
       <label class="admin-field">
         <span>{m().filterModel}</span>
-        <select name="model" value={props.filter.model ?? ""}>
+        <select name="model" value={model()} onChange={(e) => setModel(e.currentTarget.value)}>
           <option value="">{m().any}</option>
           <For each={models()}>{(model) => <option value={model}>{model}</option>}</For>
         </select>
@@ -175,7 +172,8 @@ function Filters(props: { ctx: AdminContext; filter: AdminCallFilter; models: st
         <span>{m().filterVisibility}</span>
         <select
           name="private"
-          value={props.filter.private === undefined ? "" : String(props.filter.private)}
+          value={visibility()}
+          onChange={(e) => setVisibility(e.currentTarget.value)}
         >
           <option value="">{m().any}</option>
           <option value="true">{m().onlyPrivate}</option>
@@ -186,7 +184,17 @@ function Filters(props: { ctx: AdminContext; filter: AdminCallFilter; models: st
         <button type="submit" class="chip chip-action">
           {m().applyFilters}
         </button>
-        <a class="chip" href={href({ page: "admin", view: { view: "calls", filter: {} } })}>
+        <a
+          onClick={() => {
+            setText("");
+            setWhere("");
+            setAsker("");
+            setModel("");
+            setVisibility("");
+          }}
+          class="chip"
+          href={href({ page: "admin", view: { view: "calls", filter: {} } })}
+        >
           {m().clearFilters}
         </a>
       </p>
