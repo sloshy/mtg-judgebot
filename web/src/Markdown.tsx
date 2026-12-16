@@ -8,7 +8,7 @@
 // JSX child, so the text stays untrusted text. A mark with no partner on the
 // same line is left exactly as written.
 
-import type { JSX } from "solid-js";
+import type { JSX } from "@solidjs/web";
 
 import Symbols from "./Symbols";
 

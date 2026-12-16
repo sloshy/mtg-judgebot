@@ -22,14 +22,15 @@ function stored(): ThemeChoice {
 
 const [choice, setChoiceSignal] = createSignal<ThemeChoice>(stored());
 
-function apply(): void {
-  const c = choice();
+/** Show the theme `c` stands for. The choice is passed in: a signal just
+ * written still reads as it was. */
+function apply(c: ThemeChoice): void {
   const resolved = c === "auto" ? (light.matches ? "light" : "dark") : c;
   document.documentElement.dataset.theme = resolved;
 }
 
-light.addEventListener("change", apply);
-apply();
+light.addEventListener("change", () => apply(choice()));
+apply(stored());
 
 /** The visitor's theme choice. */
 export const themeChoice = choice;
@@ -43,5 +44,5 @@ export function setThemeChoice(c: ThemeChoice): void {
   } catch {
     // Storage blocked: the choice lasts for this page only.
   }
-  apply();
+  apply(c);
 }

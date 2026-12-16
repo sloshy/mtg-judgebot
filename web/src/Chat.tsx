@@ -1,7 +1,7 @@
 // The pieces every page's messages are built from: the judge's avatar and
 // message, a person's avatar and message, and the typing indicator.
 
-import type { JSX } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import { Show } from "solid-js";
 import type { Messages } from "./messages";
 
@@ -32,8 +32,11 @@ function hue(name: string): number {
 export function PersonAvatar(props: { name: string | null; large?: boolean }) {
   return (
     <span
-      class="avatar avatar-person"
-      classList={{ "avatar-large": props.large === true, "avatar-anon": props.name === null }}
+      class={[
+        "avatar",
+        "avatar-person",
+        { "avatar-large": props.large === true, "avatar-anon": props.name === null },
+      ]}
       style={props.name === null ? undefined : { "--hue": String(hue(props.name)) }}
       aria-hidden="true"
     >

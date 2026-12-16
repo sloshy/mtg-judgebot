@@ -67,17 +67,19 @@ export default function Admin() {
   const pub = createMemo(() => messages(locale()));
   const [token, setToken] = createSignal(takeToken());
   const [refused, setRefused] = createSignal(false);
-  createEffect(() => {
-    const t = token();
+  createEffect(token, (t) => {
     if (browserLocale !== undefined || t === null) return;
     void fetchInstanceLocale(t).then((l) => {
       if (isLocale(l)) setInstance(l);
     });
   });
-  createEffect(() => {
-    document.documentElement.lang = locale();
-    document.title = `${m().title} · ${pub().title}`;
-  });
+  createEffect(
+    () => ({ lang: locale(), title: `${m().title} · ${pub().title}` }),
+    (page) => {
+      document.documentElement.lang = page.lang;
+      document.title = page.title;
+    },
+  );
   // The pages are private: never offered to a search engine, whatever the
   // listener's address.
   const robots = document.createElement("meta");
@@ -92,11 +94,16 @@ export default function Admin() {
     const r = route();
     return r.page === "admin" ? r.view : { view: "missing" };
   };
-  createEffect(() => {
-    view();
-    // A link followed while a token was refused tries the stored one again.
-    if (refused() && token() === null) setToken(takeToken());
-  });
+  createEffect(
+    () => {
+      view();
+      return refused() && token() === null;
+    },
+    (retry) => {
+      // A link followed while a token was refused tries the stored one again.
+      if (retry) setToken(takeToken());
+    },
+  );
   const ctx = (t: string): AdminContext => ({
     token: t,
     get m() {
@@ -144,7 +151,7 @@ export default function Admin() {
           </div>
         </div>
       </header>
-      <main class="main" id="main" tabIndex={-1}>
+      <main class="main" id="main" tabindex={-1}>
         <Show when={token()} fallback={<NoToken m={m()} pub={pub()} refused={refused()} />}>
           {(t) => (
             <Switch>
@@ -230,9 +237,15 @@ function NoToken(props: { m: AdminMessages; pub: Messages; refused: boolean }) {
 /** A read that failed, as the judge's notice; a refused token goes back to
  * the token screen instead. */
 export function ReadFailure(props: { ctx: AdminContext; read: Read<unknown> }) {
-  createEffect(() => {
-    if (!props.read.ok && props.read.status === 401) props.ctx.refused();
-  });
+  createEffect(
+    () => ({
+      refuse: !props.read.ok && props.read.status === 401,
+      refused: props.ctx.refused,
+    }),
+    (now) => {
+      if (now.refuse) now.refused();
+    },
+  );
   return (
     <Show
       when={(() => {

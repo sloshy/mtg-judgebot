@@ -4,9 +4,10 @@
 // for. /admin/feedback/<id>: one item, its comment beside the call's full
 // material, the form that files it under tags and the form that closes it.
 
-import { createResource, createSignal, For, Match, Show, Switch } from "solid-js";
+import { createSignal, For, Match, Show, Switch } from "solid-js";
 import { failed, type Interface, succeeded } from "../api";
 import { BotMessage, Message, Notice, PersonAvatar, Typing } from "../Chat";
+import { createLoad } from "../load";
 import {
   type AdminQueueFilter,
   FEEDBACK_TAGS,
@@ -57,7 +58,7 @@ export function FeedbackPage(props: { ctx: AdminContext; filter: AdminQueueFilte
       setFailure(page);
     }
   }
-  const [first] = createResource(
+  const first = createLoad(
     () => ({ ...props.filter }),
     () => load(),
   );
@@ -232,7 +233,7 @@ function Tags(props: { ctx: AdminContext; item: QueueItem }) {
 
 export function ItemPage(props: { ctx: AdminContext; id: string }) {
   const m = () => props.ctx.m;
-  const [read, { mutate }] = createResource(
+  const read = createLoad(
     () => props.id,
     (id) => fetchItem(id, props.ctx.token, m()),
   );
@@ -240,7 +241,7 @@ export function ItemPage(props: { ctx: AdminContext; id: string }) {
   // another item is not that item's.
   const changed = (item: QueueItem) => {
     const r = read();
-    if (r?.ok && r.value.item.id === item.id) mutate({ ok: true, value: { ...r.value, item } });
+    if (r?.ok && r.value.item.id === item.id) read.set({ ok: true, value: { ...r.value, item } });
   };
   return (
     <section class="page">
@@ -559,9 +560,9 @@ function CloseForm(props: {
             name="note"
             required
             rows={3}
-            maxLength={2000}
+            maxlength={2000}
             placeholder={m().closeNotePlaceholder}
-            readOnly={saving()}
+            readonly={saving()}
             value={current().note}
             onInput={(e) => setDraft({ ...current(), note: e.currentTarget.value })}
           />
@@ -570,10 +571,10 @@ function CloseForm(props: {
           <span>{m().closeFixedBy}</span>
           <input
             name="fixed_by"
-            maxLength={200}
+            maxlength={200}
             autocomplete="off"
             placeholder={m().closeFixedByPlaceholder}
-            readOnly={saving()}
+            readonly={saving()}
             value={current().fixedBy}
             onInput={(e) => setDraft({ ...current(), fixedBy: e.currentTarget.value })}
           />

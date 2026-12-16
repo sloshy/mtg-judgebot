@@ -11,7 +11,7 @@
 // answers, so they are shown only when the reader asks for them, a choice
 // this browser remembers.
 
-import { createSignal, For, Match, onMount, Show, Switch } from "solid-js";
+import { createSignal, For, Match, onSettled, Show, Switch } from "solid-js";
 import {
   type FeedEntry,
   type PublicComment,
@@ -87,7 +87,7 @@ export function RateAnswer(props: {
   onRated?: (score: Score, replaced: Score | null) => void;
 }) {
   const [step, setStep] = createSignal<Step>({ step: "idle" });
-  const id = `rate-${props.call}`;
+  const id = () => `rate-${props.call}`;
   let replaceButton: HTMLButtonElement | undefined;
   /** The buttons, to give focus back to the one that opened the form. */
   const buttons: Partial<Record<Score, HTMLButtonElement>> = {};
@@ -153,9 +153,9 @@ export function RateAnswer(props: {
                   buttons[score] = el;
                 }}
                 class={`chip rate-${score}`}
-                aria-pressed={score === "correct" ? undefined : formFor(score)}
-                aria-expanded={score === "correct" ? undefined : formFor(score)}
-                aria-controls={score === "correct" ? undefined : `${id}-form`}
+                aria-pressed={score === "correct" ? undefined : formFor(score) ? "true" : "false"}
+                aria-expanded={score === "correct" ? undefined : formFor(score) ? "true" : "false"}
+                aria-controls={score === "correct" ? undefined : `${id()}-form`}
                 disabled={step().step === "sending"}
                 onClick={() => click(score)}
               >
@@ -174,7 +174,7 @@ export function RateAnswer(props: {
             {(s) => (
               <CommentForm
                 m={props.m}
-                id={`${id}-form`}
+                id={`${id()}-form`}
                 score={s().score}
                 publicComments={rater()?.publicComments === true}
                 onCancel={() => {
@@ -241,7 +241,7 @@ export function RateAnswer(props: {
                     <button
                       type="button"
                       class="chip"
-                      aria-controls={`${id}-form`}
+                      aria-controls={`${id()}-form`}
                       onClick={() => setStep({ step: "form", score: "correct" })}
                     >
                       {props.m.rateAddComment}
@@ -271,7 +271,7 @@ function CommentForm(props: {
 }) {
   let comment: HTMLTextAreaElement | undefined;
   let name: HTMLInputElement | undefined;
-  onMount(() => comment?.focus());
+  onSettled(() => comment?.focus());
   const value = (el: HTMLInputElement | HTMLTextAreaElement | undefined) => {
     const v = el?.value.trim() ?? "";
     return v === "" ? undefined : v;
@@ -312,13 +312,13 @@ function CommentForm(props: {
             <span class="rate-optional">{props.m.rateOptional}</span>
           </Show>
         </span>
-        <textarea ref={comment} name="comment" rows={4} maxLength={2000} required={adding()} />
+        <textarea ref={comment} name="comment" rows={4} maxlength={2000} required={adding()} />
       </label>
       <label class="rate-field">
         <span>
           {props.m.rateName} <span class="rate-optional">{props.m.rateOptional}</span>
         </span>
-        <input ref={name} name="name" maxLength={100} autocomplete="nickname" />
+        <input ref={name} name="name" maxlength={100} autocomplete="nickname" />
       </label>
       <p class="rate-note">
         {props.publicComments ? props.m.rateFormNotePublic : props.m.rateFormNote}
@@ -369,7 +369,12 @@ export function RatingsLine(props: { m: Messages; ratings: FeedEntry["ratings"] 
       {props.m.ratingsLine(shown(), props.ratings.judge)}
       <Show when={web() > 0}>
         {" "}
-        <button type="button" class="link-button" aria-pressed={showWeb()} onClick={toggleWeb}>
+        <button
+          type="button"
+          class="link-button"
+          aria-pressed={showWeb() ? "true" : "false"}
+          onClick={toggleWeb}
+        >
           {showWeb() ? props.m.hideWebRatings : props.m.includeWebRatings(web())}
         </button>
       </Show>

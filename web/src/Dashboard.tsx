@@ -3,9 +3,10 @@
 // address, so a view is a link like any other; one user's figures link to
 // their answers, and the figures link into the feed.
 
-import { createEffect, createResource, createSignal, For, Match, Show, Switch } from "solid-js";
+import { createEffect, createSignal, For, Match, Show, Switch } from "solid-js";
 import { type Dashboard, failed, fetchStats, type Interface, succeeded } from "./api";
 import { BotMessage, Notice, PersonAvatar, Typing } from "./Chat";
+import { createLoad } from "./load";
 import type { Locale, Messages } from "./messages";
 import { href, type Route, visit } from "./router";
 import { answeredShare, DashboardSections, type StatsLinks, StatTiles } from "./Stats";
@@ -34,7 +35,7 @@ export function DashboardPage(props: {
   models: boolean;
 }) {
   const m = () => props.m;
-  const [read] = createResource(
+  const read = createLoad(
     () => ({ ...props.route, visit: visit() }),
     (r) =>
       fetchStats(
@@ -60,11 +61,18 @@ export function DashboardPage(props: {
     scope: "",
     names: [],
   });
-  createEffect(() => {
-    const d = report();
-    if (d !== undefined && !read.loading && props.route.model === undefined)
-      setOffered({ scope: scope(), names: (d.models ?? []).map((x) => x.model) });
-  });
+  createEffect(
+    () => ({
+      report: report(),
+      loading: read.loading,
+      model: props.route.model,
+      scope: scope(),
+    }),
+    (now) => {
+      if (now.report !== undefined && !now.loading && now.model === undefined)
+        setOffered({ scope: now.scope, names: (now.report.models ?? []).map((x) => x.model) });
+    },
+  );
   const modelNames = () => {
     const kept = offered().scope === scope() ? offered().names : [];
     const chosen = props.route.model;

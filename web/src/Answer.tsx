@@ -1,4 +1,4 @@
-import { createSignal, For, Match, onCleanup, onMount, Show, Switch } from "solid-js";
+import { createSignal, For, Match, onSettled, Show, Switch } from "solid-js";
 import type { CardView, CitationKind, CitationView } from "./api";
 import { OutIcon } from "./Chat";
 import Markdown from "./Markdown";
@@ -45,13 +45,13 @@ export default function Answer(props: {
   const [open, setOpen] = createSignal(false);
   const [overflows, setOverflows] = createSignal(false);
   let text: HTMLDivElement | undefined;
-  onMount(() => {
+  onSettled(() => {
     if (props.clamp !== true || !text) return;
     const el = text;
     const check = () => setOverflows(el.scrollHeight > el.clientHeight + 2);
     const watch = new ResizeObserver(check);
     watch.observe(el);
-    onCleanup(() => watch.disconnect());
+    return () => watch.disconnect();
   });
   const id = `answer-${Math.random().toString(36).slice(2)}`;
   const title = () =>
@@ -89,8 +89,12 @@ export default function Answer(props: {
       <div
         ref={text}
         id={id}
-        class="bubble bubble-bot answer-text"
-        classList={{ clamped: props.clamp === true && !open(), fades: overflows() && !open() }}
+        class={[
+          "bubble",
+          "bubble-bot",
+          "answer-text",
+          { clamped: props.clamp === true && !open(), fades: overflows() && !open() },
+        ]}
       >
         <Markdown text={props.answer.answer} />
       </div>
@@ -99,7 +103,7 @@ export default function Answer(props: {
           <button
             type="button"
             class="link-button"
-            aria-expanded={open()}
+            aria-expanded={open() ? "true" : "false"}
             aria-controls={id}
             onClick={() => setOpen(!open())}
           >

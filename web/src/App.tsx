@@ -2,15 +2,15 @@ import "@fontsource-variable/figtree";
 import {
   createEffect,
   createMemo,
-  createResource,
   createSignal,
+  createStore,
   For,
+  flush,
   Match,
   onCleanup,
   Show,
   Switch,
 } from "solid-js";
-import { createStore } from "solid-js/store";
 import Answer from "./Answer";
 import {
   type About,
@@ -26,6 +26,7 @@ import { ThemeSelect } from "./Controls";
 import { DashboardPage } from "./Dashboard";
 import { CallPage, FeedPage } from "./Feed";
 import { DOCS_URL } from "./links";
+import { createLoad } from "./load";
 import { isLocale, type Locale, type Messages, messages, pickLocale } from "./messages";
 import { enableRating, RateAnswer } from "./Rating";
 import {
@@ -81,11 +82,14 @@ export default function App() {
   // When /api/about answered, and a clock ticking each minute, so the
   // footer's "refreshed … ago" ages with the page instead of freezing.
   let aboutAt = Date.now();
-  const [about] = createResource(async () => {
-    const a = await fetchAbout();
-    aboutAt = Date.now();
-    return a;
-  });
+  const about = createLoad(
+    () => true,
+    async () => {
+      const a = await fetchAbout();
+      aboutAt = Date.now();
+      return a;
+    },
+  );
   const [now, setNow] = createSignal(Date.now());
   const tick = setInterval(() => setNow(Date.now()), 60_000);
   onCleanup(() => clearInterval(tick));
@@ -99,34 +103,43 @@ export default function App() {
     return browserLocale ?? (isLocale(instance) ? instance : "en");
   });
   const m = createMemo(() => messages(locale()));
-  createEffect(() => {
-    document.documentElement.lang = locale();
+  createEffect(locale, (l) => {
+    document.documentElement.lang = l;
   });
   // Rating buttons appear once the server says ratings are served here; the
   // tab rates under the session id its questions share history under.
-  createEffect(() => {
-    const a = about();
+  createEffect(about, (a) => {
     if (a?.ratings === true) enableRating(session, browserLocale, a.public_feedback === true);
     // Reply buttons, likewise, where the server allows a conversation.
     if (a?.reply_depth !== undefined) enableReplies(a.reply_depth);
   });
   // Starting a reply (here, or from the feed's pages) hands over the box.
-  createEffect(() => {
-    if (replying() !== null) queueMicrotask(() => box?.focus());
+  createEffect(replying, (to) => {
+    if (to !== null) queueMicrotask(() => box?.focus());
   });
 
   async function ask(question: string, pins: Pin[], index?: number, replyTo?: ReplyTarget) {
     const i = index ?? entries.length;
     if (index === undefined) {
-      setEntries(i, { question, pins, replyTo, reply: null });
+      setEntries((all) => {
+        all[i] = { question, pins, replyTo, reply: null };
+      });
       reveal(i);
     } else {
-      setEntries(i, { pins, reply: null });
+      setEntries((all) => {
+        const entry = all[i];
+        if (entry === undefined) return;
+        entry.pins = pins;
+        entry.reply = null;
+      });
     }
     setWaiting(true);
     try {
       const reply = await askJudge(question, pins, session, browserLocale, m(), replyTo?.call);
-      setEntries(i, "reply", reply);
+      setEntries((all) => {
+        const entry = all[i];
+        if (entry !== undefined) entry.reply = reply;
+      });
       // A reply that got no answer (refused, busy, a card not found) has no
       // button to send it again: hand it back to the box, still a reply, so
       // sending it again does not ask it as a question of its own.
@@ -140,7 +153,9 @@ export default function App() {
       setWaiting(false);
       // The box was disabled while the judge worked, which took the focus
       // from it; give it back for the next question, except on a touch
-      // screen, where it would raise the keyboard over the answer.
+      // screen, where it would raise the keyboard over the answer. It is
+      // still disabled until the write above is applied.
+      flush();
       if (document.activeElement === document.body && !matchMedia("(pointer: coarse)").matches) {
         box?.focus({ preventScroll: true });
       }
@@ -188,10 +203,7 @@ export default function App() {
     void ask(entry.question, [...entry.pins, { span, name }], index, entry.replyTo);
   }
 
-  createEffect(() => {
-    draft();
-    fit();
-  });
+  createEffect(draft, () => fit());
 
   // Links between the page's own routes move without a reload (`follow`).
   document.addEventListener("click", follow);
@@ -261,7 +273,7 @@ export default function App() {
         </div>
       </header>
 
-      <main class="main" id="main" tabIndex={-1}>
+      <main class="main" id="main" tabindex={-1}>
         <Switch>
           <Match when={route().page === "ask"}>{null}</Match>
           <Match
@@ -455,7 +467,7 @@ export default function App() {
                     e.currentTarget.form?.requestSubmit();
                   }
                 }}
-                maxLength={MAX_QUESTION_CHARS}
+                maxlength={MAX_QUESTION_CHARS}
                 rows="1"
                 aria-label={replying() === null ? m().placeholder : m().replyPlaceholder}
                 aria-describedby={replying() === null ? undefined : "replying-to"}

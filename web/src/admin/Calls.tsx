@@ -1,9 +1,10 @@
 // /admin: every stored call, private ones included, newest first, with the
 // filters the list takes (interface, asker, model, visibility, text).
 
-import { createResource, createSignal, For, Show } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
 import type { Interface } from "../api";
 import { PersonAvatar, Typing } from "../Chat";
+import { createLoad } from "../load";
 import { type AdminCallFilter, href, navigate } from "../router";
 import { type AdminContext, ReadFailure } from "./Admin";
 import { type CallRow, fetchCalls, type Read } from "./api";
@@ -39,7 +40,7 @@ export function CallsPage(props: { ctx: AdminContext; filter: AdminCallFilter })
       setFailure(page);
     }
   }
-  const [first] = createResource(
+  const first = createLoad(
     () => ({ ...props.filter }),
     () => load(),
   );
@@ -133,7 +134,7 @@ function Filters(props: { ctx: AdminContext; filter: AdminCallFilter; models: st
           type="search"
           value={props.filter.q ?? ""}
           placeholder={m().filterSearchPlaceholder}
-          maxLength={100}
+          maxlength={100}
           autocomplete="off"
         />
       </label>
@@ -150,7 +151,7 @@ function Filters(props: { ctx: AdminContext; filter: AdminCallFilter; models: st
           name="asker"
           value={props.filter.asker ?? ""}
           placeholder={m().filterAskerPlaceholder}
-          maxLength={100}
+          maxlength={100}
           autocomplete="off"
         />
       </label>

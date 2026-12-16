@@ -12,7 +12,7 @@
 // here: the page sends its locale with each question and shows the server's
 // text as it comes.
 
-import type { JSX } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import type { FeedEntry, Interface, Outcomes, RatingCounts, Score } from "./api";
 import type { FeedbackTag } from "./router";
 

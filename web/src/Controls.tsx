@@ -98,7 +98,11 @@ export function ViewSwitch(props: { m: Messages }) {
   return (
     <fieldset class="view-switch">
       <legend class="sr-only">{props.m.viewLabel}</legend>
-      <button type="button" aria-pressed={view() === "compact"} onClick={() => setView("compact")}>
+      <button
+        type="button"
+        aria-pressed={view() === "compact" ? "true" : "false"}
+        onClick={() => setView("compact")}
+      >
         <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
           <path
             d="M2.5 4h11M2.5 8h11M2.5 12h11"
@@ -111,7 +115,7 @@ export function ViewSwitch(props: { m: Messages }) {
       </button>
       <button
         type="button"
-        aria-pressed={view() === "expanded"}
+        aria-pressed={view() === "expanded" ? "true" : "false"}
         onClick={() => setView("expanded")}
       >
         <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">

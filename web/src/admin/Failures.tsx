@@ -1,16 +1,20 @@
 // /admin/failures: the calls that failed for a reason to look into, each a
 // line that opens onto the error and what the model sent.
 
-import { createResource, For, Match, Show, Switch } from "solid-js";
+import { For, Match, Show, Switch } from "solid-js";
 import { failed, succeeded } from "../api";
 import { PersonAvatar, Typing } from "../Chat";
+import { createLoad } from "../load";
 import { type AdminContext, ReadFailure } from "./Admin";
 import { type Failure, fetchFailures } from "./api";
 import { askerText } from "./Calls";
 
 export function FailuresPage(props: { ctx: AdminContext }) {
   const m = () => props.ctx.m;
-  const [read] = createResource(() => fetchFailures(props.ctx.token, m()));
+  const read = createLoad(
+    () => true,
+    () => fetchFailures(props.ctx.token, m()),
+  );
   return (
     <section class="page">
       <header class="page-head">

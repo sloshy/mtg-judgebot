@@ -1,4 +1,4 @@
-import { createMemo, createResource, createSignal, For, Match, Show, Switch } from "solid-js";
+import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
 import Answer from "./Answer";
 import {
   type CallThread,
@@ -12,6 +12,7 @@ import {
 } from "./api";
 import { BotMessage, Message, Notice, PersonAvatar, Typing } from "./Chat";
 import { feedView, type View, ViewSwitch } from "./Controls";
+import { createLoad } from "./load";
 import type { Locale, Messages } from "./messages";
 import { Comments, RateAnswer, RatingsLine, withWebRating } from "./Rating";
 import { ReplyButton } from "./Replying";
@@ -71,7 +72,7 @@ function SearchBox(props: { m: Messages; query: FeedQuery }) {
           type="search"
           value={shown()}
           placeholder={props.m.searchPlaceholder}
-          maxLength={MAX_SEARCH}
+          maxlength={MAX_SEARCH}
           autocomplete="off"
           enterkeyhint="search"
         />
@@ -384,7 +385,7 @@ export function FeedPage(props: {
     }
   }
   // Each query is its own feed: start over when it changes.
-  const [first] = createResource(
+  const first = createLoad(
     () => ({ ...props.query, visit: visit() }),
     () => load(),
   );
@@ -499,7 +500,7 @@ function Conversation(props: { m: Messages; call: CallThread }) {
       <DayDivider m={props.m} iso={entries()[0]?.asked_at ?? props.call.asked_at} />
       <For each={entries()}>
         {(entry, i) => (
-          <div classList={{ "thread-current": entry.id === props.call.id && entries().length > 1 }}>
+          <div class={{ "thread-current": entry.id === props.call.id && entries().length > 1 }}>
             <Entry
               m={props.m}
               entry={entry}
@@ -514,7 +515,7 @@ function Conversation(props: { m: Messages; call: CallThread }) {
 
 /** `/calls/<id>`: one public call and its conversation, or why there is none. */
 export function CallPage(props: { m: Messages; locale: Locale | undefined; id: string }) {
-  const [call] = createResource(
+  const call = createLoad(
     () => props.id,
     (id) => fetchCall(id, props.locale, props.m),
   );

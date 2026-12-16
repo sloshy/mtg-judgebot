@@ -1,5 +1,5 @@
+import solid from "@solidjs/vite-plugin";
 import { defineConfig } from "vite";
-import solid from "vite-plugin-solid";
 
 // Set by the browser suite for the server it starts (playwright.config.ts).
 const e2e = process.env.E2E_SERVER === "1";

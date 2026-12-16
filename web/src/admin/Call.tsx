@@ -2,10 +2,11 @@
 // it, then what is stored with it: its origin, every rating with its rater,
 // and the run that answered it with each billed request.
 
-import { createResource, For, Match, Show, Switch } from "solid-js";
+import { For, Match, Show, Switch } from "solid-js";
 import Answer from "../Answer";
 import { failed, succeeded } from "../api";
 import { BotMessage, Message, Notice, PersonAvatar, Typing } from "../Chat";
+import { createLoad } from "../load";
 import { href } from "../router";
 import Symbols from "../Symbols";
 import { type AdminContext, ReadFailure } from "./Admin";
@@ -14,7 +15,7 @@ import { askerText } from "./Calls";
 
 export function CallPage(props: { ctx: AdminContext; id: string }) {
   const m = () => props.ctx.m;
-  const [call] = createResource(
+  const call = createLoad(
     () => props.id,
     (id) => fetchCall(id, props.ctx.token, m()),
   );

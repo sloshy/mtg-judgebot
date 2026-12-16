@@ -7,9 +7,10 @@
 // queue and the latest data refreshes. `judge-cli stats` prints the same
 // report.
 
-import { createEffect, createResource, createSignal, For, Match, Show, Switch } from "solid-js";
+import { createEffect, createSignal, For, Match, Show, Switch } from "solid-js";
 import { failed, type Interface, succeeded } from "../api";
 import { Typing } from "../Chat";
+import { createLoad } from "../load";
 import { type AdminUsageFilter, href, navigate } from "../router";
 import { BarList, DashboardSections, type StatsLinks, StatsSection, StatTiles } from "../Stats";
 import { type AdminContext, ReadFailure } from "./Admin";
@@ -29,7 +30,7 @@ const LINKS: StatsLinks = {
 
 export function UsagePage(props: { ctx: AdminContext; filter: AdminUsageFilter }) {
   const m = () => props.ctx.m;
-  const [read] = createResource(
+  const read = createLoad(
     () => ({ ...props.filter }),
     (f) => fetchUsage(f, props.ctx.token, m()),
   );
@@ -43,11 +44,18 @@ export function UsagePage(props: { ctx: AdminContext; filter: AdminUsageFilter }
     scope: "",
     names: [],
   });
-  createEffect(() => {
-    const u = succeeded(read());
-    if (u !== undefined && !read.loading && props.filter.model === undefined)
-      setOffered({ scope: scope(), names: (u.models ?? []).map((x) => x.model) });
-  });
+  createEffect(
+    () => ({
+      usage: succeeded(read()),
+      loading: read.loading,
+      model: props.filter.model,
+      scope: scope(),
+    }),
+    (now) => {
+      if (now.usage !== undefined && !now.loading && now.model === undefined)
+        setOffered({ scope: now.scope, names: (now.usage.models ?? []).map((x) => x.model) });
+    },
+  );
   const at = (change: Partial<AdminUsageFilter>) =>
     href({ page: "admin", view: { view: "usage", filter: { ...props.filter, ...change } } });
   return (
@@ -142,7 +150,7 @@ function Filters(props: { ctx: AdminContext; filter: AdminUsageFilter; models: s
           type="text"
           value={props.filter.asker ?? ""}
           placeholder={m().filterAskerPlaceholder}
-          maxLength={100}
+          maxlength={100}
           autocomplete="off"
         />
       </label>

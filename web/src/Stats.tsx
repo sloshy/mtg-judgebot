@@ -5,16 +5,8 @@
 // and the most-asked categories, cards and askers as bar lists. Cost and
 // models appear only when the report carries them.
 
-import {
-  createMemo,
-  createSignal,
-  createUniqueId,
-  For,
-  type JSX,
-  onCleanup,
-  onMount,
-  Show,
-} from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { createMemo, createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
 import type { Dashboard, DayCount, Interface, Outcomes, RatingCounts } from "./api";
 import type { Messages } from "./messages";
 import { toggleWeb, webRatingsShown } from "./Rating";
@@ -96,13 +88,13 @@ function Detail(props: { m: Messages; name: string; text: string }) {
       setDismissed(true);
     }
   };
-  onMount(() => {
+  onSettled(() => {
     document.addEventListener("pointerdown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
-  });
-  onCleanup(() => {
-    document.removeEventListener("pointerdown", onPointerDown);
-    document.removeEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
   });
   return (
     <span ref={root} class="bar-detail" onPointerEnter={() => setDismissed(false)}>
