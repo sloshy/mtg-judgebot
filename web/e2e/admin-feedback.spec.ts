@@ -191,10 +191,13 @@ test.describe("an item", () => {
     });
     await page.goto(`/admin/feedback/item-1#token=${ADMIN_TOKEN}`);
     await tagBox(page, admin.tagName.bad_citation).uncheck();
-    await tagBox(page, admin.tagName.correction).check();
+    // Ticked out of order: what is sent is in the tags' own order.
     await tagBox(page, admin.tagName.other).check();
+    await tagBox(page, admin.tagName.correction).check();
     await saveTags(page).click();
     await expect(page.getByRole("button", { name: admin.saving })).toBeDisabled();
+    // Locked while the save is out: its answer replaces what is ticked.
+    await expect(tagBox(page, admin.tagName.junk)).toBeDisabled();
 
     saving.open();
     await expect(tagsSection(page).getByRole("status")).toHaveText(admin.tagsSaved);
@@ -280,6 +283,9 @@ test.describe("an item", () => {
     await resolve(page).click();
     await expect(page.getByRole("button", { name: admin.saving })).toBeDisabled();
     await expect(dismiss(page)).toBeDisabled();
+    // Locked while the close is out: its answer replaces what they hold.
+    await expect(note(page)).toHaveAttribute("readonly");
+    await expect(fixedBy(page)).toHaveAttribute("readonly");
 
     saving.open();
     await expect(closeSection(page).getByRole("status")).toHaveText(admin.closed("resolved"));
@@ -329,9 +335,6 @@ test.describe("an item", () => {
   });
 
   test("what one form holds unsent survives the other form's save", async ({ page, api }) => {
-    // Each save replaces the item, and both forms then show the stored values
-    // again over whatever was typed or ticked: the next commit fixes it.
-    test.fail();
     const item = queueItem();
     api.get("/admin/api/queue/item-1", () => ok(itemView(item)));
     api.post("/admin/api/queue/item-1/tags", (asked) =>
@@ -364,6 +367,77 @@ test.describe("an item", () => {
     await expect(tagBox(page, admin.tagName.other)).toBeChecked();
     await expect(tagBox(page, admin.tagName.correction)).toBeChecked();
     await expect(tagsSection(page).getByRole("status")).toHaveText(admin.tagsSaved);
+  });
+
+  test("the tags form shows what is stored until a box is touched", async ({ page, api }) => {
+    const item = queueItem({ tags: [], tagged_by: null, tag_wait: "pending" });
+    api.get("/admin/api/queue/item-1", () => ok(itemView(item)));
+    // The tagging model's tags arrive with the close's answer.
+    api.post("/admin/api/queue/item-1/resolve", () =>
+      ok({ ...item, status: "resolved", note: "Done.", tags: ["spam"], tag_wait: "none" }),
+    );
+    // The server stores the tags as it sees fit, and the form shows those.
+    api.post("/admin/api/queue/item-1/tags", () =>
+      ok({ ...item, status: "resolved", note: "Done.", tags: ["spam"], tagged_by: "operator" }),
+    );
+    await page.goto(`/admin/feedback/item-1#token=${ADMIN_TOKEN}`);
+    await expect(tagBox(page, admin.tagName.spam)).not.toBeChecked();
+    await note(page).fill("Done.");
+    await resolve(page).click();
+    await expect(closeSection(page).getByRole("status")).toHaveText(admin.closed("resolved"));
+    await expect(badges(page)).toHaveText([admin.tagName.spam]);
+    await expect(tagBox(page, admin.tagName.spam)).toBeChecked();
+
+    await tagBox(page, admin.tagName.other).check();
+    await saveTags(page).click();
+    await expect(tagsSection(page).getByRole("status")).toHaveText(admin.tagsSaved);
+    expect(api.requests("POST", "/admin/api/queue/item-1/tags")[0]?.body).toEqual({
+      tags: ["spam", "other"],
+      seen: "2026-12-14T16:00:00Z",
+    });
+    await expect(tagBox(page, admin.tagName.spam)).toBeChecked();
+    await expect(tagBox(page, admin.tagName.other)).not.toBeChecked();
+    await expect(tagBox(page, admin.tagName.spam)).toBeEnabled();
+  });
+
+  test("ticks made on one comment are not sent as tags for the next", async ({ page, api }) => {
+    const item = queueItem();
+    api.get("/admin/api/queue/item-1", () => ok(itemView(item)));
+    // The rater rewrote the comment meanwhile; the close's answer brings it.
+    api.post("/admin/api/queue/item-1/resolve", () =>
+      ok({
+        ...item,
+        status: "resolved",
+        note: "Done.",
+        comment: "A different complaint.",
+        commented_at: "2026-12-15T09:00:00Z",
+        tags: ["junk"],
+      }),
+    );
+    api.post("/admin/api/queue/item-1/tags", (asked) =>
+      (asked.body as { seen: string }).seen === "2026-12-15T09:00:00Z"
+        ? ok({ ...item, tags: (asked.body as { tags: typeof item.tags }).tags })
+        : refusal(409, "The rater has changed the comment. Reload to see it."),
+    );
+    await page.goto(`/admin/feedback/item-1#token=${ADMIN_TOKEN}`);
+    await tagBox(page, admin.tagName.correction).check();
+    await note(page).fill("Done.");
+    await resolve(page).click();
+    await expect(page.locator(".admin-comment")).toContainText("A different complaint.");
+    // The ticks are still the operator's, made on the comment before.
+    await expect(tagBox(page, admin.tagName.correction)).toBeChecked();
+    await expect(tagBox(page, admin.tagName.bad_citation)).toBeChecked();
+    await expect(tagBox(page, admin.tagName.junk)).not.toBeChecked();
+
+    await saveTags(page).click();
+    await expect(tagsSection(page).getByRole("alert")).toContainText(
+      "The rater has changed the comment. Reload to see it.",
+    );
+    expect(api.requests("POST", "/admin/api/queue/item-1/tags")[0]?.body).toEqual({
+      tags: ["correction", "bad_citation"],
+      seen: "2026-12-14T16:00:00Z",
+    });
+    await expect(badges(page)).toHaveText([admin.tagName.junk]);
   });
 
   test("a save that answers after another item was opened does not land on it", async ({

@@ -201,8 +201,30 @@ test("keeping an earlier rating sends nothing more", async ({ page, api }) => {
   await expect(page.getByRole("button", { name: en.rateReplace })).toBeFocused();
   await page.getByRole("button", { name: en.rateKeep }).click();
   await expect(status(page)).toHaveText(en.rateKept(en.scoreName.incorrect, true));
+  // Keep is gone with the question: the focus goes back to the button asked with.
+  await expect(correct(page)).toBeFocused();
   await expect(page.getByRole("button", { name: en.rateAddComment })).toHaveCount(0);
   expect(api.requests("POST", "/api/calls/a/feedback")).toHaveLength(1);
+});
+
+test("keeping an earlier rating from the Incorrect form returns to Incorrect", async ({
+  page,
+  api,
+}) => {
+  api.post("/api/calls/a/feedback", () => ({
+    status: 409,
+    body: {
+      kind: "confirm",
+      message: "You rated this Correct before. Replace it?",
+      earlier: { score: "correct", commented: false },
+    },
+  }));
+  await page.goto("/calls/a");
+  await incorrect(page).click();
+  await form(page).getByRole("button", { name: en.rateSend }).click();
+  await page.getByRole("button", { name: en.rateKeep }).click();
+  await expect(status(page)).toHaveText(en.rateKept(en.scoreName.correct, false));
+  await expect(incorrect(page)).toBeFocused();
 });
 
 test("a refused rating is said as a caution, and the same Correct as recorded", async ({

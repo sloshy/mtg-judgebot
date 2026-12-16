@@ -10,6 +10,7 @@ import { BotMessage, Message, Notice, PersonAvatar, Typing } from "../Chat";
 import {
   type AdminQueueFilter,
   FEEDBACK_TAGS,
+  type FeedbackTag,
   href,
   navigate,
   QUEUE_STATUSES,
@@ -397,13 +398,18 @@ function TagForm(props: { ctx: AdminContext; item: QueueItem; tagged: (item: Que
   const [saving, setSaving] = createSignal(false);
   const [done, setDone] = createSignal<string | null>(null);
   const [failure, setFailure] = createSignal<Read<unknown> | null>(null);
-  let form: HTMLFormElement | undefined;
+  // The operator's unsaved ticks, with the comment they were made on
+  // (`commented_at`); null while the boxes are as the item has them. The
+  // item is replaced by every save, the other form's too: a draft outlives
+  // that, and is sent as tags for the comment it was made on, so the server
+  // refuses it if the reply brought another comment.
+  const [draft, setDraft] = createSignal<TagDraft | null>(null);
+  const current = (): TagDraft =>
+    draft() ?? { tags: props.item.tags, seen: props.item.commented_at };
 
   async function save() {
-    const tags = FEEDBACK_TAGS.filter((t) => {
-      const box = form?.elements.namedItem(`tag-${t}`);
-      return box instanceof HTMLInputElement && box.checked;
-    });
+    const { tags: ticked, seen } = current();
+    const tags = FEEDBACK_TAGS.filter((t) => ticked.includes(t));
     setFailure(null);
     if (tags.length === 0) {
       setDone(m().tagsNeedOne);
@@ -411,10 +417,12 @@ function TagForm(props: { ctx: AdminContext; item: QueueItem; tagged: (item: Que
     }
     setSaving(true);
     setDone(null);
-    const r = await tagItem(props.item, tags, props.ctx.token, m());
+    const r = await tagItem(props.item.id, seen, tags, props.ctx.token, m());
     setSaving(false);
     if (r.ok) {
       setDone(m().tagsSaved);
+      // Stored: the boxes are the item's again.
+      setDraft(null);
       props.tagged(r.value);
     } else {
       setFailure(r);
@@ -426,18 +434,28 @@ function TagForm(props: { ctx: AdminContext; item: QueueItem; tagged: (item: Que
       <h3 id="tags-title">{m().tagsTitle}</h3>
       <p class="admin-note">{m().tagsIntro}</p>
       <form
-        ref={form}
         class="admin-filters"
         onSubmit={(e) => {
           e.preventDefault();
           void save();
         }}
       >
-        <fieldset class="admin-tags" aria-labelledby="tags-title">
+        {/* Locked while a save is out: its answer replaces what is ticked. */}
+        <fieldset class="admin-tags" aria-labelledby="tags-title" disabled={saving()}>
           <For each={FEEDBACK_TAGS}>
             {(t) => (
               <label>
-                <input type="checkbox" name={`tag-${t}`} checked={props.item.tags.includes(t)} />
+                <input
+                  type="checkbox"
+                  name={`tag-${t}`}
+                  checked={current().tags.includes(t)}
+                  onChange={(e) => {
+                    const on = e.currentTarget.checked;
+                    const from = current();
+                    const others = from.tags.filter((x) => x !== t);
+                    setDraft({ tags: on ? [...others, t] : others, seen: from.seen });
+                  }}
+                />
                 {m().tagName[t]}
               </label>
             )}
@@ -461,6 +479,18 @@ function TagForm(props: { ctx: AdminContext; item: QueueItem; tagged: (item: Que
   );
 }
 
+/** Ticks not yet saved, and the `commented_at` of the comment they are for. */
+interface TagDraft {
+  tags: readonly FeedbackTag[];
+  seen: string | null;
+}
+
+/** A note and a fix not yet sent. */
+interface CloseDraft {
+  note: string;
+  fixedBy: string;
+}
+
 /** Resolve or dismiss, with a note and what fixed it. */
 function CloseForm(props: {
   ctx: AdminContext;
@@ -471,20 +501,26 @@ function CloseForm(props: {
   const [saving, setSaving] = createSignal(false);
   const [done, setDone] = createSignal<string | null>(null);
   const [failure, setFailure] = createSignal<Read<unknown> | null>(null);
-  let note: HTMLTextAreaElement | undefined;
-  let fixedBy: HTMLInputElement | undefined;
+  // What the operator typed and has not sent; null while the fields are as
+  // the item has them. The item is replaced by every save, the tags' too,
+  // and a draft outlives that.
+  const [draft, setDraft] = createSignal<CloseDraft | null>(null);
+  const current = (): CloseDraft =>
+    draft() ?? { note: props.item.note ?? "", fixedBy: props.item.fixed_by ?? "" };
+  let noteBox: HTMLTextAreaElement | undefined;
 
   async function close(closing: "resolve" | "dismiss") {
-    const text = note?.value.trim() ?? "";
+    const typed = current();
+    const text = typed.note.trim();
     if (text === "") {
-      note?.focus();
-      note?.reportValidity();
+      noteBox?.focus();
+      noteBox?.reportValidity();
       return;
     }
     setSaving(true);
     setDone(null);
     setFailure(null);
-    const fix = fixedBy?.value.trim() ?? "";
+    const fix = typed.fixedBy.trim();
     const r = await closeItem(
       props.item.id,
       closing,
@@ -495,6 +531,8 @@ function CloseForm(props: {
     setSaving(false);
     if (r.ok) {
       setDone(m().closed(r.value.status));
+      // Stored: the fields are the item's again.
+      setDraft(null);
       props.closed(r.value);
     } else {
       setFailure(r);
@@ -514,25 +552,30 @@ function CloseForm(props: {
       >
         <label class="admin-field admin-field-wide">
           <span>{m().closeNote}</span>
+          {/* Both fields are locked while a close is out: its answer
+              replaces what they hold. */}
           <textarea
-            ref={note}
+            ref={noteBox}
             name="note"
             required
             rows={3}
             maxLength={2000}
             placeholder={m().closeNotePlaceholder}
-            value={props.item.note ?? ""}
+            readOnly={saving()}
+            value={current().note}
+            onInput={(e) => setDraft({ ...current(), note: e.currentTarget.value })}
           />
         </label>
         <label class="admin-field admin-field-wide">
           <span>{m().closeFixedBy}</span>
           <input
-            ref={fixedBy}
             name="fixed_by"
             maxLength={200}
             autocomplete="off"
             placeholder={m().closeFixedByPlaceholder}
-            value={props.item.fixed_by ?? ""}
+            readOnly={saving()}
+            value={current().fixedBy}
+            onInput={(e) => setDraft({ ...current(), fixedBy: e.currentTarget.value })}
           />
         </label>
         <p class="admin-actions">

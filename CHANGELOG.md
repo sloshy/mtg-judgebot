@@ -186,6 +186,8 @@ admin API, the MCP tools and `judge-cli` change. Read **Upgrading** before deplo
   the multi-faced category's always-included sections pointed at Saga cards for
   Adventurer cards and had none for meld. The list follows the new numbers. It reaches
   the database at the first refresh after the upgrade.
+- **Keeping an earlier web rating returns the focus.** After *Keep*, the keyboard focus
+  was lost to the page; it now goes back to the rating button that was pressed.
 
 ### Changed
 

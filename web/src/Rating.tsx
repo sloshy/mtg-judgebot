@@ -212,9 +212,12 @@ export function RateAnswer(props: {
                   <button
                     type="button"
                     class="chip"
-                    onClick={() =>
-                      setStep({ step: "done", message: s().kept, tone: "ok", comment: false })
-                    }
+                    onClick={() => {
+                      // This button goes with the question: back to the one asked with.
+                      const score = s().request.score;
+                      setStep({ step: "done", message: s().kept, tone: "ok", comment: false });
+                      refocus(score);
+                    }}
                   >
                     {props.m.rateKeep}
                   </button>

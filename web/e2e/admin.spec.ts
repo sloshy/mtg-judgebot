@@ -187,7 +187,8 @@ test.describe("calls", () => {
     api,
   }) => {
     // The first page of calls names the models, and the select then loses the
-    // one the address chose: the next commit fixes it.
+    // one the address chose. Fixed after the move to Solid 2 (#59), whose
+    // select keeps a value until its option arrives.
     test.fail();
     const slow = gate();
     api.get("/admin/api/calls", async () => {

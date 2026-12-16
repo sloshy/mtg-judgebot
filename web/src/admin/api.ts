@@ -507,16 +507,18 @@ export function closeItem(
   return writeItem(id, closing, body, token, m);
 }
 
-/** POST /admin/api/queue/{id}/tags: file `item`'s comment under `tags`,
- * as the operator's, if it is still the comment `item` shows (a 409
- * otherwise, with nothing tagged); the item as it now stands. */
+/** POST /admin/api/queue/{id}/tags: file item `id`'s comment under `tags`,
+ * as the operator's, if it is still the comment written at `seen` (a
+ * `QueueItem`'s `commented_at`; a 409 otherwise, with nothing tagged); the
+ * item as it now stands. */
 export function tagItem(
-  item: QueueItem,
+  id: string,
+  seen: string | null,
   tags: FeedbackTag[],
   token: string,
   m: AdminMessages,
 ): Promise<Read<QueueItem>> {
-  return writeItem(item.id, "tags", { tags, seen: item.commented_at }, token, m);
+  return writeItem(id, "tags", { tags, seen }, token, m);
 }
 
 /** One of the queue's writes, each answered with the item. */
