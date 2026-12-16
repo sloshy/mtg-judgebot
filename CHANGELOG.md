@@ -189,6 +189,10 @@ admin API, the MCP tools and `judge-cli` change. Read **Upgrading** before deplo
 - **The admin calls list keeps the model a link chose.** Opening a link to the list
   filtered by model showed *Any* in the model filter once the list had loaded, so the
   next *Filter* dropped the model.
+- **The admin address works in a tab already open.** Opening the address `judge-cli
+  admin-url` prints in a tab that was already at `/admin` changes only the part
+  after `#`, so the browser did not load the page again and the token was ignored until a
+  reload. The page now takes it.
 - **The question box keeps text the browser restores.** Coming back to the page with
   Back after a full page load, the browser put the unsent question back in the box,
   but the page did not know: *Ask the judge* stayed disabled until a key was pressed.

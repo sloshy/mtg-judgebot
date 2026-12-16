@@ -7,11 +7,10 @@
 // before replacing it. The tab's rater id is its session id (the one its
 // questions share history under).
 //
-// Counts are Discord's: the web's are anonymous and never shape later
-// answers, so they are shown only when the reader asks for them, a choice
-// this browser remembers.
+// Counts are Discord's: the web's are shown only when the reader asks for
+// them (webRatings.ts).
 
-import { createSignal, For, Match, onSettled, Show, Switch } from "solid-js";
+import { createSignal, For, Match, onSettled, Show, Switch, useContext } from "solid-js";
 import {
   type FeedEntry,
   type PublicComment,
@@ -21,53 +20,9 @@ import {
   rateCall,
   type Score,
 } from "./api";
-import type { Locale, Messages } from "./messages";
-
-/** Where ratings go from this page: the tab's rater id, its language, and
- * whether comments are shown publicly. Null until GET /api/about says
- * ratings are served here. */
-const [rater, setRater] = createSignal<{
-  session: string;
-  locale: Locale | undefined;
-  publicComments: boolean;
-} | null>(null);
-
-/** Let the page rate, as `session`, replying in `locale`; `publicComments`
- * when the operator shows comments on the public pages. */
-export function enableRating(
-  session: string,
-  locale: Locale | undefined,
-  publicComments: boolean,
-): void {
-  setRater({ session, locale, publicComments });
-}
-
-const WEB_KEY = "judgebot-web-ratings";
-
-function storedShowWeb(): boolean {
-  try {
-    return localStorage.getItem(WEB_KEY) === "shown";
-  } catch {
-    return false;
-  }
-}
-
-const [showWeb, setShowWeb] = createSignal(storedShowWeb());
-
-/** Whether the reader includes the web's ratings: remembered in this
- * browser, shared by every page that shows ratings. */
-export const webRatingsShown = showWeb;
-
-/** Include the web's ratings, or hide them again. */
-export function toggleWeb(): void {
-  const next = !showWeb();
-  setShowWeb(next);
-  try {
-    localStorage.setItem(WEB_KEY, next ? "shown" : "hidden");
-  } catch {
-    // Remembered for this page only.
-  }
-}
+import type { Messages } from "./messages";
+import { PageContext } from "./page";
+import { WebRatingsContext } from "./webRatings";
 
 const SCORES: readonly Score[] = ["correct", "incorrect"];
 
@@ -86,6 +41,7 @@ export function RateAnswer(props: {
   call: string;
   onRated?: (score: Score, replaced: Score | null) => void;
 }) {
+  const { rater } = useContext(PageContext);
   const [step, setStep] = createSignal<Step>({ step: "idle" });
   const id = () => `rate-${props.call}`;
   let replaceButton: HTMLButtonElement | undefined;
@@ -361,9 +317,10 @@ export function withWebRating(
 /** How a call was rated: Discord's counts, the web's too when the reader
  * includes them, and the button that includes or hides them. */
 export function RatingsLine(props: { m: Messages; ratings: FeedEntry["ratings"] }) {
+  const webRatings = useContext(WebRatingsContext);
   const web = () => total(props.ratings.web);
   const shown = () =>
-    showWeb() ? add(props.ratings.discord, props.ratings.web) : props.ratings.discord;
+    webRatings.shown() ? add(props.ratings.discord, props.ratings.web) : props.ratings.discord;
   return (
     <>
       {props.m.ratingsLine(shown(), props.ratings.judge)}
@@ -372,10 +329,10 @@ export function RatingsLine(props: { m: Messages; ratings: FeedEntry["ratings"] 
         <button
           type="button"
           class="link-button"
-          aria-pressed={showWeb() ? "true" : "false"}
-          onClick={toggleWeb}
+          aria-pressed={webRatings.shown() ? "true" : "false"}
+          onClick={() => webRatings.toggle()}
         >
-          {showWeb() ? props.m.hideWebRatings : props.m.includeWebRatings(web())}
+          {webRatings.shown() ? props.m.hideWebRatings : props.m.includeWebRatings(web())}
         </button>
       </Show>
     </>
@@ -386,7 +343,9 @@ export function RatingsLine(props: { m: Messages; ratings: FeedEntry["ratings"] 
  * with, what it is filed under once it is tagged, and the rater's words,
  * never who they are. The web's follow the counts' choice. */
 export function Comments(props: { m: Messages; comments: PublicComment[] }) {
-  const shown = () => props.comments.filter((c) => c.rater_kind === "discord" || showWeb());
+  const webRatings = useContext(WebRatingsContext);
+  const shown = () =>
+    props.comments.filter((c) => c.rater_kind === "discord" || webRatings.shown());
   return (
     <Show when={shown().length > 0}>
       <section class="comments" aria-label={props.m.commentsTitle}>

@@ -3,9 +3,8 @@
 // has to be on before any signal exists.
 import "./dev-attribution";
 import { render } from "@solidjs/web";
-// First of the page's own, so the chosen theme is on <html> before anything draws.
-import "./theme";
 import App from "./App";
+import { PublicProviders } from "./providers";
 import { isAdminPath } from "./router";
 import "./styles.css";
 
@@ -16,6 +15,13 @@ if (root) {
   if (isAdminPath(window.location.pathname)) {
     void import("./admin/Admin").then(({ default: Admin }) => render(() => <Admin />, root));
   } else {
-    render(() => <App />, root);
+    render(
+      () => (
+        <PublicProviders>
+          <App />
+        </PublicProviders>
+      ),
+      root,
+    );
   }
 }

@@ -97,6 +97,28 @@ test.describe("the token", () => {
     expect(await stored(page)).toBeNull();
   });
 
+  test("the printed address opened in a tab already here signs it in", async ({ page, api }) => {
+    const old = "an-older-token-0123456789abcdef";
+    api.get("/admin/api/calls", (asked) =>
+      asked.headers.authorization === `Bearer ${ADMIN_TOKEN}`
+        ? ok(callsPage([callRow({ question: "A stored call" })]))
+        : refusal(401, "That token is not this instance's."),
+    );
+    await page.goto("/admin");
+    await expect(page.getByText(admin.noTokenTitle)).toBeVisible();
+    // Only the fragment differs, so the browser does not load the page again.
+    await page.evaluate((token) => {
+      window.location.hash = `token=${token}`;
+    }, old);
+    await expect(page.getByText(admin.badTokenTitle)).toBeVisible();
+    await page.evaluate((token) => {
+      window.location.hash = `token=${token}`;
+    }, ADMIN_TOKEN);
+    await expect(page.getByText("A stored call")).toBeVisible();
+    await expect(page).toHaveURL("/admin");
+    expect(await stored(page)).toBe(ADMIN_TOKEN);
+  });
+
   test("an address under /admin that names nothing is missing", async ({ page }) => {
     await page.goto(`/admin/no/such/page#token=${ADMIN_TOKEN}`);
     await expect(page.getByText(admin.missingTitle)).toBeVisible();
@@ -124,6 +146,24 @@ test.describe("a browser language the pages have no catalog for", () => {
     expect(api.requests("GET", "/admin/api/about")[0]?.headers.authorization).toBe(
       `Bearer ${ADMIN_TOKEN}`,
     );
+  });
+
+  test("nor when the token arrives on a page already open", async ({ page, api }) => {
+    const slow = gate();
+    api.get("/admin/api/about", async () => {
+      await slow.wait;
+      return ok({ locale: "en" });
+    });
+    api.get("/admin/api/calls", () => ok(callsPage([callRow({ question: "A stored call" })])));
+    await page.goto("/admin");
+    await expect(page.getByText(admin.noTokenTitle)).toBeVisible();
+    await page.evaluate((token) => {
+      window.location.hash = `token=${token}`;
+    }, ADMIN_TOKEN);
+    await expect(page.getByText("A stored call")).toBeVisible();
+    slow.open();
+    await settle(page, api);
+    await expect(page.getByText("A stored call")).toBeVisible();
   });
 });
 

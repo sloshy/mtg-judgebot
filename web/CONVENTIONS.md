@@ -5,12 +5,10 @@ compiled by `@solidjs/vite-plugin`), which is not Solid 1 and not React. Code wr
 from memory of either is the main source of bugs here.
 
 **Not there yet.** Some code predates these rules and is being replaced (#59): the
-loading shim `src/load.ts` with its callers and their `Read` results, the signals created
-at module scope (`router.ts`, `theme.ts`, `Controls.tsx`, `Rating.tsx`, `Replying.tsx`)
-and the effects that write them (`App.tsx`, `admin/Admin.tsx`), the `saving` signals of
-the admin feedback forms, and lists read from the server without a key. The shared pieces named below (the failure
-component, `reloaded`, the paged list) arrive with that work. New code follows the rules
-and does not add to the old.
+loading shim `src/load.ts` with its callers and their `Read` results, the `saving` signals
+of the admin feedback forms, and lists read from the server without a key. The shared
+pieces named below (the failure component, `reloaded`, the paged list) arrive with that
+work. New code follows the rules and does not add to the old.
 
 ## References
 
@@ -56,7 +54,8 @@ Ask in this order and stop at the first yes.
   `createStore`, `createMemo` or `createEffect` runs while a module loads.
 - A state module exports a type, a `createX(inputs)` factory and a context with no
   default. The factory never calls `useContext`: what it needs is an argument. One
-  providers file per app (the public page, the admin pages) calls each factory once.
+  providers file per app calls each factory once: `src/providers.tsx` for the public
+  page, `src/admin/providers.tsx` for the admin pages.
 - A missing provider throws. Do not wrap `useContext` in a hook that checks again.
 
 ## Derivations
@@ -103,8 +102,8 @@ An effect whose apply writes a signal is a copy that lags its source by one upda
 - A `<select>` is bound by `value` alone, with its options from one keyed list. No
   `selected` on an option.
 - Setup with its teardown is `onSettled(() => { …; return teardown })`. Teardown alone,
-  or anything that must exist before the first render settles (the click listener of
-  `follow`), is `onCleanup` in the body: the one exception to the cheatsheet's advice to
+  or anything that must exist before the first render settles (the router's listeners),
+  is `onCleanup` in the body: the one exception to the cheatsheet's advice to
   keep `onCleanup` for computations.
 
 ## Reading data
@@ -116,7 +115,7 @@ A request is a derivation: `createMemo(() => fetchFeed(query()))`, read under a 
   maintenance, a 429 is a rate limit, and an admin 401 goes back to the token screen.
   Three do not throw, because a failure there is something to show or to live with:
   `askJudge` and `rateCall` return the refusal as their reply, and `GET /api/about`
-  failing is one of its states.
+  failing is one of its states (on the admin pages, the language they already have).
 - **No request state by hand.** No `loading` or `failed` signal, no request counter, no
   refresh key. Solid drops the answer to a superseded read.
 - Read every reactive input before the first `await`. Never put `try`/`catch` around a

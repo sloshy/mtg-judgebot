@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
+import { createMemo, createSignal, For, Match, Show, Switch, useContext } from "solid-js";
 import Answer from "./Answer";
 import {
   type CallThread,
@@ -11,12 +11,13 @@ import {
   succeeded,
 } from "./api";
 import { BotMessage, Message, Notice, PersonAvatar, Typing } from "./Chat";
-import { feedView, type View, ViewSwitch } from "./Controls";
+import { ViewSwitch } from "./Controls";
+import { FeedViewContext, type View } from "./feedView";
 import { createLoad } from "./load";
 import type { Locale, Messages } from "./messages";
 import { Comments, RateAnswer, RatingsLine, withWebRating } from "./Rating";
 import { ReplyButton } from "./Replying";
-import { href, navigate, visit } from "./router";
+import { href, RouterContext } from "./router";
 import Symbols from "./Symbols";
 
 /** A Discord username written with its `@`: the search box's way to ask
@@ -30,6 +31,7 @@ const MAX_SEARCH = 100;
  * name, or `@name` for one Discord user's calls. Sent on Enter, kept in the
  * address, so a search is a link like any other feed. */
 function SearchBox(props: { m: Messages; query: FeedQuery }) {
+  const router = useContext(RouterContext);
   let input: HTMLInputElement | undefined;
   const shown = () => (props.query.user ? `@${props.query.user}` : (props.query.q ?? ""));
   return (
@@ -40,7 +42,7 @@ function SearchBox(props: { m: Messages; query: FeedQuery }) {
           e.preventDefault();
           const text = (input?.value ?? "").trim();
           const user = USERNAME.exec(text.toLowerCase())?.[1];
-          navigate(
+          router.navigate(
             href({
               page: "feed",
               interface: props.query.interface,
@@ -357,6 +359,8 @@ export function FeedPage(props: {
    * figures there. */
   dashboard?: boolean;
 }) {
+  const router = useContext(RouterContext);
+  const layout = useContext(FeedViewContext);
   const [entries, setEntries] = createSignal<FeedEntry[]>([]);
   const [next, setNext] = createSignal<string | null>(null);
   const [failure, setFailure] = createSignal<string | null>(null);
@@ -392,7 +396,7 @@ export function FeedPage(props: {
   }
   // Each query is its own feed: start over when it changes.
   const first = createLoad(
-    () => ({ ...asking(), visit: visit() }),
+    () => ({ ...asking(), visit: router.location().visit }),
     (by) => load(by),
   );
 
@@ -466,7 +470,7 @@ export function FeedPage(props: {
             </Show>
           }
         >
-          <Timeline m={props.m} entries={entries()} view={feedView()} />
+          <Timeline m={props.m} entries={entries()} view={layout.view()} />
         </Show>
       </Show>
       <Show when={failure()}>

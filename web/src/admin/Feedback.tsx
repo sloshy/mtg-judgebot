@@ -4,7 +4,7 @@
 // for. /admin/feedback/<id>: one item, its comment beside the call's full
 // material, the form that files it under tags and the form that closes it.
 
-import { createSignal, For, Match, Show, Switch } from "solid-js";
+import { createSignal, For, Match, Show, Switch, useContext } from "solid-js";
 import { failed, type Interface, succeeded } from "../api";
 import { BotMessage, Message, Notice, PersonAvatar, Typing } from "../Chat";
 import { createLoad } from "../load";
@@ -13,9 +13,9 @@ import {
   FEEDBACK_TAGS,
   type FeedbackTag,
   href,
-  navigate,
   QUEUE_STATUSES,
   RATER_KINDS,
+  RouterContext,
 } from "../router";
 import { type AdminContext, ReadFailure } from "./Admin";
 import {
@@ -115,6 +115,7 @@ export function FeedbackPage(props: { ctx: AdminContext; filter: AdminQueueFilte
 
 /** The filters, as a form whose submission is a new address. */
 function Filters(props: { ctx: AdminContext; filter: AdminQueueFilter }) {
+  const router = useContext(RouterContext);
   const m = () => props.ctx.m;
   let form: HTMLFormElement | undefined;
   const value = (name: string) => {
@@ -131,7 +132,7 @@ function Filters(props: { ctx: AdminContext; filter: AdminQueueFilter }) {
       class="admin-filters"
       onSubmit={(e) => {
         e.preventDefault();
-        navigate(
+        router.navigate(
           href({
             page: "admin",
             view: {

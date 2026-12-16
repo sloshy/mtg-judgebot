@@ -7,11 +7,11 @@
 // queue and the latest data refreshes. `judge-cli stats` prints the same
 // report.
 
-import { createEffect, createSignal, For, Match, Show, Switch } from "solid-js";
+import { createEffect, createSignal, For, Match, Show, Switch, useContext } from "solid-js";
 import { failed, type Interface, succeeded } from "../api";
 import { Typing } from "../Chat";
 import { createLoad } from "../load";
-import { type AdminUsageFilter, href, navigate } from "../router";
+import { type AdminUsageFilter, href, RouterContext } from "../router";
 import { BarList, DashboardSections, type StatsLinks, StatsSection, StatTiles } from "../Stats";
 import { type AdminContext, ReadFailure } from "./Admin";
 import { fetchUsage, type RunStats, type Usage } from "./api";
@@ -101,6 +101,7 @@ export function UsagePage(props: { ctx: AdminContext; filter: AdminUsageFilter }
 /** Interface, asker and model, as a form whose submission is a new
  * address; the range stays as chosen. */
 function Filters(props: { ctx: AdminContext; filter: AdminUsageFilter; models: string[] }) {
+  const router = useContext(RouterContext);
   const m = () => props.ctx.m;
   let form: HTMLFormElement | undefined;
   const value = (name: string) => {
@@ -118,7 +119,7 @@ function Filters(props: { ctx: AdminContext; filter: AdminUsageFilter; models: s
       onSubmit={(e) => {
         e.preventDefault();
         const asked = value("interface");
-        navigate(
+        router.navigate(
           href({
             page: "admin",
             view: {

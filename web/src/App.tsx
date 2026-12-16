@@ -1,7 +1,6 @@
 import "@fontsource-variable/figtree";
 import {
   createEffect,
-  createMemo,
   createSignal,
   createStore,
   For,
@@ -11,34 +10,21 @@ import {
   onSettled,
   Show,
   Switch,
+  useContext,
 } from "solid-js";
 import Answer from "./Answer";
-import {
-  type About,
-  type ApiReply,
-  askJudge,
-  fetchAbout,
-  freshnessLine,
-  type Pin,
-  sessionId,
-} from "./api";
+import { type About, type ApiReply, askJudge, freshnessLine, type Pin } from "./api";
 import { BotAvatar, BotMessage, Notice, Typing } from "./Chat";
 import { ThemeSelect } from "./Controls";
 import { DashboardPage } from "./Dashboard";
 import { CallPage, FeedPage } from "./Feed";
 import { DOCS_URL } from "./links";
-import { createLoad } from "./load";
-import { isLocale, type Locale, type Messages, messages, pickLocale } from "./messages";
-import { enableRating, RateAnswer } from "./Rating";
-import {
-  cancelReply,
-  enableReplies,
-  ReplyButton,
-  type ReplyTarget,
-  replying,
-  replyTo as startReply,
-} from "./Replying";
-import { follow, href, route } from "./router";
+import type { Messages } from "./messages";
+import { PageContext } from "./page";
+import { RateAnswer } from "./Rating";
+import { ReplyButton } from "./Replying";
+import { RepliesContext, type ReplyTarget } from "./replies";
+import { href, RouterContext } from "./router";
 import Symbols from "./Symbols";
 
 const MAX_QUESTION_CHARS = 1000;
@@ -77,46 +63,28 @@ export default function App() {
   const [draft, setDraft] = createSignal("");
   const [waiting, setWaiting] = createSignal(false);
   let box: HTMLTextAreaElement | undefined;
-  const session = sessionId();
-  // `null` while GET /api/about is pending or after it failed; the footer
-  // then says so rather than naming a repository this instance may not be.
-  // When /api/about answered, and a clock ticking each minute, so the
-  // footer's "refreshed … ago" ages with the page instead of freezing.
-  let aboutAt = Date.now();
-  const about = createLoad(
-    () => true,
-    async () => {
-      const a = await fetchAbout();
-      aboutAt = Date.now();
-      return a;
-    },
-  );
+  const page = useContext(PageContext);
+  const replies = useContext(RepliesContext);
+  const { route } = useContext(RouterContext);
+  const { m, instance: about } = page;
+  // A clock ticking each minute, so the footer's "refreshed … ago" ages with
+  // the page instead of freezing.
   const [now, setNow] = createSignal(Date.now());
   const tick = setInterval(() => setNow(Date.now()), 60_000);
   onCleanup(() => clearInterval(tick));
-  // The visitor's first browser language we have a catalog for; failing
-  // that, the instance's default once /api/about names one we have. Only
-  // a browser match is sent with a question, so one asked before
-  // /api/about answers still gets the instance's default from the server.
-  const browserLocale = pickLocale(navigator.languages, undefined);
-  const locale = createMemo<Locale>(() => {
-    const instance = about()?.locale;
-    return browserLocale ?? (isLocale(instance) ? instance : "en");
-  });
-  const m = createMemo(() => messages(locale()));
-  createEffect(locale, (l) => {
+  /** What the footer says of the data, or null before the server has. */
+  const freshness = () => {
+    const a = page.about();
+    return a.state === "answered"
+      ? freshnessLine(a.about.freshness, m(), Math.max(0, Math.floor((now() - a.at) / 1000)))
+      : null;
+  };
+  createEffect(page.locale, (l) => {
     document.documentElement.lang = l;
   });
-  // Rating buttons appear once the server says ratings are served here; the
-  // tab rates under the session id its questions share history under.
-  createEffect(about, (a) => {
-    if (a?.ratings === true) enableRating(session, browserLocale, a.public_feedback === true);
-    // Reply buttons, likewise, where the server allows a conversation.
-    if (a?.reply_depth !== undefined) enableReplies(a.reply_depth);
-  });
   // Starting a reply (here, or from the feed's pages) hands over the box.
-  createEffect(replying, (to) => {
-    if (to !== null) queueMicrotask(() => box?.focus());
+  createEffect(replies.target, (to) => {
+    if (to !== null) box?.focus();
   });
 
   async function ask(question: string, pins: Pin[], index?: number, replyTo?: ReplyTarget) {
@@ -137,7 +105,14 @@ export default function App() {
     }
     setWaiting(true);
     try {
-      const reply = await askJudge(question, pins, session, browserLocale, m(), replyTo?.call);
+      const reply = await askJudge(
+        question,
+        pins,
+        page.session,
+        page.browserLocale,
+        m(),
+        replyTo?.call,
+      );
       setEntries((all) => {
         const entry = all[i];
         if (entry !== undefined) entry.reply = reply;
@@ -145,8 +120,8 @@ export default function App() {
       // A reply that got no answer (refused, busy, a card not found) has no
       // button to send it again: hand it back to the box, still a reply, so
       // sending it again does not ask it as a question of its own.
-      if (replyTo !== undefined && !KEEPS_ITS_REPLY.has(reply.kind) && replying() === null) {
-        startReply(replyTo);
+      if (replyTo !== undefined && !KEEPS_ITS_REPLY.has(reply.kind) && replies.target() === null) {
+        replies.start(replyTo);
         if (draft().trim() === "") setDraft(question);
       }
       // Start the reply where its question is, not wherever it ends.
@@ -169,8 +144,8 @@ export default function App() {
     const question = draft().trim();
     if (!question || waiting()) return;
     setDraft("");
-    const to = replying() ?? undefined;
-    cancelReply();
+    const to = replies.target() ?? undefined;
+    replies.cancel();
     void ask(question, [], undefined, to);
   }
 
@@ -230,10 +205,6 @@ export default function App() {
       window.removeEventListener("pageshow", adopt);
     };
   });
-
-  // Links between the page's own routes move without a reload (`follow`).
-  document.addEventListener("click", follow);
-  onCleanup(() => document.removeEventListener("click", follow));
 
   // The feed's pages exist only where the server serves the feed.
   const feed = () => about()?.feed === true;
@@ -304,14 +275,14 @@ export default function App() {
           <Match when={route().page === "ask"}>{null}</Match>
           <Match
             when={
-              !about.loading &&
+              page.about().state !== "asking" &&
               ((!feed() && route().page !== "missing" && route().page !== "admin") ||
                 (route().page === "dashboard" && stats() === null))
             }
           >
             <Missing m={m()} />
           </Match>
-          <Match when={about.loading}>
+          <Match when={page.about().state === "asking"}>
             <section class="page">
               <Typing m={m()} loading={true} />
             </section>
@@ -325,7 +296,7 @@ export default function App() {
             {(r) => (
               <FeedPage
                 m={m()}
-                locale={browserLocale}
+                locale={page.browserLocale}
                 query={{ interface: r().interface, user: r().user, q: r().q }}
                 title={m().feedTitle}
                 filters={true}
@@ -341,7 +312,7 @@ export default function App() {
             {(r) => (
               <FeedPage
                 m={m()}
-                locale={browserLocale}
+                locale={page.browserLocale}
                 query={{ user: r().name }}
                 title={m().userTitle(r().name)}
                 filters={false}
@@ -359,7 +330,7 @@ export default function App() {
             {(r) => (
               <DashboardPage
                 m={m()}
-                locale={browserLocale}
+                locale={page.browserLocale}
                 route={r()}
                 models={stats()?.models === true}
               />
@@ -371,7 +342,7 @@ export default function App() {
               return r.page === "call" ? r : false;
             })()}
           >
-            {(r) => <CallPage m={m()} locale={browserLocale} id={r().id} />}
+            {(r) => <CallPage m={m()} locale={page.browserLocale} id={r().id} />}
           </Match>
           {/* The admin pages are not this app's: whatever reaches here as
               one (served by the public listener) is a missing page. */}
@@ -462,7 +433,7 @@ export default function App() {
           </section>
 
           <form class="composer" onSubmit={submit}>
-            <Show when={replying()}>
+            <Show when={replies.target()}>
               {(to) => (
                 <p class="composer-reply" id="replying-to">
                   <span class="composer-reply-text">
@@ -472,7 +443,7 @@ export default function App() {
                     type="button"
                     class="link-button"
                     onClick={() => {
-                      cancelReply();
+                      replies.cancel();
                       // The button is gone with the strip: focus goes to the box.
                       box?.focus();
                     }}
@@ -495,14 +466,14 @@ export default function App() {
                 }}
                 maxlength={MAX_QUESTION_CHARS}
                 rows="1"
-                aria-label={replying() === null ? m().placeholder : m().replyPlaceholder}
-                aria-describedby={replying() === null ? undefined : "replying-to"}
-                placeholder={replying() === null ? m().placeholder : m().replyPlaceholder}
+                aria-label={replies.target() === null ? m().placeholder : m().replyPlaceholder}
+                aria-describedby={replies.target() === null ? undefined : "replying-to"}
+                placeholder={replies.target() === null ? m().placeholder : m().replyPlaceholder}
                 disabled={waiting()}
               />
               <button type="submit" class="send" disabled={waiting() || !draft().trim()}>
                 <span class="send-label">
-                  {waiting() ? m().judging : replying() === null ? m().ask : m().sendReply}
+                  {waiting() ? m().judging : replies.target() === null ? m().ask : m().sendReply}
                 </span>
                 <Show
                   when={waiting()}
@@ -541,17 +512,7 @@ export default function App() {
               <span>{m().title}</span>
             </p>
             <p class="footer-warning">{m().notRated}</p>
-            <Show when={about()}>
-              {(a) => (
-                <p class="footer-fresh">
-                  {freshnessLine(
-                    a().freshness,
-                    m(),
-                    Math.max(0, Math.floor((now() - aboutAt) / 1000)),
-                  )}
-                </p>
-              )}
-            </Show>
+            <Show when={freshness()}>{(line) => <p class="footer-fresh">{line()}</p>}</Show>
           </div>
           <ul class="footer-list">
             <li>
@@ -570,7 +531,7 @@ export default function App() {
               )}
             </li>
             <li>
-              <SourceOffer m={m()} about={about() ?? null} />
+              <SourceOffer m={m()} about={about()} />
             </li>
           </ul>
         </div>

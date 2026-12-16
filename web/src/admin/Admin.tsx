@@ -7,28 +7,21 @@
 // own file.
 
 import "@fontsource-variable/figtree";
-import {
-  createEffect,
-  createMemo,
-  createSignal,
-  For,
-  Match,
-  onCleanup,
-  Show,
-  Switch,
-} from "solid-js";
+import { createEffect, createMemo, For, Match, Show, Switch, useContext } from "solid-js";
 import { failed } from "../api";
 import { BotAvatar, BotMessage, Notice } from "../Chat";
 import { ThemeSelect } from "../Controls";
-import { isLocale, type Locale, type Messages, messages, pickLocale } from "../messages";
-import { type AdminView, follow, href, route } from "../router";
+import { type Messages, messages } from "../messages";
+import { type AdminView, href, RouterContext } from "../router";
 import "./admin.css";
-import { fetchInstanceLocale, forgetToken, type Read, takeToken } from "./api";
+import type { Read } from "./api";
 import { CallPage } from "./Call";
 import { CallsPage } from "./Calls";
 import { FailuresPage } from "./Failures";
 import { FeedbackPage, ItemPage } from "./Feedback";
 import { type AdminMessages, adminMessages } from "./messages";
+import { AdminProviders } from "./providers";
+import { AdminSessionContext } from "./session";
 import { UsagePage } from "./Usage";
 
 /** What every view needs: the token, both catalogs, and how to report a
@@ -58,21 +51,19 @@ const TABS: readonly {
 ];
 
 export default function Admin() {
-  // The browser's language, else the instance's (`JUDGE_LOCALE`, read once
-  // a token is held), else English: the order the server's replies follow.
-  const browserLocale = pickLocale(navigator.languages, undefined);
-  const [instance, setInstance] = createSignal<Locale>();
-  const locale = createMemo<Locale>(() => browserLocale ?? instance() ?? "en");
+  return (
+    <AdminProviders>
+      <Shell />
+    </AdminProviders>
+  );
+}
+
+function Shell() {
+  const { route } = useContext(RouterContext);
+  const session = useContext(AdminSessionContext);
+  const { token, refused, locale } = session;
   const m = createMemo(() => adminMessages(locale()));
   const pub = createMemo(() => messages(locale()));
-  const [token, setToken] = createSignal(takeToken());
-  const [refused, setRefused] = createSignal(false);
-  createEffect(token, (t) => {
-    if (browserLocale !== undefined || t === null) return;
-    void fetchInstanceLocale(t).then((l) => {
-      if (isLocale(l)) setInstance(l);
-    });
-  });
   createEffect(
     () => ({ lang: locale(), title: `${m().title} · ${pub().title}` }),
     (page) => {
@@ -87,23 +78,10 @@ export default function Admin() {
   robots.content = "noindex";
   document.head.append(robots);
 
-  document.addEventListener("click", follow);
-  onCleanup(() => document.removeEventListener("click", follow));
-
   const view = (): AdminView => {
     const r = route();
     return r.page === "admin" ? r.view : { view: "missing" };
   };
-  createEffect(
-    () => {
-      view();
-      return refused() && token() === null;
-    },
-    (retry) => {
-      // A link followed while a token was refused tries the stored one again.
-      if (retry) setToken(takeToken());
-    },
-  );
   const ctx = (t: string): AdminContext => ({
     token: t,
     get m() {
@@ -112,11 +90,7 @@ export default function Admin() {
     get pub() {
       return pub();
     },
-    refused: () => {
-      forgetToken();
-      setToken(null);
-      setRefused(true);
-    },
+    refused: () => session.refuse(t),
   });
 
   return (

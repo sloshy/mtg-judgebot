@@ -6,10 +6,18 @@
 // models appear only when the report carries them.
 
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
+import {
+  createMemo,
+  createSignal,
+  createUniqueId,
+  For,
+  onSettled,
+  Show,
+  useContext,
+} from "solid-js";
 import type { Dashboard, DayCount, Interface, Outcomes, RatingCounts } from "./api";
 import type { Messages } from "./messages";
-import { toggleWeb, webRatingsShown } from "./Rating";
+import { WebRatingsContext } from "./webRatings";
 
 /** The interfaces in the chart's stacking order, bottom first: a fixed
  * order, so each keeps its colour whatever the filter. */
@@ -355,6 +363,7 @@ function ratingTotal(r: RatingCounts): number {
 
 /** Everything the public dashboard shows after its headline numbers. */
 export function DashboardSections(props: { m: Messages; d: Dashboard; links: StatsLinks }) {
+  const webRatings = useContext(WebRatingsContext);
   const m = () => props.m;
   const d = () => props.d;
   const outcomes = (): BarItem[] => {
@@ -370,7 +379,7 @@ export function DashboardSections(props: { m: Messages; d: Dashboard; links: Sta
   };
   const ratings = (): BarItem[] => {
     const r = d().ratings;
-    const shown: RatingCounts = webRatingsShown()
+    const shown: RatingCounts = webRatings.shown()
       ? {
           correct: r.discord.correct + r.web.correct,
           incorrect: r.discord.incorrect + r.web.incorrect,
@@ -403,7 +412,11 @@ export function DashboardSections(props: { m: Messages; d: Dashboard; links: Sta
       <StatsSection id="stats-ratings" title={m().ratingsTitle}>
         <Show when={ratingTotal(d().ratings.web) > 0}>
           <label class="stats-toggle">
-            <input type="checkbox" checked={webRatingsShown()} onChange={() => toggleWeb()} />
+            <input
+              type="checkbox"
+              checked={webRatings.shown()}
+              onChange={() => webRatings.toggle()}
+            />
             {m().includeWebToggle(ratingTotal(d().ratings.web))}
           </label>
         </Show>

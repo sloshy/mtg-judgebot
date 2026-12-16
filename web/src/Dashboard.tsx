@@ -3,12 +3,12 @@
 // address, so a view is a link like any other; one user's figures link to
 // their answers, and the figures link into the feed.
 
-import { createEffect, createSignal, For, Match, Show, Switch } from "solid-js";
+import { createEffect, createSignal, For, Match, Show, Switch, useContext } from "solid-js";
 import { type Dashboard, failed, fetchStats, type Interface, succeeded } from "./api";
 import { BotMessage, Notice, PersonAvatar, Typing } from "./Chat";
 import { createLoad } from "./load";
 import type { Locale, Messages } from "./messages";
-import { href, type Route, visit } from "./router";
+import { href, type Route, RouterContext } from "./router";
 import { answeredShare, DashboardSections, type StatsLinks, StatTiles } from "./Stats";
 
 type DashboardRoute = Extract<Route, { page: "dashboard" }>;
@@ -34,6 +34,7 @@ export function DashboardPage(props: {
   /** Whether the server shows models, and so takes a model filter. */
   models: boolean;
 }) {
+  const router = useContext(RouterContext);
   const m = () => props.m;
   const read = createLoad(
     () => ({
@@ -41,7 +42,7 @@ export function DashboardPage(props: {
       models: props.models,
       locale: props.locale,
       m: props.m,
-      visit: visit(),
+      visit: router.location().visit,
     }),
     ({ route: r, models, locale, m }) =>
       fetchStats(

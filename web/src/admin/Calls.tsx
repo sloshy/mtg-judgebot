@@ -1,11 +1,11 @@
 // /admin: every stored call, private ones included, newest first, with the
 // filters the list takes (interface, asker, model, visibility, text).
 
-import { createSignal, For, Show } from "solid-js";
+import { createSignal, For, Show, useContext } from "solid-js";
 import type { Interface } from "../api";
 import { PersonAvatar, Typing } from "../Chat";
 import { createLoad } from "../load";
-import { type AdminCallFilter, href, navigate } from "../router";
+import { type AdminCallFilter, href, RouterContext } from "../router";
 import { type AdminContext, ReadFailure } from "./Admin";
 import { type CallRow, fetchCalls, type Read } from "./api";
 
@@ -96,6 +96,7 @@ export function CallsPage(props: { ctx: AdminContext; filter: AdminCallFilter })
 /** The filters, as a form whose submission is a new address: a filtered
  * list is a link like any other. */
 function Filters(props: { ctx: AdminContext; filter: AdminCallFilter; models: string[] }) {
+  const router = useContext(RouterContext);
   const m = () => props.ctx.m;
   let form: HTMLFormElement | undefined;
   const value = (name: string) => {
@@ -118,7 +119,7 @@ function Filters(props: { ctx: AdminContext; filter: AdminCallFilter; models: st
         e.preventDefault();
         const asked = value("interface");
         const visibility = value("private");
-        navigate(
+        router.navigate(
           href({
             page: "admin",
             view: {
