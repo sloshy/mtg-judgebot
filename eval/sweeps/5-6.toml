@@ -1,0 +1,31 @@
+# Opus 5.6 and Sonnet 5.6 at low and medium on each stage, the comparison that
+# sets their EXTRACT_EFFORTS and SYNTH_EFFORTS rows. Output and summary:
+# eval/runs/sweep-5-6/. Sonnet at high is run only if low and medium leave room
+# for it, from a plan with its own label: the same label would replace this
+# summary.
+#
+# The 5.5 sweep (eval/runs/sweep-efforts/) is a rough baseline only: 22 of these
+# 27 questions, an earlier CR and extraction prompt, and Sonnet cache reads
+# counted at twice their price.
+#
+# Estimated cost (27 questions, two repeats, grading included): about $16.
+
+label = "5-6"
+repeats = 2
+max_usd = 25.00
+run_max_usd = 5.00
+concurrency = 4
+parallel_runs = 3
+
+# The grader of the 5.5 sweeps, so grades compare with theirs.
+[grader]
+model = "claude-opus-5-5"
+max_usd = 1.50
+
+[extract]
+models = ["claude-opus-5-6", "claude-sonnet-5-6"]
+efforts = ["low", "medium"]
+
+[synth]
+models = ["claude-opus-5-6", "claude-sonnet-5-6"]
+efforts = ["low", "medium"]

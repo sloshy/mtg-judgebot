@@ -174,6 +174,10 @@ admin API, the MCP tools and `judge-cli` change. Read **Upgrading** before deplo
 
 ### Fixed
 
+- **Prices for Claude Opus 5.6 and Sonnet 5.6**, so the spend cap bills a `judge.toml`
+  that names one at its own rate. Sonnet 5.6 was counted at Opus's, twice its price.
+- **Sonnet 5.5 cache reads are billed at $0.10 per million tokens**, Anthropic's price.
+  They were counted at $0.20.
 - **Questions about Omen, Prototype and Preparation cards get their rules.** The
   multi-faced category did not include those three sections, and its other sections
   filled the material, so such a question filed under that category was answered

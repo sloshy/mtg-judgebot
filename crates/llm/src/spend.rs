@@ -161,16 +161,18 @@ pub enum Price {
 
 /// The Anthropic provider key in [`PRICES`].
 pub const ANTHROPIC: &str = "anthropic";
-const OPUS_5_5: Pricing = Pricing {
+/// Opus 5.5 and 5.6 alike.
+const OPUS_5: Pricing = Pricing {
     input: 4.0,
     output: 20.0,
     cache_read: 0.20,
     cache_write: 5.0,
 };
-const SONNET_5_5: Pricing = Pricing {
+/// Sonnet 5.5 and 5.6 alike.
+const SONNET_5: Pricing = Pricing {
     input: 2.0,
     output: 10.0,
-    cache_read: 0.20,
+    cache_read: 0.10,
     cache_write: 2.50,
 };
 /// Haiku 5.5 has two cards: this one up to 100K prompt tokens, five times it beyond.
@@ -195,12 +197,17 @@ const HAIKU_5_5: Rate = Rate {
 /// Built-in price table, `(provider, model)` → USD per million tokens.
 /// Opus 5.5 taken from its launch pricing 2026-09-22, Sonnet 5.5 from its
 /// launch pricing 2026-09-28, Haiku 5.5 from its launch pricing 2026-10-07
-/// (cache reads at 0.1 × and writes at the usual 1.25 × input). Only
-/// current models are listed: an upgrade replaces its predecessor's row.
+/// (cache reads at 0.1 × and writes at the usual 1.25 × input), Opus 5.6 and
+/// Sonnet 5.6 from theirs 2026-12-21 (their predecessors' prices, with cache
+/// reads at 0.05 × input). Only current models are listed: an upgrade replaces
+/// its predecessor's row, once its own gold runs have been read. Until then
+/// both are here, so a sweep comparing them bills each at its own rate.
 /// Re-check when a model is added or a price changes.
 pub const PRICES: &[(&str, &str, Rate)] = &[
-    (ANTHROPIC, "claude-opus-5-5", Rate::flat(OPUS_5_5)),
-    (ANTHROPIC, "claude-sonnet-5-5", Rate::flat(SONNET_5_5)),
+    (ANTHROPIC, "claude-opus-5-6", Rate::flat(OPUS_5)),
+    (ANTHROPIC, "claude-sonnet-5-6", Rate::flat(SONNET_5)),
+    (ANTHROPIC, "claude-opus-5-5", Rate::flat(OPUS_5)),
+    (ANTHROPIC, "claude-sonnet-5-5", Rate::flat(SONNET_5)),
     (ANTHROPIC, "claude-haiku-5-5", HAIKU_5_5),
 ];
 
@@ -215,7 +222,7 @@ pub fn pricing_for(provider: &str, model: &str) -> Option<Rate> {
         .iter()
         .find(|(p, m, _)| *p == provider && *m == model)
         .map(|(_, _, rate)| *rate)
-        .or_else(|| (provider == ANTHROPIC).then_some(Rate::flat(OPUS_5_5)))
+        .or_else(|| (provider == ANTHROPIC).then_some(Rate::flat(OPUS_5)))
 }
 
 /// Spend counters and cap shared by everything built over one meter.
@@ -957,10 +964,20 @@ mod tests {
             cache_read: 1_000_000,
             cache_write: 1_000_000,
         };
-        let usd = pricing_for(ANTHROPIC, "claude-opus-5-5").map_or_default(|p| p.usd(&u));
-        assert!((usd - (4.0 + 20.0 + 0.2 + 5.0)).abs() < 1e-9, "{usd}");
-        let usd = pricing_for(ANTHROPIC, "claude-sonnet-5-5").map_or_default(|p| p.usd(&u));
-        assert!((usd - (2.0 + 10.0 + 0.2 + 2.5)).abs() < 1e-9, "{usd}");
+        for model in ["claude-opus-5-6", "claude-opus-5-5"] {
+            let usd = pricing_for(ANTHROPIC, model).map_or_default(|p| p.usd(&u));
+            assert!(
+                (usd - (4.0 + 20.0 + 0.2 + 5.0)).abs() < 1e-9,
+                "{model}: {usd}"
+            );
+        }
+        for model in ["claude-sonnet-5-6", "claude-sonnet-5-5"] {
+            let usd = pricing_for(ANTHROPIC, model).map_or_default(|p| p.usd(&u));
+            assert!(
+                (usd - (2.0 + 10.0 + 0.1 + 2.5)).abs() < 1e-9,
+                "{model}: {usd}"
+            );
+        }
         // Haiku 5.5's 4M-token prompt is past 100K, so every token is on the long card.
         let usd = pricing_for(ANTHROPIC, "claude-haiku-5-5").map_or_default(|p| p.usd(&u));
         assert!((usd - (0.5 + 2.5 + 0.05 + 0.625)).abs() < 1e-9, "{usd}");
@@ -983,7 +1000,7 @@ mod tests {
         assert!((usd - (0.03 + 2.5 + 0.002_000_05)).abs() < 1e-9, "{usd}");
         // The reservation takes the long card from two thirds of the threshold on, so a
         // prompt the tokenizer counts higher than four bytes a token is not under-reserved.
-        let rate = haiku.unwrap_or(Rate::flat(OPUS_5_5));
+        let rate = haiku.unwrap_or(Rate::flat(OPUS_5));
         let at = |bytes: usize| {
             let mut r = req(0);
             r.system = vec![crate::TextBlock::plain("x".repeat(bytes))];
@@ -1339,7 +1356,7 @@ mod tests {
             Metered::new(stub(vec![]), SpendMeter::new())
                 .map(|m| m.price())
                 .ok(),
-            Some(Price::Table(Rate::flat(OPUS_5_5))),
+            Some(Price::Table(Rate::flat(OPUS_5))),
             "the table's price is marked as such"
         );
     }

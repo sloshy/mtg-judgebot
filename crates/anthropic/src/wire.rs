@@ -478,6 +478,9 @@ pub enum StopReason {
     PauseTurn,
     /// Safety classifier declined (HTTP 200). See `stop_details`.
     Refusal,
+    /// The output could not be made to match the schema (HTTP 200, the 5.6
+    /// models on). The content is not to be parsed; resending can succeed.
+    SchemaEnforcementFailed,
     /// A value this crate does not know yet.
     #[serde(other)]
     Unknown,
