@@ -8,18 +8,25 @@
 //! test can sign with static keys against wiremock and assert the
 //! `Authorization` shape without an AWS account. The signature is computed
 //! per attempt (it carries its own timestamp); the credentials are fetched
-//! once per call, which `aws-config`'s own cache makes cheap.
+//! once per call. [`DefaultChain`] keeps the last temporary ones, so a fetch
+//! that fails (an instance's metadata service out for a moment) does not fail
+//! a call while they are still valid. The AWS SDK's clients do that in their
+//! identity cache, which nothing here goes through.
 //!
 //! [`Endpoint::ClaudePlatformOnAws`]: crate::Endpoint::ClaudePlatformOnAws
 //! [`Endpoint::Bedrock`]: crate::Endpoint::Bedrock
 
-use std::{fmt, time::SystemTime};
+use std::{
+    fmt,
+    sync::{Mutex, PoisonError},
+    time::SystemTime,
+};
 
 use async_trait::async_trait;
 use aws_config::{BehaviorVersion, Region};
 use aws_credential_types::{
     Credentials,
-    provider::{ProvideCredentials as _, SharedCredentialsProvider},
+    provider::{self, ProvideCredentials as _, SharedCredentialsProvider},
 };
 use aws_sigv4::{
     http_request::{SignableBody, SignableRequest, SigningSettings, sign},
@@ -78,6 +85,7 @@ pub trait AwsCredentials: Send + Sync + fmt::Debug {
 pub struct DefaultChain {
     region: String,
     provider: tokio::sync::OnceCell<SharedCredentialsProvider>,
+    last: LastFetched,
 }
 
 impl DefaultChain {
@@ -87,8 +95,59 @@ impl DefaultChain {
         Self {
             region: region.into(),
             provider: tokio::sync::OnceCell::new(),
+            last: LastFetched::default(),
         }
     }
+}
+
+/// The credentials the chain last gave, for when it next fails.
+#[derive(Default)]
+struct LastFetched(Mutex<Option<Credentials>>);
+
+impl LastFetched {
+    /// `fetched`, remembered; or, when the fetch failed or gave credentials
+    /// already expired at `now`, the ones remembered, if they carry an expiry
+    /// and it is after `now`. Ones with no expiry are not reused: nothing says
+    /// they still hold. Nor are any after an error the provider calls
+    /// non-recoverable, such as a role it may no longer assume.
+    fn settle(&self, fetched: provider::Result, now: SystemTime) -> Result<Credentials, LlmError> {
+        let mut last = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let valid = last
+            .as_ref()
+            .filter(|c| c.expiry().is_some_and(|expiry| expiry > now));
+        match (fetched, valid) {
+            (Ok(new), Some(kept)) if new.expiry().is_some_and(|expiry| expiry <= now) => {
+                tracing::warn!(
+                    "AWS gave expired credentials; using the last ones, which are still valid"
+                );
+                Ok(kept.clone())
+            }
+            (Ok(new), _) => {
+                *last = Some(new.clone());
+                Ok(new)
+            }
+            (Err(e), Some(kept)) if !e.is_non_recoverable() => {
+                tracing::warn!(
+                    error = %with_causes(&e),
+                    "AWS credentials not refreshed; using the last ones, which are still valid"
+                );
+                Ok(kept.clone())
+            }
+            (Err(e), _) => Err(LlmError::Auth {
+                endpoint: PLATFORM,
+                message: e.to_string(),
+            }),
+        }
+    }
+}
+
+/// `error` and what caused it: a `CredentialsError` alone says only that
+/// loading failed.
+fn with_causes(error: &dyn std::error::Error) -> String {
+    std::iter::successors(Some(error), |e| e.source())
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(": ")
 }
 
 impl fmt::Debug for DefaultChain {
@@ -115,13 +174,8 @@ impl AwsCredentials for DefaultChain {
                 })
             })
             .await?;
-        provider
-            .provide_credentials()
-            .await
-            .map_err(|e| LlmError::Auth {
-                endpoint: PLATFORM,
-                message: e.to_string(),
-            })
+        let fetched = provider.provide_credentials().await;
+        self.last.settle(fetched, SystemTime::now())
     }
 }
 
@@ -244,6 +298,38 @@ mod tests {
             "aws-external-anthropic"
         );
         assert_eq!(AwsEndpoint::Bedrock.service(), "bedrock-mantle");
+    }
+
+    #[test]
+    fn a_failed_fetch_falls_back_to_unexpired_credentials_only() {
+        use aws_credential_types::provider::error::CredentialsError;
+        use std::time::Duration;
+
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
+        let expiring = |id: &str, expiry| Credentials::new(id, "secret", None, expiry, "test");
+        let failed = || Err(CredentialsError::provider_error("metadata service down"));
+        let id = |r: Result<Credentials, LlmError>| r.ok().map(|c| c.access_key_id().to_owned());
+
+        let last = LastFetched::default();
+        assert!(matches!(
+            last.settle(failed(), now),
+            Err(LlmError::Auth { .. })
+        ));
+
+        let expiry = now + Duration::from_secs(60);
+        for name in ["first", "second"] {
+            let fetched = last.settle(Ok(expiring(name, Some(expiry))), now);
+            assert_eq!(id(fetched).as_deref(), Some(name));
+        }
+        assert_eq!(id(last.settle(failed(), now)).as_deref(), Some("second"));
+        let stale = last.settle(Ok(expiring("stale", Some(now))), now);
+        assert_eq!(id(stale).as_deref(), Some("second"));
+        let refused = Err(CredentialsError::non_recoverable("role not assumable"));
+        assert!(last.settle(refused, now).is_err());
+        assert!(last.settle(failed(), expiry).is_err());
+
+        assert!(last.settle(Ok(expiring("static", None)), now).is_ok());
+        assert!(last.settle(failed(), now).is_err());
     }
 
     #[test]
