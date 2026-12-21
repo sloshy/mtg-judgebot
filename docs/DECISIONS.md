@@ -339,7 +339,7 @@ rate limiter are per process (see D16).
 The build order was chosen so retrieval was measured before any synthesis existed:
 
 1. A gold set of adversarially verified questions with expected rule ids
-   (`eval/gold.yaml`, 22 today, one of them a human correction). Per-question
+   (`eval/gold.yaml`, 29 today, two of them a human correction). Per-question
    *equivalence lists* make the metric track correctness rather than one author's
    citation taste.
 2. Ingest.

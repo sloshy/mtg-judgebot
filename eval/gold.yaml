@@ -1,9 +1,9 @@
 _meta:
   version: 0
-  count: 27
+  count: 29
   generated: '2026-08-29'
   note: |-
-    Authored and adversarially verified by judge-persona agents against the current Comprehensive Rules and Oracle text, and audited against Oracle text, rulings and CR text on 2026-09-20. No human judge has reviewed it, except tokens-manufactor-shelob-food-copy, whose expected answer is a human correction of a reported wrong answer. Rule IDs must be re-verified on each CR release. decisive_rule_ids are the rules a correct answer must cite, and recall is scored on them; supporting_rule_ids are background rules a good answer may leave out, reported when cited and never counted as a miss. Both feed the retrieval gate.
+    Authored and adversarially verified by judge-persona agents against the current Comprehensive Rules and Oracle text, and audited against Oracle text, rulings and CR text on 2026-09-20. No human judge has reviewed it, except tokens-manufactor-shelob-food-copy and tokens-manufactor-vraska-treasure, whose expected answers are a human correction of reported wrong answers. The audit did not cover the questions about unreleased cards and format legality, or stack-swat-mindbreak-trap, which was checked by a judge-persona agent on 2026-12-21. Rule IDs must be re-verified on each CR release. decisive_rule_ids are the rules a correct answer must cite, and recall is scored on them; supporting_rule_ids are background rules a good answer may leave out, reported when cited and never counted as a miss. Both feed the retrieval gate.
 questions:
 - id: layers-ballista-scales-season-replacement
   question: |-
@@ -536,6 +536,55 @@ questions:
     No copy. Academy Manufactor's "instead" makes it a replacement effect (614.1a), and Shelob's trigger would create a Food token, so Manufactor applies. The replaced event never happens (614.6): instead of the Food that would be a copy of the creature, you create one Clue, one Food and one Treasure token. Those are predefined tokens with only their standard characteristics (111.10a, 111.10b, 111.10f). 111.10 lets the effect that creates a predefined token modify it, but Shelob's modifications belonged to the replaced event, and Manufactor's own effect modifies nothing. You end up with a plain Food, a plain Clue and a plain Treasure, and the creature is not copied.
   rationale: |-
     From a reported wrong answer: the bot read 111.10 and Manufactor's shorthand "one of each" as keeping Shelob's Food copy alongside a Clue and a Treasure. Neither card has a ruling on it, so data/notes.yaml carries an Academy Manufactor note giving the operator's ruling. Not adversarially verified like the rest of the set.
+- id: tokens-manufactor-vraska-treasure
+  question: |-
+    i control [[Vraska, Soul of Stone]] and [[Academy Manufactor]] and cast an instant. is the treasure i get from vraska still a creature?
+  cards:
+  - Vraska, Soul of Stone
+  - Academy Manufactor
+  nicknames_used: []
+  categories:
+  - replacement-effects
+  - tokens
+  source: CR
+  decisive_rule_ids:
+  - '614.6'
+  - '111.10'
+  supporting_rule_ids:
+  - 614.1a
+  expected_answer: |-
+    No. Vraska's trigger would create a Treasure token, so Academy Manufactor's "instead" replaces that event (614.1a). A replaced event never happens (614.6), so the 1/1 Sculpture Treasure artifact creature token is not created. You create one Clue, one Food and one Treasure instead, each with only its predefined characteristics (111.10, 111.10a). 111.10 lets the effect that creates a predefined token add to it, but the creature type, the Sculpture type and the 1/1 were Vraska's additions to the replaced event, and Manufactor's effect adds nothing. None of the three tokens is a creature.
+  rationale: |-
+    From a reported wrong answer: the bot kept Vraska's creature Treasure and added a plain Clue and Food. The same ruling as tokens-manufactor-shelob-food-copy, and like it given by the operator in the Academy Manufactor note, since neither card has a ruling on it.
+- id: stack-swat-mindbreak-trap
+  question: |-
+    stack from the bottom up: my [[Mind's Desire]], its 4 storm copies, my opponent's [[Mindbreak Trap]] targeting all five of them, then [[Erode]] on my [[Memnite]]. i cast [[Deflecting Swat]] on the trap and it resolves. which new targets do i pick so the trap stops erode and as many desires as possible still resolve?
+  cards:
+  - Mind's Desire
+  - Mindbreak Trap
+  - Erode
+  - Memnite
+  - Deflecting Swat
+  nicknames_used: []
+  categories:
+  - targeting
+  - stack_and_priority
+  source: CR
+  decisive_rule_ids:
+  - '405.5'
+  - 115.7d
+  supporting_rule_ids:
+  - '115.3'
+  - '115.5'
+  - 608.2b
+  - 608.2n
+  equivalent_rule_ids:
+    '405.5':
+    - '608.1'
+  expected_answer: |-
+    Two Mind's Desires can resolve, and Erode cannot be stopped this way. Erode is above Mindbreak Trap on the stack, so once Deflecting Swat has resolved, Erode resolves next and destroys Memnite before the Trap resolves (405.5). For the Mind's Desires: the Trap keeps its five targets (Deflecting Swat's ruling), which must be five different spells (115.3) and cannot include the Trap itself (115.5). Any of them may be left unchanged, and each new one must be legal (115.7d). Erode and Deflecting Swat are both legal new targets, because Swat stays on the stack until the final part of its resolution (608.2n). Move one target to each and leave three on Mind's Desires. When the Trap resolves, Swat and Erode have both left the stack, so those targets are illegal and the Trap exiles only the three Mind's Desires (608.2b). An answer that says the Trap exiles or counters Erode, or that Memnite survives, is wrong on that point.
+  rationale: |-
+    The question assumes the Trap can still stop a spell above it. The bot found the right targets and the right count but said the Trap would exile Erode. Tests reading the stack order as well as the retargeting rules.
 - id: unreleased-quorbit-modes
   question: |-
     i have [[Quorbit Adept]] out and cast [[Kolaghan's Command]] choosing two modes. do i draw one card or two? and if i copy the command does the adept trigger again?
