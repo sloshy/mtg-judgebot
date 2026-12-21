@@ -193,7 +193,8 @@ float and is rejected). `cargo run -p judge-eval -- recall` is the free retrieva
 **Model and effort comparisons.** A comparison is a plan file in `eval/sweeps/` run
 with `judge-eval sweep`, not a series of hand-run `answer` commands: the plan names the
 models, efforts and repeats, the sweep grades every run with one model and averages
-them in `summary.md`. `--dry-run` first.
+them in `summary.md`. `--dry-run` first. Run it on a copy of the database with no stored
+calls (`EVAL_DATABASE=<name>`): retrieval shows them to the model as examples.
 
 ## Design rules
 

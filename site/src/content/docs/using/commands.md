@@ -98,6 +98,10 @@ standard error.
 
 `cargo run -p judge-eval -- <command>`.
 
+`EVAL_DATABASE` names another database on the same server to run against, leaving the
+rest of `DATABASE_URL` as it is. Stored calls are shown to the model as examples, so
+compare models on a copy that holds none.
+
 | Command | What it does |
 | --- | --- |
 | `recall [--vectors]` | The retrieval gate: are the gold set's expected rules in the retrieved context? Free. `--vectors` adds the vector search (~$0.001). Exit ≠ 0 below 90% retrieved or 75% shown within the synthesis budget. |

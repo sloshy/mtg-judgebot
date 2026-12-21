@@ -8,7 +8,7 @@
 # 27 questions, an earlier CR and extraction prompt, and Sonnet cache reads
 # counted at twice their price.
 #
-# Estimated cost (27 questions, two repeats, grading included): about $16.
+# Measured cost (27 questions, two repeats, grading included): $16.32.
 
 label = "5-6"
 repeats = 2

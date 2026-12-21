@@ -158,6 +158,11 @@ async fn run() -> anyhow::Result<bool> {
     }
 }
 
+/// Names another database on `DATABASE_URL`'s server to run against. Stored
+/// calls are shown to the model as examples, so a measured run wants a copy
+/// that has none, and this way nobody has to handle the URL's password.
+const DATABASE_VAR: &str = "EVAL_DATABASE";
+
 /// A pool with room for `concurrency` questions in flight at once.
 pub(crate) async fn connect(concurrency: usize) -> anyhow::Result<sqlx::PgPool> {
     let database_url = judge_llm::env::secret("DATABASE_URL", judge_llm::env::process)?
@@ -165,10 +170,25 @@ pub(crate) async fn connect(concurrency: usize) -> anyhow::Result<sqlx::PgPool> 
     // Retrieval runs several queries at once per question; the long acquire
     // timeout lets a busy pool queue them rather than fail a question.
     let size = u32::try_from(concurrency.saturating_mul(2).saturating_add(3)).unwrap_or(u32::MAX);
-    sqlx::postgres::PgPoolOptions::new()
+    let mut options: sqlx::postgres::PgConnectOptions = database_url
+        .parse()
+        .context("DATABASE_URL does not parse")?;
+    if let Some(name) = judge_llm::env::process(DATABASE_VAR).filter(|name| !name.trim().is_empty())
+    {
+        options = options.database(name.trim());
+    }
+    let pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(size.max(4))
         .acquire_timeout(std::time::Duration::from_secs(120))
-        .connect(&database_url)
+        .connect_with(options)
         .await
-        .context("connecting to DATABASE_URL")
+        .context("connecting to DATABASE_URL")?;
+    // Asked of the server, not read off the URL: a malformed URL can parse
+    // with part of its password as the database name.
+    let database: String = sqlx::query_scalar("SELECT current_database()")
+        .fetch_one(&pool)
+        .await
+        .context("reading the database's name")?;
+    tracing::info!(%database, "eval database");
+    Ok(pool)
 }

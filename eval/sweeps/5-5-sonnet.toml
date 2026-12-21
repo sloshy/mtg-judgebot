@@ -1,0 +1,25 @@
+# The 5.5 side of eval/sweeps/5-6.toml: claude-sonnet-5-5 at its shipped effort
+# on each stage, on the same questions, CR, prompts and grader. A plan of its own
+# because a grid runs every model at every effort, and only this pair is wanted.
+# Run it on the same database as 5-6.toml (EVAL_DATABASE).
+#
+# Measured cost (27 questions, two repeats, grading included): $2.88.
+
+label = "5-5-sonnet"
+repeats = 2
+max_usd = 6.00
+run_max_usd = 2.50
+concurrency = 4
+parallel_runs = 2
+
+[grader]
+model = "claude-opus-5-5"
+max_usd = 1.00
+
+[extract]
+models = ["claude-sonnet-5-5"]
+efforts = ["low"]
+
+[synth]
+models = ["claude-sonnet-5-5"]
+efforts = ["low"]
