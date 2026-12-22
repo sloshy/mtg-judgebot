@@ -259,9 +259,7 @@ impl<S: Stage> Synth<S> {
     /// truncation margin is observable.
     async fn round_trip(&self) -> Result<ChatResponse, JudgeError> {
         let bill = self.tally.bill(self.stage.billed_as());
-        let resp = self
-            .model
-            .complete(&self.req, &bill)
+        let resp = crate::complete_or_resend(self.model.as_ref(), &self.req, &bill)
             .await
             .map_err(anyhow::Error::from)?;
         tracing::info!(output_tokens = resp.usage.map(|u| u.output), max_tokens = self.req.max_tokens, stop = ?resp.stop, "synthesis response");
@@ -512,6 +510,9 @@ pub fn classify(resp: ChatResponse) -> Result<Step, JudgeError> {
                 return Err(anyhow::anyhow!("tool call with an end-of-turn stop").into());
             }
             parse_verdict(&resp).map(Step::Verdict)
+        }
+        Stop::SchemaUnmet => {
+            Err(anyhow::anyhow!("the model's output could not be made to match the schema").into())
         }
         Stop::Other(reason) => Err(anyhow::anyhow!("unexpected stop reason {reason:?}").into()),
     }
@@ -841,6 +842,10 @@ mod tests {
             vec![call("t", "lookup_rules", json!({"ids": []}))],
         );
         assert!(matches!(classify(stray_tool), Err(JudgeError::Upstream(_))));
+
+        // Not read, even when what came back happens to parse.
+        let unmet = resp(Stop::SchemaUnmet, &[VERDICT], vec![]);
+        assert!(matches!(classify(unmet), Err(JudgeError::Upstream(_))));
 
         for stop in ["pause_turn", "something_new"] {
             let r = resp(Stop::Other(stop.into()), &[VERDICT], vec![]);

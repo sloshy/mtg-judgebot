@@ -178,9 +178,7 @@ pub fn from_wire(resp: &MessagesResponse) -> Result<ChatResponse, serde_json::Er
             }))
         }
         Some(StopReason::PauseTurn) => Stop::Other("pause_turn".into()),
-        Some(StopReason::SchemaEnforcementFailed) => {
-            Stop::Other("schema_enforcement_failed".into())
-        }
+        Some(StopReason::SchemaEnforcementFailed) => Stop::SchemaUnmet,
         Some(StopReason::Unknown) => Stop::Other("unknown".into()),
         None => Stop::Other("none".into()),
     };
@@ -461,10 +459,7 @@ mod tests {
             ("stop_sequence", Stop::EndTurn),
             ("max_tokens", Stop::MaxTokens),
             ("pause_turn", Stop::Other("pause_turn".into())),
-            (
-                "schema_enforcement_failed",
-                Stop::Other("schema_enforcement_failed".into()),
-            ),
+            ("schema_enforcement_failed", Stop::SchemaUnmet),
             ("brand_new", Stop::Other("unknown".into())),
             (
                 "refusal",

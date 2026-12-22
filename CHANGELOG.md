@@ -174,6 +174,9 @@ admin API, the MCP tools and `judge-cli` change. Read **Upgrading** before deplo
 
 ### Fixed
 
+- **A question survives a failed schema enforcement.** The 5.6 models can stop without an
+  answer in the required format (`schema_enforcement_failed`). Extraction and synthesis
+  now send the request once more, billed to the spend cap like any other call.
 - **Sonnet 5.5 cache reads are billed at $0.10 per million tokens**, Anthropic's price.
   They were counted at $0.20.
 - **Questions about Omen, Prototype and Preparation cards get their rules.** The

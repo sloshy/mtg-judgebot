@@ -83,6 +83,9 @@ bot  ← llm, embed                          (adapters + build_deps; picks backe
 
 - The neutral types and the port.
 - The one-tool-round typestate (`Synth<Fresh | ToolRequested | Final>`).
+- `complete_or_resend` (one more send, unchanged, for a response the backend could not make
+  match the schema: `Stop::SchemaUnmet`, Anthropic's `schema_enforcement_failed`). Extraction
+  and synthesis send through it, each send billed.
 - `classify` (refusal / truncation / tool / verdict over a neutral response).
 - The spend cap.
 - The shared HTTP retry loop (408/409/429/5xx honouring `retry-after`, identical for every

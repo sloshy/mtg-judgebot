@@ -17,8 +17,8 @@ use async_trait::async_trait;
 use judge_core::{Category, Extraction, Extractor, JudgeError, Preceding, Question, Stage, Tally};
 use judge_llm::{
     Capabilities, ChatModel, ChatRequest, ChatResponse, Effort, LOG_TEXT_CHARS, OutputSchema, Stop,
-    TextBlock, ToolChoice, Turn, needs_schema_in_prompt, schema_block, strip_json_fence,
-    truncate_for_log,
+    TextBlock, ToolChoice, Turn, complete_or_resend, needs_schema_in_prompt, schema_block,
+    strip_json_fence, truncate_for_log,
 };
 
 /// Knobs for the extraction request. The model itself is the backend's.
@@ -89,9 +89,8 @@ impl Extractor for LlmExtractor {
         tally: &Tally,
     ) -> Result<Extraction, JudgeError> {
         let req = build_request(&self.cfg, self.model.capabilities(), q, preceding);
-        let resp = self
-            .model
-            .complete(&req, &tally.bill(Stage::Extraction))
+        let bill = tally.bill(Stage::Extraction);
+        let resp = complete_or_resend(self.model.as_ref(), &req, &bill)
             .await
             .map_err(anyhow::Error::from)?;
         let e = parse_extraction(&resp)?;
@@ -279,6 +278,9 @@ pub fn parse_extraction(resp: &ChatResponse) -> Result<Extraction, JudgeError> {
             Ok(e)
         }
         Stop::ToolUse => Err(anyhow::anyhow!("unexpected tool call from extraction").into()),
+        Stop::SchemaUnmet => {
+            Err(anyhow::anyhow!("the extraction could not be made to match the schema").into())
+        }
         Stop::Other(reason) => {
             Err(anyhow::anyhow!("unexpected stop reason {reason:?} from extraction").into())
         }
@@ -805,6 +807,46 @@ mod tests {
             .extract(&question(), &Preceding::none(), &judge_core::Tally::new())
             .await;
         assert!(matches!(r, Err(JudgeError::LlmRefused)), "{r:?}");
+        Ok(())
+    }
+
+    /// A response whose schema enforcement failed is dropped and the same
+    /// request sent once more, both billed; a second failure is an error,
+    /// not a third send.
+    #[tokio::test]
+    async fn a_failed_schema_enforcement_is_sent_once_more()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let unmet = body_with("schema_enforcement_failed", &json!([]), &Value::Null);
+        let good = body("end_turn", json!([{"type": "text", "text": GOOD}]));
+        for (then, recovers) in [(good, true), (unmet.clone(), false)] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/v1/messages"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(&unmet))
+                .up_to_n_times(1)
+                .expect(1)
+                .mount(&server)
+                .await;
+            Mock::given(method("POST"))
+                .and(path("/v1/messages"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(then))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let tally = judge_core::Tally::new();
+            let r = extractor(&server)?
+                .extract(&question(), &Preceding::none(), &tally)
+                .await;
+            if recovers {
+                assert!(r.is_ok(), "{r:?}");
+            } else {
+                assert!(matches!(r, Err(JudgeError::Upstream(_))), "{r:?}");
+            }
+            assert_eq!(tally.charges().len(), 2);
+            let sent = server.received_requests().await.unwrap_or_default();
+            let bodies: Vec<_> = sent.iter().map(|r| &r.body).collect();
+            assert_eq!(bodies.first(), bodies.get(1));
+        }
         Ok(())
     }
 

@@ -444,6 +444,7 @@ handling lives, so you can read further.
 | Model files a card's Oracle text as a ruling (the card has no rulings to cite) | still rejected, never relabelled. The retry notice names the kind it meant (`oracle_text`, with the card and face) instead of telling it to drop a good quote |
 | Model calls the tool repeatedly | `Synth` typestate: one round, by type |
 | Model's output is cut off at `max_tokens` | detected from the stop reason, retried once at medium effort, or low from medium |
+| The model stops because its output could not be made to match the schema (`schema_enforcement_failed`, the 5.6 models) | The response is dropped unread and the same request is sent once more, billed like any call. A second failure is an error. |
 | Model claims a question is out of scope to dodge citing | `source` is stamped from extraction, not model-reported |
 | Model is asked about tournament policy | classifier routes `Tournament`/`OutOfScope` to a decline before any synthesis spend |
 

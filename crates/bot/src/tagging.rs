@@ -322,6 +322,7 @@ pub fn parse(resp: &ChatResponse) -> anyhow::Result<Tags> {
         }
         Stop::MaxTokens => anyhow::bail!("tagging truncated at max_tokens"),
         Stop::ToolUse => anyhow::bail!("unexpected tool call from tagging"),
+        Stop::SchemaUnmet => anyhow::bail!("the tags could not be made to match the schema"),
         Stop::Other(reason) => {
             anyhow::bail!("unexpected stop reason {} from tagging", shown(reason))
         }
@@ -1003,6 +1004,7 @@ mod tests {
         for stop in [
             Stop::MaxTokens,
             Stop::ToolUse,
+            Stop::SchemaUnmet,
             Stop::Refusal(Refusal::default()),
             Stop::Other("pause".into()),
         ] {

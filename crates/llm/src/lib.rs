@@ -30,6 +30,7 @@ pub mod env;
 pub mod error;
 pub mod http;
 pub mod prompt;
+mod resend;
 pub mod secret;
 pub mod spend;
 pub mod synth;
@@ -37,6 +38,7 @@ mod types;
 
 pub use error::LlmError;
 pub use prompt::{needs_schema_in_prompt, schema_block, strip_json_fence};
+pub use resend::complete_or_resend;
 pub use secret::ApiKey;
 pub use spend::{
     DEFAULT_MAX_SPEND_USD, LongContext, Metered, PRICES, Price, Pricing, Rate, Reservation,

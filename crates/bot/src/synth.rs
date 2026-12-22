@@ -3127,6 +3127,49 @@ mod tests {
         Ok(())
     }
 
+    /// A verdict whose schema enforcement failed is dropped and the same
+    /// request sent once more, both billed; a second failure is an error,
+    /// not a third send, and is not taken for a truncation.
+    #[tokio::test]
+    async fn a_failed_schema_enforcement_is_sent_once_more() -> R {
+        let good = json!([{"type": "text", "text": verdict_json("613.7", "timestamp system")}]);
+        for then in ["end_turn", "schema_enforcement_failed"] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/v1/messages"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(message(
+                    "schema_enforcement_failed",
+                    &json!([{"type": "text", "text": "{"}]),
+                )))
+                .up_to_n_times(1)
+                .expect(1)
+                .mount(&server)
+                .await;
+            Mock::given(method("POST"))
+                .and(path("/v1/messages"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(message(then, &good)))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let (synth, _) = synth_against(&server, vec![])?;
+            let mut ctx = Context {
+                rules: vec![chunk("613.7", None, TIMESTAMP_RULE)?],
+                ..Context::default()
+            };
+            let tally = judge_core::Tally::new();
+            let r = synth.answer(&q(), &mut ctx, None, &tally).await;
+            if then == "end_turn" {
+                assert!(r?.validate(&ctx, AnswerableSource::Cr).is_ok());
+            } else {
+                assert!(matches!(r, Err(JudgeError::Upstream(_))), "{r:?}");
+            }
+            assert_eq!(tally.charges().len(), 2);
+            let sent = bodies(&server).await?;
+            assert_eq!(sent.first(), sent.get(1));
+        }
+        Ok(())
+    }
+
     /// A stage at medium (Opus 5.6's default) reruns at low, one at max at
     /// medium (not xhigh, which would likely truncate again); one at low has
     /// nowhere to go and surfaces the truncation without a rerun.

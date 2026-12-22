@@ -258,6 +258,10 @@ pub enum Stop {
     ToolUse,
     /// The model (or a classifier in front of it) declined.
     Refusal(Refusal),
+    /// The backend could not make the output match its schema. The content is
+    /// not to be read; the same request can succeed when sent again
+    /// ([`crate::complete_or_resend`]).
+    SchemaUnmet,
     /// A reason the pipeline has no use for; the backend's own name for it.
     Other(String),
 }
