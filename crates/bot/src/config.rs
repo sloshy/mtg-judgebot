@@ -791,9 +791,10 @@ struct StageEntry {
     max_tokens: Option<MaxTokens>,
     /// How hard the model thinks. Default: the model's measured effort on an
     /// `anthropic` provider. For extract, medium for claude-opus-5-6, high for
-    /// claude-haiku-5-5, low for claude-sonnet-5-6 and any other model or
+    /// claude-haiku-5-5, low for claude-sonnet-5-6 and any unlisted model or
     /// provider. For synth, medium for claude-opus-5-6 and claude-haiku-5-5,
-    /// low for claude-sonnet-5-6, high for any other. A truncated answer
+    /// low for claude-sonnet-5-6, high for any unlisted one. claude-opus-5-5
+    /// and claude-sonnet-5-5 run as their 5.6 versions do. A truncated answer
     /// retries once at medium, or at low from medium. For tag, low. On an
     /// `openai` provider it needs `reasoning_effort = true`.
     #[serde(default)]
@@ -3357,6 +3358,9 @@ model = "qwen3:8b"
         assert_eq!(effort(MINIMAL)?, Effort::Medium);
         assert_eq!(effort(&extract_model("claude-sonnet-5-6"))?, Effort::Low);
         assert_eq!(effort(&extract_model("claude-haiku-5-5"))?, Effort::High);
+        // The previous generation keeps its measured efforts for one upgrade.
+        assert_eq!(effort(&extract_model("claude-opus-5-5"))?, Effort::Medium);
+        assert_eq!(effort(&extract_model("claude-sonnet-5-5"))?, Effort::Low);
         assert_eq!(effort(&extract_model("claude-fable-5-1"))?, Effort::Low);
         let pinned = MINIMAL.replacen(
             "model = \"claude-opus-5-6\"",
@@ -3383,6 +3387,9 @@ model = "qwen3:8b"
         assert_eq!(effort(MINIMAL)?, Effort::Medium);
         assert_eq!(effort(&synth_model("claude-sonnet-5-6"))?, Effort::Low);
         assert_eq!(effort(&synth_model("claude-haiku-5-5"))?, Effort::Medium);
+        // The previous generation keeps its measured efforts for one upgrade.
+        assert_eq!(effort(&synth_model("claude-opus-5-5"))?, Effort::Medium);
+        assert_eq!(effort(&synth_model("claude-sonnet-5-5"))?, Effort::Low);
         assert_eq!(effort(&synth_model("claude-fable-5-1"))?, Effort::High);
         assert_eq!(effort(KEYLESS)?, Effort::High);
         let pinned = MINIMAL.replace(

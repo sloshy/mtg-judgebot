@@ -74,7 +74,8 @@ but the judge still decodes the answer and validates its citations itself.
 **Pricing.** `JUDGE_MAX_USD` reserves each call's worst case before sending, so it needs a
 price per token for every model.
 
-- The built-in table knows Anthropic's current first-party models. It prices any other
+- The built-in table knows Anthropic's current first-party models and the version before
+  each upgraded one ([Effort](#effort)). It prices any other
   Anthropic model as the default, `claude-opus-5-6`, so a model that costs more needs a
   price of its own (below).
 - An `openai` provider has no default price. A model there needs a
@@ -264,7 +265,13 @@ on the gold set, each stage alone, two runs each: the 5.6 models at `low` and `m
 | `claude-opus-5-6` | `medium` | `medium` | Every card found and every answer in agreement at both efforts. `medium` cost the same as `low` and cited slightly more of the deciding rules. |
 | `claude-sonnet-5-6` | `low` | `low` | Every card found and every answer in agreement at both efforts, and `low` costs a little less. |
 | `claude-haiku-5-5` | `high` | `medium` | Extraction found every card on 95% of questions at `high`, against 86% at `low`, for a fraction of a cent; at `xhigh` it outthinks the stage's output limit. Synthesis tied between `medium` and `high`; `medium` is Anthropic's default for it. |
-| any other model | `low` | `high` | Unmeasured: enough for extraction, and the setting that errs toward correctness for synthesis. |
+| any unlisted model | `low` | `high` | Unmeasured: enough for extraction, and the setting that errs toward correctness for synthesis. |
+
+When a new version replaces a model, the previous one keeps its measured efforts and its
+price in the built-in table until the version after that. Now that is `claude-opus-5-5`
+(`medium` on both stages) and `claude-sonnet-5-5` (`low` on both). A model dropped from the
+tables still runs, at the levels of "any unlisted model" and counted at the default model's
+price unless the stage sets `effort` and `pricing`.
 
 Model ids match exactly: on Bedrock, `anthropic.claude-opus-5-6` is not in the table and
 runs at the unmeasured levels unless you set `effort`.

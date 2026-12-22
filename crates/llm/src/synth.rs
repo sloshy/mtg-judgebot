@@ -103,7 +103,7 @@ pub struct SynthConfig {
     pub max_tool_result_chars: usize,
 }
 
-/// The synthesis effort each current model's gold runs chose, `(provider,
+/// The synthesis effort each supported model's gold runs chose, `(provider,
 /// model)`. Opus 5.6 and Sonnet 5.6 from the sweep of 2026-12-21
 /// (`eval/sweeps/5-6.toml`: low and medium, two cold runs each, one Opus
 /// grader): both agreed with the reference on every answer at both efforts,
@@ -111,13 +111,17 @@ pub struct SynthConfig {
 /// of the decisive rules at medium (90% against 88%). Sonnet cited as many at
 /// low (91% against 92%) for a little less. Haiku 5.5 from the sweep of
 /// 2026-10-21 (`eval/sweeps/efforts.toml`), tied between medium and high, and
-/// medium is Anthropic's default for it. Only current models are listed, as in
-/// [`crate::PRICES`]: an upgrade replaces its predecessor's row, and a new
-/// model is measured before it gets one. Ids match exactly, so a Bedrock `anthropic.` id is unlisted.
+/// medium is Anthropic's default for it. Opus 5.5 and Sonnet 5.5 keep what
+/// that earlier sweep chose. The models listed are those of [`crate::PRICES`],
+/// each current one and the one it replaced, and a new model is measured
+/// before it gets a row. Ids match exactly, so a Bedrock `anthropic.` id is unlisted.
 pub const SYNTH_EFFORTS: &[(&str, &str, Effort)] = &[
     (crate::spend::ANTHROPIC, "claude-opus-5-6", Effort::Medium),
     (crate::spend::ANTHROPIC, "claude-sonnet-5-6", Effort::Low),
     (crate::spend::ANTHROPIC, "claude-haiku-5-5", Effort::Medium),
+    // The previous generation, until the next upgrade.
+    (crate::spend::ANTHROPIC, "claude-opus-5-5", Effort::Medium),
+    (crate::spend::ANTHROPIC, "claude-sonnet-5-5", Effort::Low),
 ];
 
 /// The synthesis effort for `model` at `provider` when the operator names
@@ -131,7 +135,7 @@ pub fn synth_effort_for(provider: &str, model: &str) -> Effort {
         .map_or(SynthConfig::default().effort, |(_, _, e)| *e)
 }
 
-/// The extraction effort each current model's gold runs chose, `(provider,
+/// The extraction effort each supported model's gold runs chose, `(provider,
 /// model)`, from the sweeps [`SYNTH_EFFORTS`] names, extraction alone, two runs
 /// each. Opus 5.6 and Sonnet 5.6 found every gold card at low and at medium.
 /// Opus cost no more at medium, and Sonnet runs at low, the cheaper. Haiku 5.5
@@ -143,6 +147,9 @@ pub const EXTRACT_EFFORTS: &[(&str, &str, Effort)] = &[
     (crate::spend::ANTHROPIC, "claude-opus-5-6", Effort::Medium),
     (crate::spend::ANTHROPIC, "claude-sonnet-5-6", Effort::Low),
     (crate::spend::ANTHROPIC, "claude-haiku-5-5", Effort::High),
+    // The previous generation, until the next upgrade.
+    (crate::spend::ANTHROPIC, "claude-opus-5-5", Effort::Medium),
+    (crate::spend::ANTHROPIC, "claude-sonnet-5-5", Effort::Low),
 ];
 
 /// The extraction effort for `model` at `provider` when the operator names

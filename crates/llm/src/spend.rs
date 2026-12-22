@@ -161,13 +161,15 @@ pub enum Price {
 
 /// The Anthropic provider key in [`PRICES`].
 pub const ANTHROPIC: &str = "anthropic";
-const OPUS_5_6: Pricing = Pricing {
+/// Opus 5.5 and 5.6 alike.
+const OPUS_5: Pricing = Pricing {
     input: 4.0,
     output: 20.0,
     cache_read: 0.20,
     cache_write: 5.0,
 };
-const SONNET_5_6: Pricing = Pricing {
+/// Sonnet 5.5 and 5.6 alike.
+const SONNET_5: Pricing = Pricing {
     input: 2.0,
     output: 10.0,
     cache_read: 0.10,
@@ -195,14 +197,22 @@ const HAIKU_5_5: Rate = Rate {
 /// Built-in price table, `(provider, model)` → USD per million tokens.
 /// Opus 5.6 and Sonnet 5.6 taken from their launch pricing 2026-12-21 (cache
 /// reads at 0.05 × input), Haiku 5.5 from its launch pricing 2026-10-07 (cache
-/// reads at 0.1 ×), writes at the usual 1.25 × input. Only current models are
-/// listed: an upgrade replaces its predecessor's row, once its own gold runs
-/// have been read.
+/// reads at 0.1 ×), writes at the usual 1.25 × input. Opus 5.5 and Sonnet 5.5
+/// cost what their successors do.
+///
+/// The table lists the current models and the version before each upgraded one. An upgrade adds
+/// its row once its own gold runs have been read, and drops the row of the
+/// model before its predecessor: 5.5 stays beside 5.6, and goes with the
+/// upgrade after it. [`crate::SYNTH_EFFORTS`] and [`crate::EXTRACT_EFFORTS`]
+/// list the same models.
 /// Re-check when a model is added or a price changes.
 pub const PRICES: &[(&str, &str, Rate)] = &[
-    (ANTHROPIC, "claude-opus-5-6", Rate::flat(OPUS_5_6)),
-    (ANTHROPIC, "claude-sonnet-5-6", Rate::flat(SONNET_5_6)),
+    (ANTHROPIC, "claude-opus-5-6", Rate::flat(OPUS_5)),
+    (ANTHROPIC, "claude-sonnet-5-6", Rate::flat(SONNET_5)),
     (ANTHROPIC, "claude-haiku-5-5", HAIKU_5_5),
+    // The previous generation, until the next upgrade.
+    (ANTHROPIC, "claude-opus-5-5", Rate::flat(OPUS_5)),
+    (ANTHROPIC, "claude-sonnet-5-5", Rate::flat(SONNET_5)),
 ];
 
 /// Pricing for `model` at `provider`. An unknown Anthropic model (including
@@ -216,7 +226,7 @@ pub fn pricing_for(provider: &str, model: &str) -> Option<Rate> {
         .iter()
         .find(|(p, m, _)| *p == provider && *m == model)
         .map(|(_, _, rate)| *rate)
-        .or_else(|| (provider == ANTHROPIC).then_some(Rate::flat(OPUS_5_6)))
+        .or_else(|| (provider == ANTHROPIC).then_some(Rate::flat(OPUS_5)))
 }
 
 /// Spend counters and cap shared by everything built over one meter.
@@ -962,6 +972,16 @@ mod tests {
         assert!((usd - (4.0 + 20.0 + 0.2 + 5.0)).abs() < 1e-9, "{usd}");
         let usd = pricing_for(ANTHROPIC, "claude-sonnet-5-6").map_or_default(|p| p.usd(&u));
         assert!((usd - (2.0 + 10.0 + 0.1 + 2.5)).abs() < 1e-9, "{usd}");
+        // The previous generation keeps its own price: Sonnet 5.5 is not billed as Opus.
+        for (previous, current) in [
+            ("claude-opus-5-5", "claude-opus-5-6"),
+            ("claude-sonnet-5-5", "claude-sonnet-5-6"),
+        ] {
+            assert_eq!(
+                pricing_for(ANTHROPIC, previous),
+                pricing_for(ANTHROPIC, current)
+            );
+        }
         // Haiku 5.5's 4M-token prompt is past 100K, so every token is on the long card.
         let usd = pricing_for(ANTHROPIC, "claude-haiku-5-5").map_or_default(|p| p.usd(&u));
         assert!((usd - (0.5 + 2.5 + 0.05 + 0.625)).abs() < 1e-9, "{usd}");
@@ -984,7 +1004,7 @@ mod tests {
         assert!((usd - (0.03 + 2.5 + 0.002_000_05)).abs() < 1e-9, "{usd}");
         // The reservation takes the long card from two thirds of the threshold on, so a
         // prompt the tokenizer counts higher than four bytes a token is not under-reserved.
-        let rate = haiku.unwrap_or(Rate::flat(OPUS_5_6));
+        let rate = haiku.unwrap_or(Rate::flat(OPUS_5));
         let at = |bytes: usize| {
             let mut r = req(0);
             r.system = vec![crate::TextBlock::plain("x".repeat(bytes))];
@@ -1007,6 +1027,17 @@ mod tests {
             pricing_for(ANTHROPIC, "claude-opus-5-6")
         );
         assert_eq!(pricing_for("somewhere-else", "claude-opus-5-6"), None);
+    }
+
+    /// A model is supported in all three tables or in none: dropping a
+    /// generation from one and not the others would change what it costs.
+    #[test]
+    fn the_price_and_effort_tables_list_the_same_models() {
+        let priced: Vec<_> = PRICES.iter().map(|(p, m, _)| (*p, *m)).collect();
+        for efforts in [crate::SYNTH_EFFORTS, crate::EXTRACT_EFFORTS] {
+            let listed: Vec<_> = efforts.iter().map(|(p, m, _)| (*p, *m)).collect();
+            assert_eq!(listed, priced);
+        }
     }
 
     /// Each settled call is one charge on the run's tally, under the stage
@@ -1340,7 +1371,7 @@ mod tests {
             Metered::new(stub(vec![]), SpendMeter::new())
                 .map(|m| m.price())
                 .ok(),
-            Some(Price::Table(Rate::flat(OPUS_5_6))),
+            Some(Price::Table(Rate::flat(OPUS_5))),
             "the table's price is marked as such"
         );
     }

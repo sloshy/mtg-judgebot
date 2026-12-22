@@ -217,8 +217,11 @@ Pricing is a closed sum:
 - an operator's per-token rate,
 - `free`.
 
-The table lists only current models: an upgrade replaces its predecessor's row. An
-unknown Anthropic model, a refusal fallback's included, prices as the default, the dearest
+The table lists the current models and the version before each upgraded one, and the measured efforts list
+the same models. A `judge.toml` that names the previous model therefore keeps its price and
+its efforts for one upgrade, and the upgrade after that drops them: 5.5 stays beside 5.6
+and goes when 5.6 is replaced. The defaults, the docs and the published runs move to the
+new model at once. An unknown Anthropic model, a refusal fallback's included, prices as the default, the dearest
 in the table. A dearer one (Fable, say) is therefore under-counted: a stage that names one
 needs an operator's rate, and a fallback that lands on one settles low. That is accepted,
 because a fallback happens only on a safety refusal.

@@ -165,7 +165,8 @@ pub struct ChatResponse {
   `low`; for synthesis `judge_llm::SYNTH_EFFORTS` (`claude-opus-5-6` medium,
   `claude-sonnet-5-6` low, `claude-haiku-5-5` medium), else `high`. A truncated answer is
   rerun once at medium, or at low from medium (`Effort::truncation_rerun`); one at `low` is
-  not rerun. Ids match exactly, so a Bedrock `anthropic.claude-opus-5-6` is unlisted and
+  not rerun. A replaced model keeps its row until the next upgrade (now
+  `claude-opus-5-5` medium and `claude-sonnet-5-5` low, on both stages). Ids match exactly, so a Bedrock `anthropic.claude-opus-5-6` is unlisted and
   runs at the unlisted efforts unless its stage says otherwise.
 - **`Capabilities`** = `{ structured_output: Enforced | JsonMode | PromptOnly, strict_tools,
   effort, cache_hints, refusal_fallbacks }`. The adapters use it for two things:

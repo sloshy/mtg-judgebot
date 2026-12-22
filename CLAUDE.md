@@ -1249,7 +1249,9 @@ Key cross-file facts that aren't obvious from any one file:
     `cache_hints`. Its embeddings side has `send_dimensions`.
   - A model on an `openai` provider must be priced (`[models.X.pricing]`, cache prices
     defaulting high from `input`) or the provider `pricing = "free"`. The built-in table
-    (`judge_llm::PRICES`) lists current Anthropic models only and prices an unknown
+    (`judge_llm::PRICES`) lists the current Anthropic models and the version before each upgraded one
+    (`SYNTH_EFFORTS` and `EXTRACT_EFFORTS` list the same models, a test): an upgrade adds
+    its rows and drops those of the model before its predecessor. It prices an unknown
     Anthropic one as the default (Opus 5.6), so a dearer one is under-counted.
   - When a backend cannot enforce the output schema, the adapters append it to the *user
     turn* (`judge_llm::schema_block`), so the pinned system prompt digest and the
