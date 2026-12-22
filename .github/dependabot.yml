@@ -31,7 +31,10 @@ updates:
     # unchanged. Drop that one when both ask for css-what 8.
     ignore:
       # @astrojs/check peers typescript ^5 || ^6, so 7 fails `npm ci` (ERESOLVE).
-      # Drop this when @astrojs/check accepts 7.
+      # Astro's way to check .astro files on 7.1+ is `tsc` with
+      # @astrojs/ts-content-mapper, not `astro check`. Move when Starlight's
+      # components type-check under it (withastro/starlight#4360), replace
+      # @astrojs/check with the mapper and drop this. Tracked in #61.
       - dependency-name: typescript
         update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
