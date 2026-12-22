@@ -125,6 +125,15 @@ questions have the shape "card A + card B + rule concept C", so:
   budget renders a prefix of the union, so the order is what the model reads. Rulings for
   every face, glossary entries, hand-curated "nightmare card" notes and rated prior calls
   are added directly once cards resolve.
+- **Text relevance is BM25** (2026-12-21). Rules are scored in SQL over the stored
+  `tsvector`, for the category's rules and the full-text search alike. Postgres's
+  `ts_rank_cd`, used before, does not weigh a word by how rare it is, so "creature"
+  counted as much as "instead". The primary category leads with its 12 best rules
+  instead of every rule that shares a word, which let a large category fill the budget.
+  Rules that a card's note names go first, within a limit of eight rules and 12,000 bytes: the model reads the note, and an answer that
+  repeats a rule number must cite the rule (D20). On the 29-question gold set, without
+  the vector search, the budget shows 90% of the expected rules, from 75%. A lead of
+  10 to 14 rules measured the same, and a bounded lead under `ts_rank_cd` gained nothing.
 - **CR rows at two granularities.** The rule (`702.19`) has a body including every
   lettered sub-rule and example. These rows carry embeddings and feed retrieval. The leaf
   (`702.19b`, `parent_id` set) is the citation target. Scoring and `lookup_rules` treat

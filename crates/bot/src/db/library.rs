@@ -83,7 +83,8 @@ impl PgLibrary {
         }
         let limit = limit.clamp(1, MAX_SEARCH);
         let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
-        let matched = rules::bm25(&self.pool, query, query, limit_i64).await?;
+        let relevance = rules::Relevance::load(&self.pool, "", query).await?;
+        let matched = rules::most_relevant(&self.pool, &relevance, limit).await?;
         let mut out: Vec<RuleChunk> = Vec::with_capacity(limit);
         for c in matched {
             if !out.iter().any(|r| r.id == c.id) {

@@ -132,122 +132,124 @@ pub(super) async fn by_ids(
 #[derive(Debug, Default)]
 pub(super) struct CategoryRules {
     /// Rows matching a lexeme of the concepts or the question, most relevant
-    /// first (the [`bm25`] score), ties in natural id order.
+    /// first ([`Relevance`]), ties in natural id order.
     pub matching: Vec<RuleChunk>,
     /// Rows matching nothing, in natural id order.
     pub rest: Vec<RuleChunk>,
 }
 
+/// Every rule-level row that shares a word with the question, scored by BM25,
+/// most relevant first (ties in natural id order).
+///
+/// Postgres's own `ts_rank_cd` knows nothing of the other rows, so to it a
+/// word in a quarter of the CR ("creature", "control") counts as much as one in
+/// a fifteenth of it ("instead"). BM25 weighs a word by how few rows hold it, and levels
+/// off when one row repeats it.
+#[derive(Debug, Default)]
+pub(super) struct Relevance(Vec<(String, f64)>);
+
+impl Relevance {
+    /// Score the rule-level rows against `concepts` (each word weighing
+    /// double) and `question`. A word is a lexeme of the `english`
+    /// configuration; punctuation-only tokens, numeric-dotted tokens (rule
+    /// ids) and the stray single letters they shed (`702.19b` → `702.19` +
+    /// `b`) are dropped. The constants are BM25's usual k1 = 1.2, b = 0.75.
+    pub(super) async fn load(
+        pool: impl sqlx::PgExecutor<'_>,
+        concepts: &str,
+        question: &str,
+    ) -> Result<Self, JudgeError> {
+        if concepts.trim().is_empty() && question.trim().is_empty() {
+            return Ok(Self::default());
+        }
+        let rows = sqlx::query!(
+            r#"
+            WITH word AS (
+                SELECT lexeme, sum(weight)::float8 AS weight
+                FROM (SELECT lexeme, 2 AS weight FROM unnest(to_tsvector('english', $1))
+                      UNION ALL
+                      SELECT lexeme, 1 FROM unnest(to_tsvector('english', $2))) AS w
+                WHERE lexeme ~ '^[[:alpha:]][[:alnum:]]+$'
+                GROUP BY lexeme
+            ), entry AS (
+                SELECT r.id, u.lexeme, cardinality(u.positions)::float8 AS n
+                FROM rules r, unnest(r.tsv) AS u
+                WHERE r.id ~ '^[0-9]{3}\.[0-9]+$'
+            ), len AS (
+                SELECT id, sum(n) AS len FROM entry GROUP BY id
+            ), corpus AS (
+                SELECT count(*)::float8 AS docs, avg(len) AS avg_len FROM len
+            ), hit AS (
+                SELECT e.id, e.n, w.weight, count(*) OVER (PARTITION BY e.lexeme)::float8 AS docs
+                FROM entry e JOIN word w USING (lexeme)
+            )
+            SELECT h.id AS "id!",
+                   sum(h.weight
+                       * ln(1 + (c.docs - h.docs + 0.5) / (h.docs + 0.5))
+                       * h.n * (1.2 + 1)
+                       / (h.n + 1.2 * (1 - 0.75 + 0.75 * l.len / c.avg_len)))::float8 AS "score!"
+            FROM hit h JOIN len l USING (id) CROSS JOIN corpus c
+            GROUP BY h.id
+            "#,
+            concepts,
+            question
+        )
+        .fetch_all(pool)
+        .await
+        .map_err(upstream("rules full-text"))?;
+        let mut scored: Vec<(String, f64)> = rows.into_iter().map(|r| (r.id, r.score)).collect();
+        scored.sort_by(|(x, a), (y, b)| b.total_cmp(a).then_with(|| sort_key(x).cmp(&sort_key(y))));
+        Ok(Self(scored))
+    }
+
+    /// Where `id` ranks (0 is the most relevant), or `None` when it shares no word.
+    fn rank(&self, id: &str) -> Option<usize> {
+        self.0.iter().position(|(r, _)| r == id)
+    }
+}
+
 /// Category-map query, ranked: the rule-level rows of `subsections` plus the
-/// rows named exactly by `ids`, scored against `concepts`/`question` with the
-/// same `ts_rank_cd` expression as [`bm25`].
+/// rows named exactly by `ids`, in `relevance` order.
 ///
 /// A curated category is a *set*, not a ranking: `multi_faced_cards` alone is
 /// ~50 chunks, about twice what the synthesis prompt shows. In id order that
 /// set shows whichever subsection has the lowest number (split cards before
 /// adventurers) whatever was asked.
 pub(super) async fn in_subsections_ranked(
-    pool: &PgPool,
+    pool: impl sqlx::PgExecutor<'_>,
     subsections: &[String],
     ids: &[String],
-    concepts: &str,
-    question: &str,
+    relevance: &Relevance,
 ) -> Result<CategoryRules, JudgeError> {
-    if subsections.is_empty() && ids.is_empty() {
-        return Ok(CategoryRules::default());
+    let mut out = CategoryRules::default();
+    let mut matching = Vec::new();
+    // `by_ids` returns natural id order, which `rest` keeps.
+    for c in by_ids(pool, subsections, ids).await? {
+        match relevance.rank(c.id.as_ref()) {
+            Some(rank) => matching.push((rank, c)),
+            None => out.rest.push(c),
+        }
     }
-    let rows = sqlx::query!(
-        r#"
-        WITH q AS (
-            SELECT (SELECT string_agg(DISTINCT lexeme, ' | ')
-                      FROM unnest(to_tsvector('english', $3)) AS t
-                     WHERE lexeme ~ '^[[:alpha:]][[:alnum:]]+$')::tsquery AS cq,
-                   (SELECT string_agg(DISTINCT lexeme, ' | ')
-                      FROM unnest(to_tsvector('english', $4)) AS t
-                     WHERE lexeme ~ '^[[:alpha:]][[:alnum:]]+$')::tsquery AS qq
-        )
-        SELECT r.id, r.parent_id, r.subsection, r.heading, r.body, r.examples, r.cr_version,
-               (coalesce(ts_rank_cd(r.tsv, q.cq, 1), 0) * 2 + coalesce(ts_rank_cd(r.tsv, q.qq, 1), 0))::float8 AS "score!"
-        FROM rules r, q
-        WHERE (r.subsection = ANY($1) AND r.id ~ '^[0-9]{3}\.[0-9]+$')
-           OR r.id = ANY($2)
-        "#,
-        subsections,
-        ids,
-        concepts,
-        question
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(upstream("rules by category"))?;
-    let mut scored = rows
-        .into_iter()
-        .map(|r| {
-            let row = RuleRow {
-                id: r.id,
-                parent_id: r.parent_id,
-                subsection: r.subsection,
-                heading: r.heading,
-                body: r.body,
-                examples: r.examples,
-                cr_version: r.cr_version,
-            };
-            RuleChunk::try_from(row).map(|c| (r.score, c))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    scored.sort_by(|(a, x), (b, y)| {
-        b.total_cmp(a)
-            .then_with(|| sort_key(x.id.as_ref()).cmp(&sort_key(y.id.as_ref())))
-    });
-    let (matching, rest): (Vec<_>, Vec<_>) =
-        scored.into_iter().partition(|(score, _)| *score > 0.0);
-    Ok(CategoryRules {
-        matching: matching.into_iter().map(|(_, c)| c).collect(),
-        rest: rest.into_iter().map(|(_, c)| c).collect(),
-    })
+    matching.sort_by_key(|(rank, _)| *rank);
+    out.matching = matching.into_iter().map(|(_, c)| c).collect();
+    Ok(out)
 }
 
-/// Full-text search: rule-level rows matching any lexeme of `concepts` or
-/// `question`, ranked by `ts_rank_cd` (concept matches weigh double).
-/// Lexemes are OR-ed so that a long question still matches; punctuation-only
-/// tokens, numeric-dotted tokens (rule ids) and the stray single letters they
-/// shed (`702.19b` → `702.19` + `b`) are dropped.
-pub(super) async fn bm25(
-    pool: &PgPool,
-    concepts: &str,
-    question: &str,
-    limit: i64,
+/// Full-text search: the `limit` most relevant rule-level rows.
+pub(super) async fn most_relevant(
+    pool: impl sqlx::PgExecutor<'_>,
+    relevance: &Relevance,
+    limit: usize,
 ) -> Result<Vec<RuleChunk>, JudgeError> {
-    if concepts.trim().is_empty() && question.trim().is_empty() {
-        return Ok(Vec::new());
-    }
-    let rows = sqlx::query_as!(
-        RuleRow,
-        r#"
-        WITH q AS (
-            SELECT (SELECT string_agg(DISTINCT lexeme, ' | ')
-                      FROM unnest(to_tsvector('english', $1)) AS t
-                     WHERE lexeme ~ '^[[:alpha:]][[:alnum:]]+$')::tsquery AS cq,
-                   (SELECT string_agg(DISTINCT lexeme, ' | ')
-                      FROM unnest(to_tsvector('english', $2)) AS t
-                     WHERE lexeme ~ '^[[:alpha:]][[:alnum:]]+$')::tsquery AS qq
-        )
-        SELECT r.id, r.parent_id, r.subsection, r.heading, r.body, r.examples, r.cr_version
-        FROM rules r, q
-        WHERE r.id ~ '^[0-9]{3}\.[0-9]+$'
-          AND (r.tsv @@ q.cq OR r.tsv @@ q.qq)
-        ORDER BY coalesce(ts_rank_cd(r.tsv, q.cq, 1), 0) * 2 + coalesce(ts_rank_cd(r.tsv, q.qq, 1), 0) DESC,
-                 r.id
-        LIMIT $3
-        "#,
-        concepts,
-        question,
-        limit
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(upstream("rules full-text"))?;
-    chunks(rows)
+    let ids: Vec<String> = relevance
+        .0
+        .iter()
+        .take(limit)
+        .map(|(id, _)| id.clone())
+        .collect();
+    let mut out = by_ids(pool, &[], &ids).await?;
+    out.sort_by_key(|c| relevance.rank(c.id.as_ref()));
+    Ok(out)
 }
 
 /// Vector search: the `limit` rule-level rows nearest to `embedding` by cosine distance.

@@ -101,13 +101,13 @@ Discord message (+ last N Q&A in the same thread)
   │
   ▼
 [4] Retrieval → Context
-    - CR: category → curated subsection IDs (always) + tsvector BM25 + pgvector
+    - CR: category → curated subsection IDs (always) + full text (BM25) + pgvector
           cosine. Union, dedupe, expand to full rule chunk.
           Order matters: the synthesis budget (25 chunks / 30 kB) renders
           only a prefix, and the sources return several times that. Priority:
-            1. the primary category's rules sharing a word with the
-               question (ranked by text relevance, not by id)
-            2. BM25
+            0. the rules the cards' nightmare notes name (at most 8, 12 kB)
+            1. the primary category's 12 most relevant rules (BM25)
+            2. full text (BM25 over the whole CR)
             3. vector
             4. the primary's remaining rules
             5. secondary categories (ranked)

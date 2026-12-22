@@ -212,6 +212,11 @@ admin API, the MCP tools and `judge-cli` change. Read **Upgrading** before deplo
 
 ### Changed
 
+- **The model is shown more of the rules a question needs.** The rules search now weighs
+  a word by how rare it is in the Comprehensive Rules, one category no longer crowds out
+  better matches from elsewhere, and the rules a card's note names come first, up to
+  eight of them.
+  On the gold questions the material holds 90% of the expected rules, from 75%.
 - **The web page says what it is waiting for.** On the dashboard, choosing a range or a
   filter moves the choice at once and dims the old report until the new one arrives.
   Opening another answer shows that it is loading, where the one before stayed under the

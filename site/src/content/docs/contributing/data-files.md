@@ -40,7 +40,10 @@ rules text alone explains badly: Blood Moon, Urborg, Humility, and their kind. W
 note's card is recognised in a question, the note is added to what the model reads.
 
 Notes are hints. The Comprehensive Rules still govern, and a note cannot be cited. A note
-should cite rule numbers so the model can quote the rules rather than the note. A note can
+should cite rule numbers so the model can quote the rules rather than the note: the rules
+it names go first in what the model reads, up to eight of them and 12,000 bytes across all
+the question's notes, in the order named. Name the deciding rules first, and check the
+numbers after each Comprehensive Rules release. A note can
 also settle a card the rules text and rulings leave open, such as Academy Manufactor's
 "one of each".
 
@@ -54,7 +57,8 @@ model for it. `crates/core/build.rs` generates the `Category` enum from this fil
 time. Editing it means a recompile, and every `match` over the enum has to be updated.
 
 The extractor must return a first (primary) category. An empty classification fails the
-model's output schema. The primary category's sections lead the retrieved material.
+model's output schema. The 12 rules of the primary category that best match the
+question come early in the retrieved material, and the rest after the search results.
 
 ### Sections
 

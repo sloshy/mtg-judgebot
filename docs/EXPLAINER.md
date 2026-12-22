@@ -261,9 +261,10 @@ The bot combines three search techniques because each fails differently.
 
 This source is structured and always on. The classifier put the question in
 `triggered_abilities`. The YAML says that category maps to CR sections 603 and 113.3. Every
-rule in those sections goes into the context. Rules that share a word with the question
-come first, ranked by the same relevance score as source B. The secondary categories' rules
-are added the same way, after the other sources.
+rule in those sections goes into the context. They are ranked
+against the question by the same relevance score as source B: the best 12 come early, and
+the rest follow the other two sources. The secondary categories' rules are ranked the same
+way and come last.
 
 It costs nothing and never misses when the classifier is right. It gives the model the
 surrounding rules it needs even when the "obvious" rule alone is not enough. It fails when
@@ -275,15 +276,15 @@ question under.
 This source matches keywords, using Postgres's built-in full-text engine. Each rule row has a
 generated `tsvector` column: the text split into words, lower-cased, reduced to word stems
 ("triggers" → "trigger"), with common words like "the" removed. The question is reduced the
-same way, and a row matches if it contains any of those stems. Rows are ranked with
-`ts_rank_cd`, a relevance score in the same family as BM25. Such scores count the matching
-words, weight rare words higher, and discount long documents. Matches on concept phrases
+same way, and a row matches if it contains any of those stems. Rows are ranked with BM25, a
+relevance score computed in SQL from those stems. It counts the matching words, weights
+rare words higher, and discounts long documents. Matches on concept phrases
 from the extraction weigh double those on the raw question. The top 12 rows are taken.
 
 This finds rules that share **vocabulary** with the question: "leaves the battlefield",
 "in response", "upkeep". It is exact, cheap, and needs no external service. It fails when
 the user and the CR use different words for the same idea ("dies" versus "is put into a
-graveyard from the battlefield"). Common words also distract it.
+graveyard from the battlefield").
 
 ### Source C: vector similarity
 
@@ -336,15 +337,16 @@ are *about* the same theme without being the one that decides the question. It c
 
 The sources are merged in priority order, and a rule found twice is kept once:
 
-1. the primary category's rules that share a word with the question,
-2. full-text hits,
-3. vector hits,
-4. the rest of the primary category,
-5. each secondary category.
+1. the rules named in the hand-written notes of the question's cards (at most 8,
+   and 12,000 bytes),
+2. the primary category's 12 rules most relevant to the question, by the same BM25 score,
+3. full-text hits,
+4. vector hits,
+5. the rest of the primary category,
+6. each secondary category.
 
 The synthesis budget shows the model only the front of this list, so the order decides what
-it reads. The primary category's matching rules always survive, and the secondary
-categories are trimmed first. The retrieval gate in the eval suite (`judge-eval recall`) requires that at least
+it reads. The secondary categories are trimmed first. The retrieval gate in the eval suite (`judge-eval recall`) requires that at least
 90% of the gold set's expected rule ids appear in the context, and at least 75% in the part
 the budget shows.
 
@@ -750,7 +752,7 @@ that keeps its schedule in the bucket (D26). `docs/DEPLOYMENT.md` is the runbook
 - **Dimensions**: the length of the vector (1024 here). More is not automatically better,
   because it costs storage and index time.
 - **Full-text search / tsvector / BM25**: keyword search with stemming and rarity
-  weighting. Postgres's `ts_rank_cd` is its relevance scorer.
+  weighting. BM25 is the relevance score, computed over Postgres's `tsvector` stems.
 - **Trigram (pg_trgm)**: similarity based on shared three-character windows. Good for
   typos in names.
 - **Hybrid retrieval**: combining keyword, semantic and structured search because each

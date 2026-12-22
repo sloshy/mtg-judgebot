@@ -693,11 +693,12 @@ Pipeline (`docs/ARCHITECTURE.md` §3 is kept current):
      interface shows them.
    - Resolution **never guesses**. Ambiguity becomes `Resolution::Ambiguous` and a Discord
      "did you mean?" button row.
-3. **Retrieval.** Three sources unioned in priority order: the primary category's CR
-   subsections ranked by text relevance, tsvector BM25, pgvector cosine, then the
-   secondary categories. Primary subsections sharing no word with the question go after
-   the next two sources. The synthesis budget renders a prefix, so this order is what the
-   model reads. Retrieval also adds rulings for all faces, glossary, nightmare-card notes, format
+3. **Retrieval.** The rules the cards' notes name (`note_lead`: 8, 12 kB), then three sources
+   unioned in priority order: the primary category's `PRIMARY_LEAD` (12) most relevant CR
+   rules, full text, pgvector cosine, then the rest of the primary category and the
+   secondary categories. Relevance is BM25 computed in SQL over `rules.tsv`
+   (`rules::Relevance`), not `ts_rank_cd`, which ignores how rare a word is. The
+   synthesis budget renders a prefix, so this order is what the model reads. Retrieval also adds rulings for all faces, glossary, nightmare-card notes, format
    legality for a `format_legality` question (D44)
    and rated prior calls.
 4. **Synthesis.** At the model's measured effort (`judge_llm::SYNTH_EFFORTS`: Opus 5.5

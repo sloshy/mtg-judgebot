@@ -2,10 +2,11 @@
 //!
 //! `Context.rules` is the union of three sources, deduplicated by id in priority
 //! order ([`priority_order`]): the primary category's curated subsections
-//! ranked by relevance to the question, full-text (BM25-like `ts_rank_cd`),
-//! vector (pgvector cosine, only when a [`Vectors`] is configured, its space is
-//! the stored one, and embedding succeeds), then the secondary categories,
-//! also ranked. The synthesis prompt shows a prefix of it. Then Scryfall rulings and nightmare notes for
+//! ranked by relevance to the question (BM25), full-text (the same ranking over
+//! the whole CR), vector (pgvector cosine, only when a [`Vectors`] is
+//! configured, its space is the stored one, and embedding succeeds), then the
+//! secondary categories, also ranked. The rules a card's note names lead them
+//! all. The synthesis prompt shows a prefix of it. Then Scryfall rulings and nightmare notes for
 //! the cards, glossary entries whose term occurs in any face's Oracle text,
 //! and up to five prior calls as examples ([`PgRetriever::prior_calls`]: in
 //! one of the question's categories, about one of its cards if any resolved,
@@ -20,6 +21,7 @@ use judge_core::{
     CallId, Card, CardId, CardNote, Category, Context, CrVersion, Extraction, GlossaryEntry,
     InputKind, JudgeError, PriorCall, Question, Retriever, RuleChunk, RuleId, Ruling, RulingKey,
     Tally,
+    verdict::{named_rules, rule_of},
 };
 use pgvector::Vector;
 use sqlx::PgPool;
@@ -28,7 +30,15 @@ use uuid::Uuid;
 use super::{Vectors, bad_row, cards, rules, upstream};
 
 /// Rule-level rows taken from the full-text search.
-pub const BM25_LIMIT: i64 = 12;
+pub const BM25_LIMIT: usize = 12;
+/// How many of the primary category's matching rules go ahead of the other
+/// two sources. The rest of them follow those sources.
+const PRIMARY_LEAD: usize = 12;
+/// Most rules named by the cards' notes put ahead of everything retrieved.
+const MAX_NOTE_RULES: usize = 8;
+/// Most text those rules may take, of the 30,000 bytes the synthesis budget
+/// shows: one long rule (608.2) fits, two do not.
+const MAX_NOTE_RULE_BYTES: usize = 12_000;
 /// Rule-level rows taken from the vector search.
 pub const VECTOR_LIMIT: i64 = 12;
 /// Prior calls shown as examples.
@@ -86,8 +96,7 @@ impl PgRetriever {
     async fn category_map(
         &self,
         categories: &[Category],
-        concepts: &str,
-        question: &str,
+        relevance: &rules::Relevance,
     ) -> Result<Vec<rules::CategoryRules>, JudgeError> {
         if categories.is_empty() {
             return Ok(Vec::new());
@@ -112,11 +121,27 @@ impl PgRetriever {
             };
             let (subsections, exact) = rules::partition_ids(&wanted);
             sources.push(
-                rules::in_subsections_ranked(&self.pool, &subsections, &exact, concepts, question)
-                    .await?,
+                rules::in_subsections_ranked(&self.pool, &subsections, &exact, relevance).await?,
             );
         }
         Ok(sources)
+    }
+
+    /// The rules `notes` name, as [`note_lead`] picks them. The model reads
+    /// the note, and an answer that repeats a rule number must cite the rule
+    /// (D20), so it should be shown the text.
+    async fn noted_rules(&self, notes: &[CardNote]) -> Result<Vec<RuleChunk>, JudgeError> {
+        let named: Vec<Vec<String>> = notes
+            .iter()
+            .map(|n| {
+                named_rules(&n.note)
+                    .iter()
+                    .map(|id| rule_of(id.as_ref()).to_owned())
+                    .collect()
+            })
+            .collect();
+        let held = rules::by_ids(&self.pool, &[], &named.concat()).await?;
+        Ok(note_lead(&named, &held))
     }
 
     /// Source (c): nearest rule-level chunks, when the question could be embedded.
@@ -174,13 +199,14 @@ impl PgRetriever {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
-        let rows = sqlx::query!(
+        let mut rows = sqlx::query!(
             "SELECT oracle_id, note FROM card_notes WHERE oracle_id = ANY($1)",
             ids
         )
         .fetch_all(&self.pool)
         .await
         .map_err(upstream("card notes"))?;
+        rows.sort_by_key(|r| ids.iter().position(|id| *id == r.oracle_id));
         Ok(rows
             .into_iter()
             .map(|r| CardNote {
@@ -404,9 +430,10 @@ impl Retriever for PgRetriever {
         } else {
             &[]
         };
+        let relevance = rules::Relevance::load(&self.pool, &concepts, &q.text).await?;
         let (mapped, matched, nearest, rulings, glossary, notes, prior, legality) = tokio::try_join!(
-            self.category_map(&categories, &concepts, &q.text),
-            rules::bm25(&self.pool, &concepts, &q.text, BM25_LIMIT),
+            self.category_map(&categories, &relevance),
+            rules::most_relevant(&self.pool, &relevance, BM25_LIMIT),
             self.nearest(embedding.as_ref()),
             self.rulings(&card_ids),
             self.glossary(&texts),
@@ -414,6 +441,8 @@ impl Retriever for PgRetriever {
             self.prior_calls(&categories, &card_ids, embedding.as_ref()),
             cards::load_legality(&self.pool, legality_ids),
         )?;
+
+        let lead = self.noted_rules(&notes).await?;
 
         let mut ctx = Context {
             cards: cards.to_vec(),
@@ -429,8 +458,11 @@ impl Retriever for PgRetriever {
             .map(|c| c.matching.len() + c.rest.len())
             .sum::<usize>();
         let (n_bm25, n_vec) = (matched.len(), nearest.len());
+        let n_lead = lead.len();
+        ctx.extend_rules(lead);
         ctx.extend_rules(priority_order(mapped, matched, nearest));
         tracing::info!(
+            noted = n_lead,
             category_map = n_map,
             full_text = n_bm25,
             vector = n_vec,
@@ -451,12 +483,38 @@ impl Retriever for PgRetriever {
     }
 }
 
-/// `Context.rules` in the order the synthesis prompt fills its budget from:
+/// The rules that lead `Context.rules` because a card's note names them:
+/// `named` holds each note's rule ids in the order it names them, and `held`
+/// the ones the CR has. Notes take turns, so a long one does not push out
+/// another card's. At most [`MAX_NOTE_RULES`], and one that would pass
+/// [`MAX_NOTE_RULE_BYTES`] is left to the other sources.
+fn note_lead(named: &[Vec<String>], held: &[RuleChunk]) -> Vec<RuleChunk> {
+    let longest = named.iter().map(Vec::len).max().unwrap_or(0);
+    let turns = (0..longest).flat_map(|i| named.iter().filter_map(move |ids| ids.get(i)));
+    let mut out: Vec<RuleChunk> = Vec::new();
+    let mut bytes = 0;
+    for id in turns {
+        if out.len() == MAX_NOTE_RULES {
+            break;
+        }
+        let Some(rule) = held.iter().find(|r| r.id.as_ref() == id.as_str()) else {
+            continue;
+        };
+        let size = rule.text().len();
+        if bytes + size <= MAX_NOTE_RULE_BYTES && !out.iter().any(|r| r.id == rule.id) {
+            bytes += size;
+            out.push(rule.clone());
+        }
+    }
+    out
+}
+
+/// The three sources in the order the synthesis prompt fills its budget from:
 ///
-/// 1. the primary category's rules that share a word with the question, most
-///    relevant first;
+/// 1. the primary category's [`PRIMARY_LEAD`] most relevant rules;
 /// 2. the full-text hits, then the vector hits;
-/// 3. the primary category's remaining rules;
+/// 3. the primary category's other rules that share a word with the question,
+///    then those that share none;
 /// 4. each secondary category (matching rules, then the rest), in the
 ///    classifier's order;
 ///
@@ -464,24 +522,25 @@ impl Retriever for PgRetriever {
 ///
 /// The budget renders a *prefix* of this list (`synth::shown_rules`) and the
 /// sources together return several times what it shows, so this order decides
-/// what the model reads; `eval recall` scores exactly that. It is a priority
-/// order, not a relevance merge: a large primary category whose rules all
-/// share some word with the question still fills the budget before a better
-/// full-text hit (the gold trample + deathtouch question under `combat`). That
-/// trade was measured. On the gold set, with and without the vector search, this
-/// order shows 81% of the expected rules; merging the primary category with
-/// the full-text hits by score 55-76% (the top full-text hits are long general
-/// rules such as 608.2), round-robin across sources 67-70%, capping the primary
-/// category at 10-15 chunks 75-78%, and the old id-sorted union of all
-/// categories 43%. 97% were retrieved in every case.
+/// what the model reads; `eval recall` scores exactly that.
+///
+/// The lead is bounded because a large primary category, whose rules nearly
+/// all share some word with the question, otherwise fills the budget before a
+/// better full-text hit (the gold trample + deathtouch question under
+/// `combat`), and a question filed under the wrong category shows little else.
+/// The bound needs the BM25 ranking: under `ts_rank_cd` it gained nothing.
+/// Numbers are in `docs/DECISIONS.md` D4.
 fn priority_order(
     categories: Vec<rules::CategoryRules>,
     matched: Vec<RuleChunk>,
     nearest: Vec<RuleChunk>,
 ) -> Vec<RuleChunk> {
     let mut categories = categories.into_iter();
-    let primary = categories.next().unwrap_or_default();
-    let sources = [primary.matching, matched, nearest, primary.rest]
+    let mut primary = categories.next().unwrap_or_default();
+    let after = primary
+        .matching
+        .split_off(PRIMARY_LEAD.min(primary.matching.len()));
+    let sources = [primary.matching, matched, nearest, after, primary.rest]
         .into_iter()
         .chain(categories.flat_map(|c| [c.matching, c.rest]));
     let mut out: Vec<RuleChunk> = Vec::new();
@@ -519,6 +578,36 @@ mod tests {
     }
 
     #[test]
+    fn noted_rules_take_turns_within_both_limits() -> Result<(), Box<dyn std::error::Error>> {
+        let named = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
+        // Turns, a shared rule once, and ids the CR lacks take no slot.
+        let first = named(&["999.1", "999.2", "613.1", "613.2", "613.3"]);
+        let second = named(&["614.6", "613.1", "111.10"]);
+        let held = chunks(&["111.10", "613.1", "613.2", "613.3", "614.6"])?;
+        assert_eq!(
+            ids(&note_lead(&[first, second], &held)),
+            ["614.6", "613.1", "111.10", "613.2", "613.3"]
+        );
+        // Too many: cut at the count.
+        let many: Vec<String> = (1..=MAX_NOTE_RULES + 3)
+            .map(|n| format!("508.{n}"))
+            .collect();
+        let held = chunks(&many.iter().map(String::as_str).collect::<Vec<_>>())?;
+        assert_eq!(note_lead(&[many], &held).len(), MAX_NOTE_RULES);
+        // Too long: the second long rule is passed over, a short one still fits.
+        let mut held = chunks(&["601.2", "608.2", "614.6"])?;
+        for r in held.iter_mut().take(2) {
+            r.body = "x".repeat(MAX_NOTE_RULE_BYTES - 100);
+        }
+        assert_eq!(
+            ids(&note_lead(&[named(&["608.2", "601.2", "614.6"])], &held)),
+            ["608.2", "614.6"]
+        );
+        assert!(note_lead(&[], &[]).is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn primary_then_full_text_then_vector_then_secondaries_first_occurrence_wins()
     -> Result<(), Box<dyn std::error::Error>> {
         let category = |matching: &[&str],
@@ -543,6 +632,20 @@ mod tests {
             [
                 "709.5", "709.1", "702.19", "708.4", "100.1", "710.1", "101.1", "205.3"
             ]
+        );
+        // A primary category longer than the lead: the other two sources go in
+        // after its first PRIMARY_LEAD rules, and its remainder follows them.
+        let long: Vec<String> = (1..=PRIMARY_LEAD + 2).map(|n| format!("508.{n}")).collect();
+        let long: Vec<&str> = long.iter().map(String::as_str).collect();
+        let ordered = priority_order(
+            vec![category(&long, &["509.1"])?],
+            chunks(&["702.19"])?,
+            chunks(&["702.2"])?,
+        );
+        let (lead, after) = long.split_at(PRIMARY_LEAD);
+        assert_eq!(
+            ids(&ordered),
+            [lead, &["702.19", "702.2"], after, &["509.1"]].concat()
         );
         assert!(priority_order(vec![], vec![], vec![]).is_empty());
         assert_eq!(

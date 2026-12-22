@@ -527,7 +527,7 @@ impl Verdict<Unvalidated> {
 
 /// A rule number as prose writes it: three digits, a dot, digits, and up to
 /// two letters. The regex crate has no lookaround, so what stands before the
-/// match is checked by hand in [`uncited_rules`].
+/// match is checked by hand in [`named_rules`].
 static PROSE_RULE_ID: LazyLock<Regex> = LazyLock::new(|| {
     #[expect(
         clippy::expect_used,
@@ -537,7 +537,8 @@ static PROSE_RULE_ID: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// `702.19b` → `702.19`; a rule-level id is its own rule.
-pub(crate) fn rule_of(id: &str) -> &str {
+#[must_use]
+pub fn rule_of(id: &str) -> &str {
     id.trim_end_matches(|c: char| c.is_ascii_lowercase())
 }
 
@@ -559,14 +560,16 @@ fn covers_rule(c: &Citation, named: &RuleId) -> bool {
     }
 }
 
-/// The rule numbers `answer` names, each once, in order. A number that is
+/// The rule numbers `prose` names, each once, in order. A number that is
 /// part of a longer figure (`$100.50`, `1.702.19`) or that is not a
-/// well-formed rule id is not a rule number. Every one of them must be
+/// well-formed rule id is not a rule number. Every one an answer names must be
 /// covered by a rule citation: that id, its rule, or one of its sub-rules.
-fn named_rules(answer: &str) -> Vec<RuleId> {
+/// Retrieval reads a card note's the same way.
+#[must_use]
+pub fn named_rules(prose: &str) -> Vec<RuleId> {
     let mut named: Vec<RuleId> = Vec::new();
-    for m in PROSE_RULE_ID.find_iter(answer) {
-        let before = answer.get(..m.start()).and_then(|s| s.chars().next_back());
+    for m in PROSE_RULE_ID.find_iter(prose) {
+        let before = prose.get(..m.start()).and_then(|s| s.chars().next_back());
         if before.is_some_and(|c| c == '$' || c == '.') {
             continue;
         }

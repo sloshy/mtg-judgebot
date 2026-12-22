@@ -683,6 +683,60 @@ async fn retrieve_unions_category_map_and_full_text(pool: PgPool) -> anyhow::Res
     Ok(())
 }
 
+/// The rules a card's note names lead `Context.rules`, a leaf as its rule;
+/// one the CR does not hold is left out.
+#[sqlx::test(migrations = "./migrations")]
+async fn retrieve_puts_the_rules_a_note_names_first(pool: PgPool) -> anyhow::Result<()> {
+    seed(&pool).await?;
+    sqlx::query("UPDATE card_notes SET note = 'Not 999.1. See 903.4 and 613.1d (613.1).'")
+        .execute(&pool)
+        .await?;
+    let resolver = PgResolver::new(pool.clone());
+    let Resolution::Resolved { card, .. } = resolver.resolve("[[Stomp]]").await? else {
+        anyhow::bail!("no card")
+    };
+    let ctx = PgRetriever::new(pool)
+        .retrieve(
+            &question("does trample need lethal damage?"),
+            &[card],
+            &extraction(&[Category::DamageAndLife], &["trample lethal damage"]),
+            &judge_core::Tally::new(),
+        )
+        .await?;
+    let ids: Vec<&str> = ctx.rules.iter().map(|r| r.id.as_ref()).collect();
+    assert_eq!(ids.get(..2), Some(&["903.4", "613.1"][..]), "{ids:?}");
+    assert_eq!(ids.iter().filter(|id| **id == "613.1").count(), 1);
+    assert!(ids.contains(&"702.19"), "{ids:?}");
+    Ok(())
+}
+
+/// A word few rules hold outweighs one that most hold, however often the
+/// common one is repeated.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_rare_word_outranks_a_common_one(pool: PgPool) -> anyhow::Result<()> {
+    for (id, body) in [
+        ("100.1", "creature creature creature creature"),
+        ("100.2", "creature player"),
+        ("100.3", "creature spell"),
+        ("100.4", "creature land"),
+        ("100.5", "instead of the event"),
+    ] {
+        sqlx::query("INSERT INTO rules (id, subsection, body, cr_version) VALUES ($1, '100', $2, '20260819')")
+            .bind(id).bind(body).execute(&pool).await?;
+    }
+    let ctx = PgRetriever::new(pool)
+        .retrieve(
+            &question("does the creature die instead?"),
+            &[],
+            &extraction(&[Category::Other], &[]),
+            &judge_core::Tally::new(),
+        )
+        .await?;
+    let ids: Vec<&str> = ctx.rules.iter().map(|r| r.id.as_ref()).collect();
+    assert_eq!(ids, ["100.5", "100.1", "100.2", "100.3", "100.4"]);
+    Ok(())
+}
+
 /// The synthesis prompt shows a prefix of `Context.rules`, so the order is
 /// what the model reads: the primary category ranked by relevance to the
 /// question (not by id), then the full-text hits, then the secondary

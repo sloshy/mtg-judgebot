@@ -1,0 +1,36 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            WITH word AS (\n                SELECT lexeme, sum(weight)::float8 AS weight\n                FROM (SELECT lexeme, 2 AS weight FROM unnest(to_tsvector('english', $1))\n                      UNION ALL\n                      SELECT lexeme, 1 FROM unnest(to_tsvector('english', $2))) AS w\n                WHERE lexeme ~ '^[[:alpha:]][[:alnum:]]+$'\n                GROUP BY lexeme\n            ), entry AS (\n                SELECT r.id, u.lexeme, cardinality(u.positions)::float8 AS n\n                FROM rules r, unnest(r.tsv) AS u\n                WHERE r.id ~ '^[0-9]{3}\\.[0-9]+$'\n            ), len AS (\n                SELECT id, sum(n) AS len FROM entry GROUP BY id\n            ), corpus AS (\n                SELECT count(*)::float8 AS docs, avg(len) AS avg_len FROM len\n            ), hit AS (\n                SELECT e.id, e.n, w.weight, count(*) OVER (PARTITION BY e.lexeme)::float8 AS docs\n                FROM entry e JOIN word w USING (lexeme)\n            )\n            SELECT h.id AS \"id!\",\n                   sum(h.weight\n                       * ln(1 + (c.docs - h.docs + 0.5) / (h.docs + 0.5))\n                       * h.n * (1.2 + 1)\n                       / (h.n + 1.2 * (1 - 0.75 + 0.75 * l.len / c.avg_len)))::float8 AS \"score!\"\n            FROM hit h JOIN len l USING (id) CROSS JOIN corpus c\n            GROUP BY h.id\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "rules",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "score!",
+        "type_info": "Float8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "0f4a5fc2cac6e6636b4c817db58070da9b33c729a483d614a362aafee0a5aec0"
+}
