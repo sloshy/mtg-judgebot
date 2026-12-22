@@ -6,7 +6,7 @@
 //! **Zero config works.** [`Config::load`] reads the file named by
 //! `JUDGE_CONFIG`, else `./judge.toml` if it exists, else builds the default
 //! setup from the environment: Anthropic's first-party API with
-//! `ANTHROPIC_API_KEY`, `claude-opus-5-5` for both stages, Voyage if
+//! `ANTHROPIC_API_KEY`, `claude-opus-5-6` for both stages, Voyage if
 //! `VOYAGE_API_KEY` is set. The eval numbers were measured on that setup.
 //!
 //! The file is typed on the way in: unknown keys are rejected
@@ -586,7 +586,7 @@ fn required<T>(
 
 /// Whether `model` is one of Bedrock's documented forms, `anthropic.<model>`
 /// or `<profile>.anthropic.<model>` (an inference profile such as
-/// `global.anthropic.claude-opus-5-5`) — a whole `anthropic` segment, not a
+/// `global.anthropic.claude-opus-5-6`) — a whole `anthropic` segment, not a
 /// substring, so `claude-opus-5-anthropic.x` is as wrong as a bare id.
 fn bedrock_model_id(model: &str) -> bool {
     model.starts_with("anthropic.") || model.contains(".anthropic.")
@@ -779,8 +779,8 @@ struct StageEntry {
     /// `openai` one.
     #[schemars(with = "String", length(min = 1), extend("x-provider-kinds" = ["anthropic", "openai"]))]
     provider: ProviderName,
-    /// The model id as the provider names it (`claude-opus-5-5`;
-    /// `anthropic.claude-opus-5-5` on Bedrock).
+    /// The model id as the provider names it (`claude-opus-5-6`;
+    /// `anthropic.claude-opus-5-6` on Bedrock).
     #[schemars(with = "String", length(min = 1))]
     model: ModelId,
     /// The output ceiling in tokens, reasoning included. Default 2000 for
@@ -790,10 +790,10 @@ struct StageEntry {
     #[schemars(with = "Option<u32>", range(min = 1))]
     max_tokens: Option<MaxTokens>,
     /// How hard the model thinks. Default: the model's measured effort on an
-    /// `anthropic` provider. For extract, medium for claude-opus-5-5, high for
-    /// claude-haiku-5-5, low for claude-sonnet-5-5 and any other model or
-    /// provider. For synth, medium for claude-opus-5-5 and claude-haiku-5-5,
-    /// low for claude-sonnet-5-5, high for any other. A truncated answer
+    /// `anthropic` provider. For extract, medium for claude-opus-5-6, high for
+    /// claude-haiku-5-5, low for claude-sonnet-5-6 and any other model or
+    /// provider. For synth, medium for claude-opus-5-6 and claude-haiku-5-5,
+    /// low for claude-sonnet-5-6, high for any other. A truncated answer
     /// retries once at medium, or at low from medium. For tag, low. On an
     /// `openai` provider it needs `reasoning_effort = true`.
     #[serde(default)]
@@ -801,7 +801,7 @@ struct StageEntry {
     /// The model's price, which the spend cap reserves and settles at.
     /// Required for a model on an `openai` provider not marked free. On
     /// Anthropic it overrides the built-in table, which prices an unknown
-    /// model as claude-opus-5-5.
+    /// model as claude-opus-5-6.
     #[serde(default)]
     pricing: Option<PricingEntry>,
 }
@@ -1000,7 +1000,7 @@ pub enum ConfigError {
     /// A stage on Bedrock names a model without Bedrock's `anthropic.`
     /// prefix; the endpoint would answer every question with a 400.
     #[error(
-        "models.{stage}.model = {model:?}: Claude in Amazon Bedrock names models with an `anthropic.` prefix (anthropic.claude-opus-5-5, or an inference profile such as global.anthropic.claude-opus-4-6-v1)"
+        "models.{stage}.model = {model:?}: Claude in Amazon Bedrock names models with an `anthropic.` prefix (anthropic.claude-opus-5-6, or an inference profile such as global.anthropic.claude-opus-4-6-v1)"
     )]
     BedrockModelId {
         /// The stage.
@@ -2486,7 +2486,7 @@ impl Config {
     }
 
     /// The one-line summary every binary logs at startup:
-    /// `config=judge.toml extract=ollama/qwen3:8b synth=anthropic/claude-opus-5-5 tag=ollama/qwen3:8b embed=voyage/voyage-3.5 cap=$5.00`.
+    /// `config=judge.toml extract=ollama/qwen3:8b synth=anthropic/claude-opus-5-6 tag=ollama/qwen3:8b embed=voyage/voyage-3.5 cap=$5.00`.
     /// What the cap covers is not in it: only `judgebot`'s serving roles run
     /// a budget period, and they log it themselves (`budget::start`).
     #[must_use]
@@ -3176,10 +3176,10 @@ kind = "anthropic"
 api_key_env = "ANTHROPIC_API_KEY"
 [models.extract]
 provider = "anthropic"
-model = "claude-opus-5-5"
+model = "claude-opus-5-6"
 [models.synth]
 provider = "anthropic"
-model = "claude-opus-5-5"
+model = "claude-opus-5-6"
 "#;
 
     /// [`EndpointKey::on`] is what the loader does, endpoint by endpoint: a key it
@@ -3199,9 +3199,9 @@ model = "claude-opus-5-5"
         };
         let file = |kind: EndpointKind, keys: &[EndpointKey]| {
             let model = if kind == EndpointKind::Bedrock {
-                "anthropic.claude-opus-5-5"
+                "anthropic.claude-opus-5-6"
             } else {
-                "claude-opus-5-5"
+                "claude-opus-5-6"
             };
             let mut t = format!(
                 "[providers.p]\nkind = \"anthropic\"\nendpoint = \"{}\"\n",
@@ -3342,10 +3342,10 @@ model = "qwen3:8b"
 "#;
 
     /// With no `effort`, synthesis takes the model's measured effort: medium
-    /// for Opus 5.5, low for Sonnet 5.5, medium for Haiku 5.5, high for any model with no row
+    /// for Opus 5.6, low for Sonnet 5.6, medium for Haiku 5.5, high for any model with no row
     /// (an unlisted Anthropic id, a local model). An explicit knob wins.
     /// With no `effort`, extraction takes the model's measured effort too:
-    /// medium for Opus 5.5, low for Sonnet 5.5, high for Haiku 5.5, low for a
+    /// medium for Opus 5.6, low for Sonnet 5.6, high for Haiku 5.5, low for a
     /// model with no row. An explicit knob wins.
     #[test]
     fn extraction_effort_defaults_to_the_models_measured_one() -> R {
@@ -3353,14 +3353,14 @@ model = "qwen3:8b"
         let effort = |file: &str| -> Result<Effort, Box<dyn std::error::Error>> {
             Ok(load(file, &env)?.extract().ok_or("extract")?.effort)
         };
-        let extract_model = |m: &str| MINIMAL.replacen("claude-opus-5-5", m, 1);
+        let extract_model = |m: &str| MINIMAL.replacen("claude-opus-5-6", m, 1);
         assert_eq!(effort(MINIMAL)?, Effort::Medium);
-        assert_eq!(effort(&extract_model("claude-sonnet-5-5"))?, Effort::Low);
+        assert_eq!(effort(&extract_model("claude-sonnet-5-6"))?, Effort::Low);
         assert_eq!(effort(&extract_model("claude-haiku-5-5"))?, Effort::High);
         assert_eq!(effort(&extract_model("claude-fable-5-1"))?, Effort::Low);
         let pinned = MINIMAL.replacen(
-            "model = \"claude-opus-5-5\"",
-            "model = \"claude-opus-5-5\"\neffort = \"low\"",
+            "model = \"claude-opus-5-6\"",
+            "model = \"claude-opus-5-6\"\neffort = \"low\"",
             1,
         );
         assert_eq!(effort(&pinned)?, Effort::Low);
@@ -3379,19 +3379,19 @@ model = "qwen3:8b"
         let effort = |file: &str| -> Result<Effort, Box<dyn std::error::Error>> {
             Ok(load(file, &env)?.synth().ok_or("synth")?.effort)
         };
-        let synth_model = |m: &str| MINIMAL.replacen("claude-opus-5-5", m, 2);
+        let synth_model = |m: &str| MINIMAL.replacen("claude-opus-5-6", m, 2);
         assert_eq!(effort(MINIMAL)?, Effort::Medium);
-        assert_eq!(effort(&synth_model("claude-sonnet-5-5"))?, Effort::Low);
+        assert_eq!(effort(&synth_model("claude-sonnet-5-6"))?, Effort::Low);
         assert_eq!(effort(&synth_model("claude-haiku-5-5"))?, Effort::Medium);
         assert_eq!(effort(&synth_model("claude-fable-5-1"))?, Effort::High);
         assert_eq!(effort(KEYLESS)?, Effort::High);
         let pinned = MINIMAL.replace(
-            "[models.synth]\nprovider = \"anthropic\"\nmodel = \"claude-opus-5-5\"\n",
-            "[models.synth]\nprovider = \"anthropic\"\nmodel = \"claude-opus-5-5\"\neffort = \"high\"\n",
+            "[models.synth]\nprovider = \"anthropic\"\nmodel = \"claude-opus-5-6\"\n",
+            "[models.synth]\nprovider = \"anthropic\"\nmodel = \"claude-opus-5-6\"\neffort = \"high\"\n",
         );
         assert_ne!(pinned, MINIMAL);
         assert_eq!(effort(&pinned)?, Effort::High);
-        // The extraction stage is unaffected: Opus 5.5's measured one.
+        // The extraction stage is unaffected: Opus 5.6's measured one.
         assert_eq!(
             load(MINIMAL, &env)?.extract().ok_or("extract")?.effort,
             Effort::Medium
@@ -3405,13 +3405,13 @@ model = "qwen3:8b"
         let env = Config::from_vars(|k| (k == "ANTHROPIC_API_KEY").then(|| "k".to_owned()))?;
         for c in [&file, &env] {
             let (x, s) = (c.extract().ok_or("x")?, c.synth().ok_or("s")?);
-            // Opus 5.5's measured efforts (judge_llm::EXTRACT_EFFORTS, SYNTH_EFFORTS).
+            // Opus 5.6's measured efforts (judge_llm::EXTRACT_EFFORTS, SYNTH_EFFORTS).
             assert_eq!((x.max_tokens, x.effort), (2000, Effort::Medium));
             assert_eq!((s.max_tokens, s.effort), (16000, Effort::Medium));
-            assert_eq!(s.model, "claude-opus-5-5");
+            assert_eq!(s.model, "claude-opus-5-6");
             assert_eq!(
                 s.price,
-                Price::Table(pricing_for("anthropic", "claude-opus-5-5").ok_or("table")?)
+                Price::Table(pricing_for("anthropic", "claude-opus-5-6").ok_or("table")?)
             );
             let ChatProvider::Anthropic {
                 endpoint: Endpoint::Direct { base_url, .. },
@@ -3425,7 +3425,7 @@ model = "qwen3:8b"
             assert!(c.models()?.synth().capabilities().refusal_fallbacks);
         }
         assert_eq!(env.source(), &Source::Environment);
-        assert!(env.summary().starts_with("config=env extract=anthropic/claude-opus-5-5 synth=anthropic/claude-opus-5-5 tag=anthropic/claude-haiku-5-5 embed=none cap=$"), "{}", env.summary());
+        assert!(env.summary().starts_with("config=env extract=anthropic/claude-opus-5-6 synth=anthropic/claude-opus-5-6 tag=anthropic/claude-haiku-5-5 embed=none cap=$"), "{}", env.summary());
         Ok(())
     }
 
@@ -3704,7 +3704,7 @@ model = "qwen3:8b"
         let c = load(MINIMAL, &env)?;
         assert_eq!(c.tag_config(), TagConfig::default());
         assert_eq!(c.models()?.tag().model(), "claude-haiku-5-5");
-        assert_eq!(c.models()?.extract().model(), "claude-opus-5-5");
+        assert_eq!(c.models()?.extract().model(), "claude-opus-5-6");
         assert_eq!(
             c.report().pointer("/models/tag/model"),
             Some(&serde_json::json!("claude-haiku-5-5"))
@@ -3731,7 +3731,7 @@ model = "qwen3:8b"
             "kind = \"anthropic\"\nbase_url = \"http://gateway.internal:8080\"",
             1,
         );
-        assert_eq!(tag(&elsewhere)?.model, "claude-opus-5-5");
+        assert_eq!(tag(&elsewhere)?.model, "claude-opus-5-6");
         // A trailing slash on Anthropic's own address is still that address.
         let slashed = MINIMAL.replacen(
             "kind = \"anthropic\"",
@@ -3747,18 +3747,18 @@ model = "qwen3:8b"
             1,
         );
         let own_price = tag(&priced)?;
-        assert_eq!(own_price.model, "claude-opus-5-5");
+        assert_eq!(own_price.model, "claude-opus-5-6");
         assert!(matches!(own_price.price, Price::PerToken(_)));
 
         // A table of its own wins, knobs and all, and is checked like any
         // stage: an unknown provider is refused naming it.
         let own = format!(
-            "{MINIMAL}[models.tag]\nprovider = \"anthropic\"\nmodel = \"claude-sonnet-5-5\"\n\
+            "{MINIMAL}[models.tag]\nprovider = \"anthropic\"\nmodel = \"claude-sonnet-5-6\"\n\
              max_tokens = 300\neffort = \"medium\"\n"
         );
         assert_eq!(
             knobs(&tag(&own)?),
-            ("claude-sonnet-5-5".to_owned(), 300, Effort::Medium)
+            ("claude-sonnet-5-6".to_owned(), 300, Effort::Medium)
         );
         assert_eq!(
             load(&own, &env)?.tag_config(),
@@ -3986,7 +3986,7 @@ model = "qwen3:8b"
     fn validators_reject_bad_values() {
         for (from, to) in [
             (
-                "model = \"claude-opus-5-5\"\n[models.synth]",
+                "model = \"claude-opus-5-6\"\n[models.synth]",
                 "model = \"  \"\n[models.synth]",
             ),
             ("api_key_env = \"ANTHROPIC_API_KEY\"", "api_key_env = \"\""),
@@ -4121,8 +4121,8 @@ model = "qwen3:8b"
             load(FULL, &env).is_ok_and(|c| c.synth().is_some_and(|s| s.effort == Effort::High))
         );
         let on_anthropic = MINIMAL.replace(
-            "model = \"claude-opus-5-5\"\n",
-            "model = \"claude-opus-5-5\"\neffort = \"max\"\n",
+            "model = \"claude-opus-5-6\"\n",
+            "model = \"claude-opus-5-6\"\neffort = \"max\"\n",
         );
         assert!(
             load(&on_anthropic, &env)
@@ -4166,12 +4166,12 @@ model = "qwen3:8b"
             Mock, MockServer, ResponseTemplate,
             matchers::{method, path},
         };
-        // A proxy routing a model the table would price as Opus 5.5 ($4/$20); the operator says $1/$5.
+        // A proxy routing a model the table would price as Opus 5.6 ($4/$20); the operator says $1/$5.
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/v1/messages"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "id": "msg_1", "type": "message", "role": "assistant", "model": "claude-opus-5-5",
+                "id": "msg_1", "type": "message", "role": "assistant", "model": "claude-opus-5-6",
                 "content": [{"type": "text", "text": "hi"}], "stop_reason": "end_turn",
                 "usage": {"input_tokens": 1_000_000, "output_tokens": 200_000}
             })))
@@ -4282,7 +4282,7 @@ model = "qwen3:8b"
         .ok();
         assert_eq!(
             c.as_ref().and_then(|c| c.synth()).map(|s| s.price),
-            pricing_for("anthropic", "claude-opus-5-5").map(Price::Table)
+            pricing_for("anthropic", "claude-opus-5-6").map(Price::Table)
         );
     }
 
@@ -4710,7 +4710,7 @@ model = "qwen3:8b"
         );
 
         let bedrock = anthropic_with("endpoint = \"bedrock\"\nregion = \"us-east-1\"\nbase_url = \"http://bedrock-proxy.internal/\"")
-            .replace("model = \"claude-opus-5-5\"", "model = \"anthropic.claude-opus-5-5\"");
+            .replace("model = \"claude-opus-5-6\"", "model = \"anthropic.claude-opus-5-6\"");
         let c = load(&bedrock, &[])?;
         let ChatProvider::Anthropic {
             endpoint:
@@ -4749,10 +4749,10 @@ model = "qwen3:8b"
         let caps = c.models()?.synth().capabilities();
         assert_eq!(caps.structured_output, StructuredOutput::PromptOnly);
         assert!(!caps.strict_tools && !caps.refusal_fallbacks);
-        assert_eq!(c.synth().ok_or("s")?.model, "anthropic.claude-opus-5-5");
+        assert_eq!(c.synth().ok_or("s")?.model, "anthropic.claude-opus-5-6");
         assert!(
             matches!(c.synth().ok_or("s")?.price, Price::Table(_)),
-            "an unknown Anthropic id prices as the default, Opus 5.5"
+            "an unknown Anthropic id prices as the default, Opus 5.6"
         );
         assert_eq!(
             c.report().pointer("/providers/anthropic/endpoint"),
@@ -4760,16 +4760,16 @@ model = "qwen3:8b"
         );
         // An inference profile is the other documented form.
         let profile = bedrock.replace(
-            "anthropic.claude-opus-5-5",
-            "global.anthropic.claude-opus-5-5",
+            "anthropic.claude-opus-5-6",
+            "global.anthropic.claude-opus-5-6",
         );
         assert_eq!(
             load(&profile, &[])?.synth().map(|s| s.model.clone()),
-            Some("global.anthropic.claude-opus-5-5".to_owned())
+            Some("global.anthropic.claude-opus-5-6".to_owned())
         );
         // A bare id, or `anthropic.` anywhere but as a whole segment, is refused at load naming the stage.
-        for model in ["claude-opus-5-5", "claude-opus-5-anthropic.x"] {
-            let bare = bedrock.replace("anthropic.claude-opus-5-5", model);
+        for model in ["claude-opus-5-6", "claude-opus-5-anthropic.x"] {
+            let bare = bedrock.replace("anthropic.claude-opus-5-6", model);
             let err = load(&bare, &[]).err().map_or_default(|e| e.to_string());
             assert!(
                 err.starts_with(&format!("models.extract.model = {model:?}"))
@@ -5079,7 +5079,7 @@ model = "qwen3:8b"
         })?;
         assert_eq!(
             c.summary(),
-            "config=judge.example.toml extract=ollama/qwen3:8b synth=anthropic/claude-opus-5-5 tag=ollama/qwen3:8b embed=voyage/voyage-3.5 cap=$5.00"
+            "config=judge.example.toml extract=ollama/qwen3:8b synth=anthropic/claude-opus-5-6 tag=ollama/qwen3:8b embed=voyage/voyage-3.5 cap=$5.00"
         );
         assert_eq!(
             c.report().pointer("/providers/anthropic/endpoint"),
@@ -5139,7 +5139,7 @@ model = "qwen3:8b"
         let c = load(&text, &env)?;
         assert!(
             c.summary().contains(
-                "extract=ollama/qwen3:8b synth=anthropic/claude-opus-5-5 tag=anthropic/claude-haiku-5-5 embed=voyage/voyage-3.5"
+                "extract=ollama/qwen3:8b synth=anthropic/claude-opus-5-6 tag=anthropic/claude-haiku-5-5 embed=voyage/voyage-3.5"
             ),
             "{}",
             c.summary()
@@ -5166,14 +5166,14 @@ model = "qwen3:8b"
             .is_err_and(|e| e.to_string().contains("reasoning_effort = false"))
         );
         let endpoints: &[(&str, &str, &str)] = &[
-            ("claude-proxy", "claude-opus-5-5", "proxy"),
+            ("claude-proxy", "claude-opus-5-6", "proxy"),
             ("litellm", "gpt-5", "openai"),
             #[cfg(feature = "aws")]
-            ("claude-aws", "claude-opus-5-5", "claude-platform-on-aws"),
+            ("claude-aws", "claude-opus-5-6", "claude-platform-on-aws"),
             #[cfg(feature = "aws")]
-            ("bedrock", "anthropic.claude-opus-5-5", "bedrock"),
+            ("bedrock", "anthropic.claude-opus-5-6", "bedrock"),
             #[cfg(feature = "gcp")]
-            ("vertex", "claude-opus-5-5", "vertex"),
+            ("vertex", "claude-opus-5-6", "vertex"),
         ];
         for (provider, model, kind) in endpoints {
             let synth = text
@@ -5182,7 +5182,7 @@ model = "qwen3:8b"
                     &format!("provider = \"{provider}\""),
                 )
                 .replace(
-                    "model = \"claude-opus-5-5\"",
+                    "model = \"claude-opus-5-6\"",
                     &format!("model = \"{model}\""),
                 )
                 .replace("\neffort = \"medium\"", "\n# effort = \"medium\"")

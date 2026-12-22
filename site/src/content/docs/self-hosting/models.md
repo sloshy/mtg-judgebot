@@ -5,7 +5,7 @@ sidebar:
   order: 4
 ---
 
-With nothing but `.env`, the judge runs on Anthropic's first-party API: `claude-opus-5-5`
+With nothing but `.env`, the judge runs on Anthropic's first-party API: `claude-opus-5-6`
 at medium effort for both stages of an answer, `claude-haiku-5-5` for
 [tagging raters' comments](#comment-tagging), and Voyage `voyage-3.5` for embeddings if
 `VOYAGE_API_KEY` is set. The eval numbers were measured on that setup.
@@ -43,7 +43,7 @@ model = "qwen3:8b"
 
 [models.synth]                       # the answer itself
 provider = "anthropic"
-model = "claude-opus-5-5"
+model = "claude-opus-5-6"
 effort = "medium"                    # the default for this model; see below
 ```
 
@@ -75,7 +75,7 @@ but the judge still decodes the answer and validates its citations itself.
 price per token for every model.
 
 - The built-in table knows Anthropic's current first-party models. It prices any other
-  Anthropic model as the default, `claude-opus-5-5`, so a model that costs more needs a
+  Anthropic model as the default, `claude-opus-5-6`, so a model that costs more needs a
   price of its own (below).
 - An `openai` provider has no default price. A model there needs a
   `[models.<stage>.pricing]` table (USD per million tokens), or the provider must say
@@ -134,49 +134,25 @@ same summary line at startup.
 
 ## Cheaper models
 
-The default, Opus 5.5 at medium on both stages, answered every in-scope question of the
-gold set in agreement with the reference, at about $7.60 per 100 questions. Each change
-below moves one stage from it, measured end to end on the same set (two runs each,
-2026-10-22; [Evaluation](../../how-it-works/evaluation/#results) has the full table, and
-`eval/published/v2-*` the files and runs):
+The default, Opus 5.6 at medium on both stages, answered every in-scope question of the
+gold set in agreement with the reference, at about $7.40 per 100 questions. So did Sonnet
+5.6 at low, for about half of that. Both were measured end to end on the 29 questions, two
+runs each, on 2026-12-21 ([Evaluation](../../how-it-works/evaluation/#results) has the full
+table, and `eval/published/v3-*` the files and runs):
 
-| Change from the default | Agree (of 38) | Partly right | Decisive rules cited | Per 100 questions | vs. default |
+| Setup | Agree (of 52) | Partly right | Decisive rules cited | Per 100 questions | vs. default |
 | --- | --- | --- | --- | --- | --- |
-| None: Opus 5.5 at medium, both stages | 38 | 0 | 86% | $7.60 | |
-| Extraction at `low` | 37, and 1 "did you mean?" | 0 | 82% | $7.40 | −3% |
-| Synthesis at `xhigh` | 38 | 0 | 91% | $8.80 | +16% |
-| Synthesis on `claude-sonnet-5-5` at `low` | 36 | 2 | 77% | $4.20 | −44% |
-| Synthesis on `claude-haiku-5-5` at `high` | 35 | 3 | 80% | $0.96 | −87% |
+| Default: Opus 5.6 at medium, both stages | 52 | 0 | 89% | $7.40 | |
+| `claude-sonnet-5-6` at `low`, both stages | 52 | 0 | 87% | $4.00 | −46% |
+
+Opus 5.6 needs 30-day data retention. An organization with zero data retention cannot use
+it unless Anthropic has made it eligible, and has to name another model.
 
 The gold set is deliberately hard, so expect an everyday question to cost less. A
 difference of one or two answers is within what repeating a run moves.
 
-**Extraction at low** is about as good and slightly cheaper. Now and then it writes part
-of a card's name alone ("Bruna" for Bruna, the Fading Light), and the bot asks "did you
-mean?" instead of answering. Set it on the extraction stage:
-
-```toml
-[models.extract]
-provider = "anthropic"
-model = "claude-opus-5-5"
-effort = "low"
-```
-
-**Synthesis at xhigh** gives the same rulings with a few more of the rules they rest on
-cited, for about 16% more and 40% longer per answer:
-
-```toml
-[models.synth]
-provider = "anthropic"
-model = "claude-opus-5-5"
-effort = "xhigh"
-```
-
-**Synthesis on Sonnet 5.5** costs about half the default per answer, and is faster. It
-answered as well at `low` as at `high` for a quarter less, so `low` is its default effort.
-About one answer in twenty was right only in part, and it made more wrong side remarks
-than Opus. Keep extraction on Opus: it is a small share of the bill, and Sonnet more often
-writes a shortened name alone. The whole file:
+**Sonnet 5.6** is the first change to make to save money. It cited fewer of the background
+rules than Opus did. The whole file:
 
 ```toml
 [providers.anthropic]
@@ -189,30 +165,39 @@ kind = "voyage"
 
 [models.extract]
 provider = "anthropic"
-model = "claude-opus-5-5"
+model = "claude-sonnet-5-6"
 
 [models.synth]
 provider = "anthropic"
-model = "claude-sonnet-5-5"
+model = "claude-sonnet-5-6"
 
 [models.embed]                       # a judge.toml without it runs with no vector search
 provider = "voyage"
 model = "voyage-3.5"
 ```
 
-This is `eval/published/v2-sonnet-low.judge.toml` without the efforts it spells out, which
-are each model's defaults. The built-in price table knows the model, so it needs no
+This is `eval/published/v3-sonnet-low.judge.toml` without the efforts it spells out, which
+are the model's defaults. The built-in price table knows the model, so it needs no
 `pricing` table.
 
-**Synthesis on Haiku 5.5** costs about a tenth of the default. None of its answers
-contradicted the reference, but about one in thirteen answered only part of the question,
-and fewer of its rulings follow from what they cite than Opus's. It suits a server where the
-bill matters more than an occasional partial answer. The file is the one above with
-`model = "claude-haiku-5-5"` on `[models.synth]` (`eval/published/v2-haiku-high.judge.toml`).
+**Synthesis on Haiku 5.5** costs about a tenth of the default. It was last measured on
+2026-10-22, at `high` effort over an earlier 22-question set, with extraction on Opus 5.5:
+35 of 38 answers agreed with the reference, 3 were right only in part and none contradicted
+it, at $0.96 per 100 questions (`eval/published/v2-haiku-high.judge.toml`). It suits a
+server where the bill matters more than an occasional partial answer. Keep extraction on
+Opus or Sonnet, and set this on the synthesis stage:
+
+```toml
+[models.synth]
+provider = "anthropic"
+model = "claude-haiku-5-5"
+effort = "high"
+```
+
 The price table knows both of its rate cards, including the dearer one for a prompt over
 100K tokens, which the judge's prompts stay well under.
 
-Twenty-two questions is a small sample. Any other model means running
+Twenty-nine questions is a small sample. Any other model means running
 `judge-eval answer --config <your file>` (or a `judge-eval sweep` plan) before you trust
 it. A model that fails often there may need the prompts in `crates/bot/src/prompts/`
 re-tuned for it against the gold set.
@@ -220,7 +205,7 @@ re-tuned for it against the gold set.
 Other ways to lower the bill, on any model:
 
 - **The extraction stage** is a small share of an answer's cost (about half a cent of
-  nine on the default). A local model there (`pricing = "free"`) removes it. It is the
+  eight on the default). A local model there (`pricing = "free"`) removes it. It is the
   safer stage to move, but measure it: a model that writes card names in part makes the
   bot ask "did you mean?" more often.
 - **`JUDGE_USER_LIMIT`, `API_RATE_LIMIT` and `JUDGE_BUDGET_PERIOD`** limit how many
@@ -270,17 +255,18 @@ or `tag=off` with `JUDGE_FEEDBACK_TAGGING=false`.
 
 `effort` on a stage is how hard the model thinks, and thinking tokens are billed as
 output. When the file names no effort, each stage runs at the level measured for its model
-on the gold set (2026-10-21, each stage alone at every effort from `low` to `xhigh`, two
-runs each, `eval/published/v2-efforts-summary.md`):
+on the gold set, each stage alone, two runs each: the 5.6 models at `low` and `medium` on
+2026-12-21 (`eval/published/v3-efforts-summary.md`), Haiku 5.5 from `low` to `xhigh` on
+2026-10-21 (`eval/published/v2-efforts-summary.md`):
 
 | Model | Extraction | Synthesis | Why |
 | --- | --- | --- | --- |
-| `claude-opus-5-5` | `medium` | `medium` | Extraction at `low` occasionally wrote a card's name in part; `medium` never did, for 3% more. Synthesis agreed with the reference at every effort, and `medium` is where the rules it cites level off. |
-| `claude-sonnet-5-5` | `low` | `low` | Extraction found the cards as often at `low` as at `high`. Synthesis at `low` agreed as often as at `high`, with fewer failed answers, for a quarter less. |
+| `claude-opus-5-6` | `medium` | `medium` | Every card found and every answer in agreement at both efforts. `medium` cost the same as `low` and cited slightly more of the deciding rules. |
+| `claude-sonnet-5-6` | `low` | `low` | Every card found and every answer in agreement at both efforts, and `low` costs a little less. |
 | `claude-haiku-5-5` | `high` | `medium` | Extraction found every card on 95% of questions at `high`, against 86% at `low`, for a fraction of a cent; at `xhigh` it outthinks the stage's output limit. Synthesis tied between `medium` and `high`; `medium` is Anthropic's default for it. |
 | any other model | `low` | `high` | Unmeasured: enough for extraction, and the setting that errs toward correctness for synthesis. |
 
-Model ids match exactly: on Bedrock, `anthropic.claude-opus-5-5` is not in the table and
+Model ids match exactly: on Bedrock, `anthropic.claude-opus-5-6` is not in the table and
 runs at the unmeasured levels unless you set `effort`.
 
 Setting `effort` on a stage overrides this. An answer cut off at `max_tokens` is retried

@@ -174,10 +174,6 @@ admin API, the MCP tools and `judge-cli` change. Read **Upgrading** before deplo
 
 ### Fixed
 
-- **Prices for Claude Opus 5.6 and Sonnet 5.6**, so the spend cap bills a `judge.toml`
-  that names one at its own rate. Sonnet 5.6 was counted at Opus's, twice its price.
-- **Sonnet 5.5 cache reads are billed at $0.10 per million tokens**, Anthropic's price.
-  They were counted at $0.20.
 - **Questions about Omen, Prototype and Preparation cards get their rules.** The
   multi-faced category did not include those three sections, and its other sections
   filled the material, so such a question filed under that category was answered
@@ -212,6 +208,11 @@ admin API, the MCP tools and `judge-cli` change. Read **Upgrading** before deplo
 
 ### Changed
 
+- **Claude Opus 5.6 is the default model**, in place of Opus 5.5, at medium effort on both
+  stages and at the same price. On the 29 gold questions, twice over, all 52 in-scope
+  answers agreed with the reference, and so did Claude Sonnet 5.6 at low for about half the
+  cost (`eval/published/v3-*`). The built-in price table and the measured efforts name the
+  5.6 models in place of the 5.5 ones.
 - **The model is shown more of the rules a question needs.** The rules search now weighs
   a word by how rare it is in the Comprehensive Rules, one category no longer crowds out
   better matches from elsewhere, and the rules a card's note names come first, up to
@@ -306,6 +307,18 @@ admin API, the MCP tools and `judge-cli` change. Read **Upgrading** before deplo
   the same key. Add a `[models.tag]` table to use another model. On any other provider,
   a `direct` endpoint with another `base_url`, or an extract stage with its own
   `pricing`, it uses the extract stage as configured and needs nothing.
+- **Check your data retention before running Claude Opus 5.6.** It needs 30-day data
+  retention, on cloud platforms too. An organization with zero data retention gets an
+  error unless Anthropic has made it eligible. This applies to an instance with no
+  `judge.toml`, which moves to Opus 5.6, and to a `judge.toml` changed to name it.
+  Another model can be named there instead.
+- **Update a `judge.toml` that names a 5.5 model.** It keeps running that model, which is
+  no longer measured. With no `effort` set, Opus 5.5 now extracts at low (it was medium)
+  and either model answers at high. Sonnet 5.5 is counted at Opus's price, twice its own.
+  Name the 5.6 model, or to stay, set `effort` on both stages and, for Sonnet 5.5, a
+  `pricing` table with all four prices (`input = 2.0`, `output = 10.0`,
+  `cache_read = 0.10`, `cache_write = 2.50`). A `pricing` table on the extract stage also
+  moves comment tagging onto that model, so add a `[models.tag]` table with it.
 - **Update clients of the HTTP API, the MCP admin tools and `judge-cli`** for the shapes
   under **Changed** and **Removed**.
 

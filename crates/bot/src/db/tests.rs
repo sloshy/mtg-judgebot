@@ -2550,7 +2550,7 @@ async fn a_run_is_recorded_with_its_charges_and_outlives_its_call(
     let charge = |stage, tokens: Option<Tokens>, cost| Charge {
         stage,
         provider: "anthropic".into(),
-        model: "claude-opus-5-5".into(),
+        model: "claude-opus-5-6".into(),
         tokens,
         cost,
     };

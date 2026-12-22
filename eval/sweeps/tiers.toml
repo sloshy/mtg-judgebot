@@ -1,3 +1,6 @@
+# Run of 2026-10-22, before the 5.6 models: "default" below is the default of that
+# time. Its Haiku 5.5 cells are still current; eval/sweeps/tiers-5-6.toml has the rest.
+#
 # The default (Opus 5.5 at medium on both stages) and what moving one stage
 # from it does, end to end, priced per run of the gold set: the examples the
 # model-choice docs give. The `*-medium-extract` cells hold extraction at the

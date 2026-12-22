@@ -177,7 +177,7 @@ becoming a naming scheme of its own.
 
 So there is `judge.toml`: typed structs, `deny_unknown_fields`, `nutype` validators, and
 secrets named by environment variable and never written in the file. With no file, the
-binaries build the default setup from `.env`: Anthropic direct, `claude-opus-5-5` for both
+binaries build the default setup from `.env`: Anthropic direct, `claude-opus-5-6` for both
 stages, Voyage if keyed. The eval numbers were measured on that setup. An option that would
 be silently ignored is a load error naming both keys.
 `docs/PROVIDERS.md` is the reference.
@@ -1045,7 +1045,7 @@ The grade is stored on the row with the grader's `provider/model`, its cost and 
 reference it was made against. It is written back after each answer, so a pass the spend
 cap stops resumes. A grade whose reference the gold file has since changed is stale:
 `grade` makes it again and `show`/`rescore` leave it out. A failed grade or a stopped pass
-exits non-zero. Grading the 18 answers of the published Opus run costs about $0.40.
+exits non-zero. Grading the 26 answers of a published run costs about $0.55.
 
 - **A score, never a gate.** It is a model's opinion, so it stays out of the answer path
   (D20) and out of the exit code's meaning for answers: `grade` fails when grading fails,

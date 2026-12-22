@@ -2103,7 +2103,7 @@ mod tests {
 
     fn message(stop: &str, content: &Value) -> Value {
         json!({
-            "id": "msg_1", "model": "claude-opus-5-5", "role": "assistant",
+            "id": "msg_1", "model": "claude-opus-5-6", "role": "assistant",
             "content": content, "stop_reason": stop,
             "usage": {"input_tokens": 10, "output_tokens": 5}
         })
@@ -3127,7 +3127,7 @@ mod tests {
         Ok(())
     }
 
-    /// A stage at medium (Opus 5.5's default) reruns at low, one at max at
+    /// A stage at medium (Opus 5.6's default) reruns at low, one at max at
     /// medium (not xhigh, which would likely truncate again); one at low has
     /// nowhere to go and surfaces the truncation without a rerun.
     #[tokio::test]

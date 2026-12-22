@@ -129,8 +129,8 @@ Discord message (+ last N Q&A in the same thread)
       continues with the rules that conversation cited (D48, below)
   │
   ▼
-[5] Synthesis (LLM, the model's measured effort: medium on Opus 5.5, high
-    otherwise; structured output, one tool-use round)
+[5] Synthesis (LLM, the model's measured effort: medium on Opus 5.6 and Haiku
+    5.5, low on Sonnet 5.6, high on an unmeasured model; structured output, one tool-use round)
     Same per-stage provider choice as [1]. The tool round and the schema
     travel in each backend's wire format (strict function calling on
     OpenAI-compatible servers when the provider says it has it).

@@ -161,11 +161,11 @@ pub struct ChatResponse {
   `reasoning_effort = true`. Asking for effort on a provider that cannot send it is a
   load error, not a silent drop. A stage that names no effort gets the effort the
   model's gold runs chose for it: for extraction `judge_llm::EXTRACT_EFFORTS`
-  (`claude-opus-5-5` medium, `claude-sonnet-5-5` low, `claude-haiku-5-5` high), else
-  `low`; for synthesis `judge_llm::SYNTH_EFFORTS` (`claude-opus-5-5` medium,
-  `claude-sonnet-5-5` low, `claude-haiku-5-5` medium), else `high`. A truncated answer is
+  (`claude-opus-5-6` medium, `claude-sonnet-5-6` low, `claude-haiku-5-5` high), else
+  `low`; for synthesis `judge_llm::SYNTH_EFFORTS` (`claude-opus-5-6` medium,
+  `claude-sonnet-5-6` low, `claude-haiku-5-5` medium), else `high`. A truncated answer is
   rerun once at medium, or at low from medium (`Effort::truncation_rerun`); one at `low` is
-  not rerun. Ids match exactly, so a Bedrock `anthropic.claude-opus-5-5` is unlisted and
+  not rerun. Ids match exactly, so a Bedrock `anthropic.claude-opus-5-6` is unlisted and
   runs at the unlisted efforts unless its stage says otherwise.
 - **`Capabilities`** = `{ structured_output: Enforced | JsonMode | PromptOnly, strict_tools,
   effort, cache_hints, refusal_fallbacks }`. The adapters use it for two things:
@@ -225,7 +225,7 @@ live docs 2026-09-02.
 
 | `Endpoint` | Auth | URL | Model id | Mask |
 |---|---|---|---|---|
-| `Direct { base_url, api_key }` | `x-api-key` | `{base}/v1/messages` | `claude-opus-5-5` | none |
+| `Direct { base_url, api_key }` | `x-api-key` | `{base}/v1/messages` | `claude-opus-5-6` | none |
 | `Proxy { base_url, api_key, header }` | `x-api-key` or `Authorization: Bearer` | `{base}/v1/messages` | whatever the proxy routes | `fallbacks` off |
 | `ClaudePlatformOnAws { base_url, region, workspace_id, credentials }` | SigV4, service `aws-external-anthropic`, header `anthropic-workspace-id` | `https://aws-external-anthropic.{region}.api.aws/v1/messages` | bare | `fallbacks` off |
 | `Bedrock { base_url, region, credentials }` | SigV4, service `bedrock-mantle` | `https://bedrock-mantle.{region}.api.aws/anthropic/v1/messages` | `anthropic.`-prefixed (a whole `anthropic` segment is required) | `fallbacks`, `output_config.format`, tool `strict` and every `anthropic-beta` off. The schema goes in the prompt. |
@@ -372,7 +372,7 @@ provider *kind* (`voyage | openai`, not the operator's table name), model and di
 ## 5. Configuration
 
 **Default setup.** With no `judge.toml`, the binaries build their setup from `.env`:
-Anthropic direct with `ANTHROPIC_API_KEY`, `claude-opus-5-5` for extraction and
+Anthropic direct with `ANTHROPIC_API_KEY`, `claude-opus-5-6` for extraction and
 synthesis, `claude-haiku-5-5` for tagging comments, Voyage if `VOYAGE_API_KEY` is set.
 The eval numbers were measured on that setup.
 
@@ -413,7 +413,7 @@ max_tokens = 2000
 
 [models.synth]
 provider = "anthropic"
-model = "claude-opus-5-5"
+model = "claude-opus-5-6"
 effort = "medium"
 max_tokens = 16000
 # USD per million tokens. Required when the model is not in the built-in table,
@@ -460,7 +460,7 @@ The loader enforces these rules at load time, each with a message naming the key
 The loader is hermetic: `from_toml`/`from_vars` read `JUDGE_MAX_USD` and the keys through
 an injected environment, so its tests never touch the process environment. Every binary
 logs `Config::summary()` at startup (`config=<file or "env"> extract=ollama/qwen3:8b
-synth=anthropic/claude-opus-5-5 tag=ollama/qwen3:8b embed=voyage/voyage-3.5 cap=$5.00`).
+synth=anthropic/claude-opus-5-6 tag=ollama/qwen3:8b embed=voyage/voyage-3.5 cap=$5.00`).
 `judge-cli config` prints the same, secrets redacted.
 
 **The tagging stage.** `[models.tag]` takes the keys of the other two chat stages

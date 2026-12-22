@@ -1,0 +1,28 @@
+# The 5.6 setups end to end: Opus 5.6 at medium on both stages, the default,
+# and Sonnet 5.6 at low on both, the cheaper one. Efforts come from
+# eval/sweeps/5-6.toml. Run with `judge-eval sweep eval/sweeps/tiers-5-6.toml`;
+# output in eval/runs/sweep-tiers-5-6/.
+#
+# Measured cost (29 questions, two repeats, grading included): $8.80.
+
+label = "tiers-5-6"
+repeats = 2
+max_usd = 12.00
+run_max_usd = 5.00
+concurrency = 4
+parallel_runs = 2
+
+# The grader of the earlier sweeps, so grades compare with theirs.
+[grader]
+model = "claude-opus-5-5"
+max_usd = 1.50
+
+[[pipeline]]
+name = "default"
+extract = { model = "claude-opus-5-6", effort = "medium" }
+synth = { model = "claude-opus-5-6", effort = "medium" }
+
+[[pipeline]]
+name = "sonnet"
+extract = { model = "claude-sonnet-5-6", effort = "low" }
+synth = { model = "claude-sonnet-5-6", effort = "low" }

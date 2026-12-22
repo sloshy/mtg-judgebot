@@ -1080,7 +1080,7 @@ mod tests {
             question: "a private question".into(),
             confidence: Confidence::High,
             retired: None,
-            models: vec!["claude-opus-5-5".into()],
+            models: vec!["claude-opus-5-6".into()],
             usd: Some(0.04),
             cost_estimated: false,
         }
@@ -1100,7 +1100,7 @@ mod tests {
                     vec![row()]
                 },
                 next: None,
-                models: vec!["claude-opus-5-5".into()],
+                models: vec!["claude-opus-5-6".into()],
             })
         }
         async fn call(&self, id: CallId) -> Result<Option<(CallDetail, Names)>, JudgeError> {

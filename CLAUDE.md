@@ -34,7 +34,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
   its timestamp (once per streak; a wrong host clock refuses them all). Alerts are written
   in `JUDGE_LOCALE` (`judge_bot::alert::catalog`). `judge-cli stats` reads the ledger and the period and cap the processes record in `budget_setting`. The cap *reserves*
   worst-case cost before sending, so caps under ~$0.36 refuse synthesis outright. Develop
-  against wiremock, not the live API. A full 29-question gold run costs ~$2.35.
+  against wiremock, not the live API. A full 29-question gold run costs ~$2.15.
 - Claude manages commits in this repo: commit completed, verified steps without asking.
   Never commit `.env`, `.cache/`, or `eval/runs/`. A run worth publishing is copied to
   `eval/published/` on purpose, and the README's Results table and the site's Sample
@@ -660,10 +660,10 @@ judge-mcp                                               # the MCP server on stdi
 cargo run -p judge-eval -- recall [--vectors]           # retrieval gate, no API keys (--vectors: the configured
                                                         # embedder, ~$0.001), exit≠0 below 90% retrieved or 75%
                                                         # shown under the synthesis budget
-cargo run -p judge-eval -- answer --label L --limit 29 --max-usd 6.00   # full live gold run (~$2.35)
+cargo run -p judge-eval -- answer --label L --limit 29 --max-usd 6.00   # full live gold run (~$2.15)
                                                         # --config judge.toml runs it on other providers
 cargo run -p judge-eval -- grade eval/runs/<run>.json   # the synthesis model grades each answer: follows from
-                                                        # its quotes? agrees with the reference? (~$0.40, D28;
+                                                        # its quotes? agrees with the reference? (~$0.55, D28;
                                                         # resumable; --force regrades; answer --grade does both)
 cargo run -p judge-eval -- rescore eval/runs/<run>.json # re-score a stored run, zero API cost
 cargo run -p judge-eval -- show eval/runs/<run>.json    # bot vs gold answers side by side
@@ -680,7 +680,7 @@ cargo run -r -p judge-eval -- sweep eval/sweeps/<plan>.toml [--dry-run]  # the w
 Pipeline (`docs/ARCHITECTURE.md` §3 is kept current):
 
 1. **Extraction + classification.** One LLM call with structured output, at the model's
-   measured effort (`judge_llm::EXTRACT_EFFORTS`: Opus 5.5 medium, Sonnet 5.5 low, Haiku
+   measured effort (`judge_llm::EXTRACT_EFFORTS`: Opus 5.6 medium, Sonnet 5.6 low, Haiku
    5.5 high, unlisted low).
 2. **Card resolution.** A typed resolution order: alias → possessive-stripped alias → exact →
    printed name → short-name-before-comma → epithet after the comma (two words or more) →
@@ -701,8 +701,8 @@ Pipeline (`docs/ARCHITECTURE.md` §3 is kept current):
    synthesis budget renders a prefix, so this order is what the model reads. Retrieval also adds rulings for all faces, glossary, nightmare-card notes, format
    legality for a `format_legality` question (D44)
    and rated prior calls.
-4. **Synthesis.** At the model's measured effort (`judge_llm::SYNTH_EFFORTS`: Opus 5.5
-   medium, Sonnet 5.5 low, Haiku 5.5 medium, unlisted high; a truncated answer reruns at medium, or low from medium),
+4. **Synthesis.** At the model's measured effort (`judge_llm::SYNTH_EFFORTS`: Opus 5.6
+   medium, Sonnet 5.6 low, Haiku 5.5 medium, unlisted high; a truncated answer reruns at medium, or low from medium),
    with citation validation and one retry. At most one
    `lookup_rules` tool round, enforced by typestate.
 5. **Persist** + Discord rating buttons.
@@ -1218,7 +1218,7 @@ Key cross-file facts that aren't obvious from any one file:
 - **Providers are configuration, not code.** `judge_bot::config` loads `judge.toml` into
   typed structs.
   - The file is `JUDGE_CONFIG`, else `./judge.toml` if present, else the default setup from
-    `.env`: Anthropic direct, `claude-opus-5-5` for extraction and synthesis,
+    `.env`: Anthropic direct, `claude-opus-5-6` for extraction and synthesis,
     `claude-haiku-5-5` for tagging, Voyage if keyed. `[models.tag]` is the optional
     third chat stage. `Config::summary()` is `config=… extract=… synth=… tag=… embed=…
     cap=…`.
@@ -1250,7 +1250,7 @@ Key cross-file facts that aren't obvious from any one file:
   - A model on an `openai` provider must be priced (`[models.X.pricing]`, cache prices
     defaulting high from `input`) or the provider `pricing = "free"`. The built-in table
     (`judge_llm::PRICES`) lists current Anthropic models only and prices an unknown
-    Anthropic one as the default (Opus 5.5), so a dearer one is under-counted.
+    Anthropic one as the default (Opus 5.6), so a dearer one is under-counted.
   - When a backend cannot enforce the output schema, the adapters append it to the *user
     turn* (`judge_llm::schema_block`), so the pinned system prompt digest and the
     Anthropic golden fixtures never change.

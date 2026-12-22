@@ -1034,7 +1034,7 @@ mod tests {
         )
         .await?;
         let mcp = stored_call(&pool, 10, "mcp", None, true, "via mcp").await?;
-        run_for(&pool, private, "claude-opus-5-5").await?;
+        run_for(&pool, private, "claude-opus-5-6").await?;
         run_for(&pool, mcp, "claude-haiku-5-5").await?;
         sqlx::query(
             "INSERT INTO ratings (call_id, user_id, score, is_judge) VALUES ($1, '7', 1, true)",
@@ -1045,11 +1045,11 @@ mod tests {
 
         let all = calls(&pool, &CallFilter::default(), None).await?;
         assert_eq!(ids(&all), [mcp, private, public], "private calls included");
-        assert_eq!(all.models, ["claude-haiku-5-5", "claude-opus-5-5"]);
+        assert_eq!(all.models, ["claude-haiku-5-5", "claude-opus-5-6"]);
         let row = all.calls.get(1).ok_or_else(|| anyhow::anyhow!("row"))?;
         assert_eq!(
             row.models,
-            ["claude-opus-5-5"],
+            ["claude-opus-5-6"],
             "embeddings are not a chat model"
         );
         assert!(

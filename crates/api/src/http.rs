@@ -2197,14 +2197,14 @@ mod tests {
     #[tokio::test]
     async fn the_model_filter_needs_public_models_and_bad_queries_are_400s() -> Res {
         let (hidden, _) = stats_app(Some(disclosure(true, false)), Availability::open());
-        let (status, j) = get_json(&hidden, "/api/stats?model=claude-opus-5-5").await?;
+        let (status, j) = get_json(&hidden, "/api/stats?model=claude-opus-5-6").await?;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{j}");
         assert_eq!(kind(&j), Some("error"));
 
         let (shown, stub) = stats_app(Some(disclosure(false, true)), Availability::open());
         let (status, j) = get_json(
             &shown,
-            "/api/stats?model=claude-opus-5-5&interface=discord&user=@alice&from=2026-10-01&to=2026-10-10",
+            "/api/stats?model=claude-opus-5-6&interface=discord&user=@alice&from=2026-10-01&to=2026-10-10",
         )
         .await?;
         assert_eq!(status, StatusCode::OK, "{j}");
@@ -2287,7 +2287,7 @@ mod tests {
             .bind(if private {
                 "secret-model"
             } else {
-                "claude-opus-5-5"
+                "claude-opus-5-6"
             })
             .bind(if private { 9_000_000_i64 } else { 20_000 })
             .execute(&pool)

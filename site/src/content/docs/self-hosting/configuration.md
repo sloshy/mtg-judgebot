@@ -38,7 +38,7 @@ In the tables, `judgebot` is the long-running process whatever its roles, and a 
 | --- | --- | --- | --- |
 | `DATABASE_URL` | (required) | all | Postgres connection string. Compose overrides it to `db:5432` inside the network. The example points at `localhost:5432`. |
 | `DB_PORT` | `5432` | compose only | The loopback port compose publishes Postgres on. Change it together with the port in `DATABASE_URL` when 5432 is taken. |
-| `ANTHROPIC_API_KEY` | | judgebot, eval, agent | The zero-config model setup: Anthropic direct, `claude-opus-5-5` for extraction and synthesis, `claude-haiku-5-5` for tagging comments. Unused when a `judge.toml` names other providers. |
+| `ANTHROPIC_API_KEY` | | judgebot, eval, agent | The zero-config model setup: Anthropic direct, `claude-opus-5-6` for extraction and synthesis, `claude-haiku-5-5` for tagging comments. Unused when a `judge.toml` names other providers. |
 | `ANTHROPIC_BASE_URL` | Anthropic's | same | Zero-config only. A gateway speaking `/v1/messages`. |
 | `VOYAGE_API_KEY` | | judgebot, eval, agent | Zero-config embeddings (`voyage-3.5`, 1024). Blank turns the vector search off. |
 | `VOYAGE_MODEL`, `VOYAGE_DIMENSIONS` | `voyage-3.5`, `1024` | same | Zero-config embedding model and width. |

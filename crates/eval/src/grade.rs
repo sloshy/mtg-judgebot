@@ -667,7 +667,7 @@ mod tests {
                 cache_read: 0,
                 cache_write: 0,
             }),
-            model: "claude-opus-5-5".to_owned(),
+            model: "claude-opus-5-6".to_owned(),
             assistant: AssistantTurn {
                 backend: "fake",
                 raw: serde_json::Value::Null,
@@ -722,7 +722,7 @@ mod tests {
     #[test]
     fn a_reply_parses_into_a_grade_and_bad_ones_do_not() -> anyhow::Result<()> {
         let g = parse(&response(GOOD, Stop::EndTurn), "anthropic", 0.03, "r")?;
-        assert_eq!(g.grader, "anthropic/claude-opus-5-5");
+        assert_eq!(g.grader, "anthropic/claude-opus-5-6");
         assert_eq!(
             (g.count(Support::Supported), g.count(Support::Contradicted)),
             (1, 1)
@@ -787,7 +787,7 @@ mod tests {
             "anthropic"
         }
         fn model(&self) -> &'static str {
-            "claude-opus-5-5"
+            "claude-opus-5-6"
         }
     }
 

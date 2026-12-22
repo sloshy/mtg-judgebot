@@ -605,7 +605,7 @@ synthesis user turn has its own breakpoint, so the tool-round continuation rerea
 the cache price. After a tool round the `tool_choice` stays `auto` rather than switching to
 `none`, because changing it would invalidate that cache.
 
-A full run of the 29-question gold evaluation set costs about $2.35. Development is done
+A full run of the 29-question gold evaluation set costs about $2.15. Development is done
 against a mocked HTTP server (`wiremock`), not the live API.
 
 ---
@@ -713,10 +713,10 @@ approximate nearest neighbour search fast on a few thousand rows.
 distinction and a hosted API, so the zero-config setup does not need a local model (which
 is not worth the trouble under WSL2). Swappable by config.
 
-**Anthropic Claude for both model stages.** Opus 5.5 at medium effort for both: a short
+**Anthropic Claude for both model stages.** Opus 5.6 at medium effort for both: a short
 call for extraction and a call with tool use and structured outputs for synthesis. On the
-gold set, medium extraction never wrote a card's name in part, which low occasionally
-did, and medium synthesis agreed with the reference as often as high, for less. A model
+gold set it found every card and every answer agreed with the reference. Low did as well
+at the same cost, and cited slightly fewer of the deciding rules. A model
 without a measurement extracts at low and synthesizes at high. Prompt caching
 matters for the large synthesis turn. This is a default that `judge.toml` can change
 (§11).

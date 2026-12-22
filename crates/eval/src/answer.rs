@@ -1339,14 +1339,14 @@ mod tests {
             models: Some(RunModels {
                 extract: "ollama/qwen3:8b".into(),
                 extract_effort: None,
-                synth: "anthropic/claude-opus-5-5".into(),
+                synth: "anthropic/claude-opus-5-6".into(),
                 synth_effort: Some("medium".into()),
             }),
             ..run
         };
         assert!(
             table(&with_models).contains(
-                "(cap $1.00); extract=ollama/qwen3:8b synth=anthropic/claude-opus-5-5 effort=medium"
+                "(cap $1.00); extract=ollama/qwen3:8b synth=anthropic/claude-opus-5-6 effort=medium"
             ),
             "{}",
             table(&with_models)

@@ -101,7 +101,7 @@ impl EffortName {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct StageSpec {
-    /// Model id, e.g. `claude-opus-5-5`.
+    /// Model id, e.g. `claude-opus-5-6`.
     pub model: String,
     /// Effort level.
     pub effort: EffortName,
@@ -236,7 +236,7 @@ impl Kind {
 #[derive(Clone, Debug)]
 pub struct Cell {
     kind: Kind,
-    /// File stem: `extract-opus-5-5-low`, `pipeline-default`.
+    /// File stem: `extract-opus-5-6-low`, `pipeline-default`.
     name: String,
     /// The extraction stage; `None` = the gold extraction.
     extract: Option<StageSpec>,
@@ -277,7 +277,7 @@ pub struct Plan {
     cells: Vec<Cell>,
 }
 
-/// `claude-opus-5-5` → `opus-5-5`; anything outside `[a-z0-9.-]` → `-`.
+/// `claude-opus-5-6` → `opus-5-6`; anything outside `[a-z0-9.-]` → `-`.
 fn slug(model: &str) -> String {
     model
         .trim_start_matches("claude-")
@@ -1631,26 +1631,26 @@ mod tests {
 label = "t"
 max_usd = 10
 [extract]
-models = ["claude-opus-5-5", "claude-haiku-5-5"]
+models = ["claude-opus-5-6", "claude-haiku-5-5"]
 efforts = ["low", "xhigh"]
 [synth]
-models = ["claude-sonnet-5-5"]
+models = ["claude-sonnet-5-6"]
 efforts = ["medium"]
 [[pipeline]]
 name = "default"
-extract = { model = "claude-opus-5-5", effort = "low" }
-synth = { model = "claude-opus-5-5", effort = "medium" }
+extract = { model = "claude-opus-5-6", effort = "low" }
+synth = { model = "claude-opus-5-6", effort = "medium" }
 "#,
         )?;
         let names: Vec<&str> = p.cells.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(
             names,
             [
-                "extract-opus-5-5-low",
-                "extract-opus-5-5-xhigh",
+                "extract-opus-5-6-low",
+                "extract-opus-5-6-xhigh",
                 "extract-haiku-5-5-low",
                 "extract-haiku-5-5-xhigh",
-                "synth-sonnet-5-5-medium",
+                "synth-sonnet-5-6-medium",
                 "pipeline-default"
             ]
         );
@@ -1671,8 +1671,8 @@ label = "t"
 max_usd = 10
 [[pipeline]]
 name = "budget"
-extract = { model = "claude-sonnet-5-5", effort = "low" }
-synth = { model = "claude-sonnet-5-5", effort = "xhigh" }
+extract = { model = "claude-sonnet-5-6", effort = "low" }
+synth = { model = "claude-sonnet-5-6", effort = "xhigh" }
 "#,
         )?;
         let cell = p.cells.first().ok_or_else(|| anyhow::anyhow!("no cell"))?;
@@ -1797,7 +1797,7 @@ synth = { model = "claude-sonnet-5-5", effort = "xhigh" }
 label = "t"
 max_usd = 10
 [synth]
-models = ["claude-opus-5-5", "claude-haiku-5-5"]
+models = ["claude-opus-5-6", "claude-haiku-5-5"]
 efforts = ["low", "high"]
 "#,
         )?;
@@ -1815,9 +1815,9 @@ efforts = ["low", "high"]
         assert_eq!(
             order,
             [
-                "synth-opus-5-5-low",
+                "synth-opus-5-6-low",
                 "synth-haiku-5-5-low",
-                "synth-opus-5-5-high",
+                "synth-opus-5-6-high",
                 "synth-haiku-5-5-high"
             ]
         );

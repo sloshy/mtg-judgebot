@@ -229,7 +229,7 @@ async fn rate(pool: &PgPool, call: Uuid, user: &str, kind: &str, score: i16) -> 
     Ok(())
 }
 
-const OPUS: &str = "claude-opus-5-5";
+const OPUS: &str = "claude-opus-5-6";
 const HAIKU: &str = "claude-haiku-5-5";
 
 /// The instance every test below reads: public and private calls and runs

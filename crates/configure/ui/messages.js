@@ -55,7 +55,7 @@ const EN = {
   zeroConfigLead: (path) => `No file at ${path}, so every binary runs:`,
   zeroConfigPoints: [
     "Anthropic's API directly, keyed by `ANTHROPIC_API_KEY`",
-    "`claude-opus-5-5` for both stages",
+    "`claude-opus-5-6` for both stages",
     "Voyage embeddings, when `VOYAGE_API_KEY` is set",
   ],
   zeroConfigKnobs:

@@ -1022,7 +1022,7 @@ mod tests {
             "--asker",
             "alice",
             "--model",
-            "claude-opus-5-5",
+            "claude-opus-5-6",
             "--private",
             "--search",
             "trample",
@@ -1073,7 +1073,7 @@ mod tests {
             "--asker",
             "alice",
             "--model",
-            "claude-opus-5-5",
+            "claude-opus-5-6",
         ])?
         else {
             anyhow::bail!("stats")
@@ -1086,7 +1086,7 @@ mod tests {
                 to: Some("2026-09-30".into()),
                 interface: Some(Asked::Discord),
                 asker: Some("alice".into()),
-                model: Some("claude-opus-5-5".into()),
+                model: Some("claude-opus-5-6".into()),
             }
         );
         for bad in [

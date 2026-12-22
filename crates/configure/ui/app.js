@@ -529,8 +529,8 @@ const MINIMAL = {
     anthropic: { kind: "anthropic", api_key_env: "ANTHROPIC_API_KEY" },
   },
   models: {
-    extract: { provider: "anthropic", model: "claude-opus-5-5" },
-    synth: { provider: "anthropic", model: "claude-opus-5-5" },
+    extract: { provider: "anthropic", model: "claude-opus-5-6" },
+    synth: { provider: "anthropic", model: "claude-opus-5-6" },
   },
 };
 

@@ -104,19 +104,19 @@ pub struct SynthConfig {
 }
 
 /// The synthesis effort each current model's gold runs chose, `(provider,
-/// model)`, from the effort sweep of 2026-10-21 (`eval/sweeps/efforts.toml`:
-/// low to xhigh, two cold runs each, one Opus grader). Opus 5.5 agreed with
-/// the reference at every effort; medium is where its decisive-rule recall
-/// levels off (84% low, 89% medium, 91% high) for 7% over low. Sonnet 5.5 at
-/// low agreed as often as at high (37 of 38 answers against 36) with no
-/// failed answer in three runs, against about one a run at high, for 26%
-/// less, so it runs at low. Haiku 5.5 is tied between medium and high, and
-/// medium is Anthropic's default for it. Only current models are listed, as in [`crate::PRICES`]: an
-/// upgrade replaces its predecessor's row, and a new model is measured before
-/// it gets one. Ids match exactly, so a Bedrock `anthropic.` id is unlisted.
+/// model)`. Opus 5.6 and Sonnet 5.6 from the sweep of 2026-12-21
+/// (`eval/sweeps/5-6.toml`: low and medium, two cold runs each, one Opus
+/// grader): both agreed with the reference on every answer at both efforts,
+/// with no failed answer. Opus cost the same at either and cited slightly more
+/// of the decisive rules at medium (90% against 88%). Sonnet cited as many at
+/// low (91% against 92%) for a little less. Haiku 5.5 from the sweep of
+/// 2026-10-21 (`eval/sweeps/efforts.toml`), tied between medium and high, and
+/// medium is Anthropic's default for it. Only current models are listed, as in
+/// [`crate::PRICES`]: an upgrade replaces its predecessor's row, and a new
+/// model is measured before it gets one. Ids match exactly, so a Bedrock `anthropic.` id is unlisted.
 pub const SYNTH_EFFORTS: &[(&str, &str, Effort)] = &[
-    (crate::spend::ANTHROPIC, "claude-opus-5-5", Effort::Medium),
-    (crate::spend::ANTHROPIC, "claude-sonnet-5-5", Effort::Low),
+    (crate::spend::ANTHROPIC, "claude-opus-5-6", Effort::Medium),
+    (crate::spend::ANTHROPIC, "claude-sonnet-5-6", Effort::Low),
     (crate::spend::ANTHROPIC, "claude-haiku-5-5", Effort::Medium),
 ];
 
@@ -132,19 +132,16 @@ pub fn synth_effort_for(provider: &str, model: &str) -> Effort {
 }
 
 /// The extraction effort each current model's gold runs chose, `(provider,
-/// model)`, from the effort sweep of 2026-10-21 (`eval/sweeps/efforts.toml`,
-/// extraction alone, two runs each) and the end-to-end runs of
-/// `eval/sweeps/tiers.toml`. Opus 5.5 at low twice wrote part of a card's name
-/// alone ("mind sculptor", "Bruna" and "Gisela"), stopping the answer on a "did
-/// you mean?", in six end-to-end runs, and never at medium in four, for about
-/// 3% of a question's cost. Sonnet 5.5 found the gold cards as often at low as
-/// at high. Haiku 5.5 found them on 95% of questions at high against 86% at
+/// model)`, from the sweeps [`SYNTH_EFFORTS`] names, extraction alone, two runs
+/// each. Opus 5.6 and Sonnet 5.6 found every gold card at low and at medium.
+/// Opus cost no more at medium, and Sonnet runs at low, the cheaper. Haiku 5.5
+/// found them on 95% of questions at high against 86% at
 /// low, in both runs, for a fraction of a cent; at xhigh it outthinks the
 /// stage's output ceiling. Listed and matched as [`SYNTH_EFFORTS`] is; a model
 /// with no row extracts at low.
 pub const EXTRACT_EFFORTS: &[(&str, &str, Effort)] = &[
-    (crate::spend::ANTHROPIC, "claude-opus-5-5", Effort::Medium),
-    (crate::spend::ANTHROPIC, "claude-sonnet-5-5", Effort::Low),
+    (crate::spend::ANTHROPIC, "claude-opus-5-6", Effort::Medium),
+    (crate::spend::ANTHROPIC, "claude-sonnet-5-6", Effort::Low),
     (crate::spend::ANTHROPIC, "claude-haiku-5-5", Effort::High),
 ];
 

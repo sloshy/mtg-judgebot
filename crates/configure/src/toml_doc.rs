@@ -310,7 +310,7 @@ max_tokens = 2000
 
 [models.synth]
 provider = "anthropic"
-model = "claude-opus-5-5"
+model = "claude-opus-5-6"
 "#;
 
     #[test]

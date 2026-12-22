@@ -62,8 +62,8 @@ application of your own.
 
 | | |
 | --- | --- |
-| **Cost per answer** | $0.07–0.15 on the default model (Claude Opus 5.5). A `judge.toml` can switch to a cheaper or a local model. |
-| **Cost per month** | About $20–45 for ten questions a day. Nothing else costs money. `JUDGE_MAX_USD` is a hard cap, and `JUDGE_BUDGET_PERIOD=month` makes it a monthly budget. |
+| **Cost per answer** | $0.05–0.14 on the default model (Claude Opus 5.6). A `judge.toml` can switch to a cheaper or a local model. |
+| **Cost per month** | About $15–45 for ten questions a day. Nothing else costs money. `JUDGE_MAX_USD` is a hard cap, and `JUDGE_BUDGET_PERIOD=month` makes it a monthly budget. |
 | **Accounts** | A model provider (Anthropic by default). Optional: Voyage AI for semantic search (a few cents, once), and Discord for the bot. |
 | **Host** | Any machine that runs Docker and stays on, with about 200 MB of RAM to spare. Images are published for amd64 and arm64, so nothing is compiled. |
 | **Setup** | Six commands. The first data load downloads about 110 MB from Scryfall and takes about a minute on a fast connection. |
@@ -153,7 +153,7 @@ details.
 
 ### Choosing a model
 
-With only `.env`, the judge uses Anthropic's API with `claude-opus-5-5` for both
+With only `.env`, the judge uses Anthropic's API with `claude-opus-5-6` for both
 steps, `claude-haiku-5-5` to tag raters' comments, and Voyage `voyage-3.5` for semantic
 search if `VOYAGE_API_KEY` is set. The
 [results below](#results) were measured on that setup.
@@ -205,8 +205,8 @@ checked adversarially.
 
 ```sh
 cargo run -p judge-eval -- recall            # are the expected rules in the material? (free)
-cargo run -p judge-eval -- answer --label x --limit 29 --max-usd 6   # full live run (~$2.35)
-cargo run -p judge-eval -- grade eval/runs/x.json                    # a model grades each answer (~$0.40)
+cargo run -p judge-eval -- answer --label x --limit 29 --max-usd 6   # full live run (~$2.15)
+cargo run -p judge-eval -- grade eval/runs/x.json                    # a model grades each answer (~$0.55)
 cargo run -p judge-eval -- rescore eval/runs/x.json                  # re-score a stored run (free)
 cargo run -p judge-eval -- show eval/runs/x.json                     # bot vs. reference, side by side
 cargo run -p judge-eval -- sweep eval/sweeps/efforts.toml            # models × efforts per stage, averaged
@@ -222,66 +222,60 @@ table.
 
 ### Results
 
-The default and four changes from it, each run twice over the 22 questions (19 in scope,
-3 out of scope) on 2026-10-22, on CR 2026-09-25 with Voyage `voyage-3.5` embeddings. Every
-figure is pooled over both runs. Each configuration's `judge.toml` and both run files are in
-`eval/published/` (`v2-*`), with every question, answer, citation, time and cost.
-`judge-eval show eval/published/v2-default-r1.json` prints each answer beside its
-reference. The two cheaper models keep the default's extraction and only answer.
+The default and the cheaper setup, each run twice over the 29 questions (26 in scope, 3 out
+of scope) on 2026-12-21, on CR 2026-11-06 with Voyage `voyage-3.5` embeddings. Every figure
+is pooled over both runs. Each configuration's `judge.toml` and both run files are in
+`eval/published/` (`v3-*`), with every question, answer, citation, time and cost.
+`judge-eval show eval/published/v3-default-r1.json` prints each answer beside its
+reference.
 
-| | Default: `claude-opus-5-5` at medium effort, both stages | Extraction at low | Synthesis at xhigh | Synthesis on `claude-sonnet-5-5` at low | Synthesis on `claude-haiku-5-5` at high |
-| --- | --- | --- | --- | --- | --- |
-| Out-of-scope questions declined (of 6) | 6 | 6 | 6 | 6 | 6 |
-| In-scope questions answered (of 38) | 38 | 37 | 38 | 38 | 38 |
-| …agreeing with the reference ruling | 38 | 37 | 38 | 36 | 35 |
-| …partly (right on the main point, a sub-question missed) | 0 | 0 | 0 | 2 | 3 |
-| …contradicting the reference | 0 | 0 | 0 | 0 | 0 |
-| Asked "did you mean?" instead | 0 | 1 | 0 | 0 | 0 |
-| Not answered | 0 | 0 | 0 | 0 | 0 |
-| …following from what they cite alone | 21 | 21 | 24 | 12 | 20 |
-| Wrong side remarks | 1 | 2 | 0 | 5 | 3 |
-| Decisive rule ids cited | 64 of 74 (86%) | 61 of 74 (82%) | 67 of 74 (91%) | 57 of 74 (77%) | 59 of 74 (80%) |
-| Supporting rule ids also cited | 34 of 66 | 26 of 66 | 34 of 66 | 32 of 66 | 24 of 66 |
-| Cost per in-scope question (median) | $0.087 | $0.086 | $0.099 | $0.046 | $0.009 |
-| Time per in-scope question (median / longest) | 13 s / 24 s | 12 s / 29 s | 18 s / 43 s | 9 s / 19 s | 17 s / 39 s |
-| Whole run (of 22 questions) | $1.67 | $1.63 | $1.93 | $0.93 | $0.21 |
+| | Default: `claude-opus-5-6` at medium effort, both stages | `claude-sonnet-5-6` at low effort, both stages |
+| --- | --- | --- |
+| Out-of-scope questions declined (of 6) | 6 | 6 |
+| In-scope questions answered (of 52) | 52 | 52 |
+| …agreeing with the reference ruling | 52 | 52 |
+| …partly (right on the main point, a sub-question missed) | 0 | 0 |
+| …contradicting the reference | 0 | 0 |
+| Asked "did you mean?" instead | 0 | 0 |
+| Not answered | 0 | 0 |
+| …following from what they cite alone | 33 | 32 |
+| Wrong side remarks | 1 | 0 |
+| Decisive rule ids cited | 84 of 94 (89%) | 82 of 94 (87%) |
+| Supporting rule ids also cited | 55 of 88 | 40 of 88 |
+| Cost per in-scope question (median) | $0.082 | $0.044 |
+| Time per in-scope question (median / longest) | 8 s / 19 s | 8 s / 16 s |
+| Whole run (of 29 questions) | $2.15 | $1.16 |
 
 How to read the table:
 
 - **Answered** means the answer passed validation: every citation points to material the
   model was shown and quotes it word for word, and every rule number in the text is
   cited. "Not answered" means the bot refused to show an answer, not that it showed a
-  wrong one. A rejected answer gets one retry with a note on what failed. Of the 44
-  questions each configuration was asked, Sonnet needed 8 retries, the default 2, low
-  extraction 4, xhigh and Haiku none, and every retry succeeded.
+  wrong one. A rejected answer gets one retry with a note on what failed. Neither
+  configuration needed one.
 - **"Did you mean?"** is the bot working as designed when a name could mean several
-  cards, but it leaves the question unanswered. With extraction at low, Opus once wrote
-  "Bruna" and "Gisela" without the full names; at medium it named the melded pair every
-  time.
+  cards, but it leaves the question unanswered.
 - **Agreement with the reference** was judged by Claude Opus 5.5 (`judge-eval grade`),
   reading each answer against the reference under a strict rubric. The references were
   written and checked by models, then audited against Oracle text, rulings and the rules,
   which found three to correct. No human judge has reviewed either side, so read this as
   "no contradiction found", not as measured accuracy. It grades the ruling, not every side
-  remark. The default made one wrong remark (that you choose the order of Bruna and Gisela
-  in exile). Sonnet's partial answers misdescribed Opalescence under Humility and missed
-  the Lion's Eye Diamond line of holding priority. Haiku's never worked through the
-  trample-and-deathtouch case the Questing Beast question describes, and once wouldn't
-  name "Tim" (Prodigal Sorcerer). Both said once that Blood Moon leaves Urborg with no
-  abilities, when it gives it "{T}: Add {R}".
+  remark. The default's one wrong remark gave Questing Beast 5 damage without trample,
+  where the card has 4 power.
 - **Following from what they cite** asks whether the ruling follows from the quoted text
-  alone. The rest rely on a step they don't cite: Doubling Season's own text for the
-  counter math, the definition of "dies" (700.4), or the rule that Oracle text overrides
-  an old printing (108.1). Graders apply this one less evenly than agreement.
+  alone. The rest rely on a step they don't cite, such as the definition of "dies" (700.4) or
+  the rule that Oracle text overrides an old printing (108.1). Graders apply this one less evenly than agreement.
 - **Decisive rule ids** are the rules a reference answer rests on, which a correct answer
   should cite. **Supporting** ids are background a good answer may leave out, so missing
   one doesn't count against it. The split was drafted by a model and accepted by the
   maintainer, not a judge. It signals regressions between runs rather than measuring
   accuracy.
-- **Small differences are noise.** On 19 graded questions one answer is about five points
+- **Small differences are noise.** On 26 graded questions one answer is about four points
   of a run, and repeating a run moves agreement by one or two answers. Read a difference
   of one or two as a tie; cost and decisive-rule recall move far less between runs.
-- Twenty-two hard questions is a small sample. It shows the bot holds up on layers,
+- **Both setups agreed on every answer**, so this set no longer separates them by
+  agreement.
+- Twenty-nine hard questions is a small sample. It shows the bot holds up on layers,
   multi-faced cards, old wordings and Commander. It doesn't tell you how often an answer
   in your server will be right.
 - **The dollar figures are list prices** as the spend cap counts them, from the built-in
@@ -289,30 +283,20 @@ How to read the table:
   question's is. Your provider's console has the real bill. The questions ran four at a
   time, so the times include some waiting.
 
-Opus 5.5 at medium effort on both stages is the default: every in-scope answer agreed
-with the reference, for $0.087 a question. The effort sweep behind it ran each stage alone
-at every effort from low to xhigh on all three models, two runs each
-(`eval/published/v2-efforts-summary.md`, `eval/sweeps/efforts.toml`). Opus agreed with the
-reference at every synthesis effort; medium is where its decisive-rule recall levels off,
-for 7% over low. At extraction, low and medium found the same cards except where low wrote
-part of a name alone, so low is a few percent cheaper with an occasional "did you mean?".
+Opus 5.6 at medium effort on both stages is the default, at $0.082 a question. Sonnet 5.6
+at low on both costs about half as much and agreed with the reference as often. Before
+these runs each stage was run alone at low and at medium on both models, two runs each
+(`eval/published/v3-efforts-summary.md`, `eval/sweeps/5-6.toml`). Every answer agreed at
+both efforts, so higher ones were not measured.
 
-Moving one stage from the default, as the table shows:
+`claude-haiku-5-5` is the cheapest measured choice, at about a tenth of the default's cost.
+It was last measured on 2026-10-22, answering at high effort over an earlier 22-question
+set, with extraction on Opus 5.5: 35 of 38 in-scope answers agreed with the reference and 3
+were right only in part (`eval/published/v2-haiku-high-*`). Its numbers do not compare
+directly with the table.
 
-- **Extraction at low** saves about 3% and is otherwise as good, with an occasional "did
-  you mean?" when a name is written in part (once in 38 here).
-- **Synthesis at xhigh** gives the same rulings with a few more of the decisive rules
-  cited, for 16% more and about 40% longer per answer.
-- **Synthesis on Sonnet 5.5 at low** costs about half the default. It ran at low because
-  that matched its high-effort runs for a quarter less. About one answer in twenty is
-  right only in part, and it makes more wrong side remarks.
-- **Synthesis on Haiku 5.5 at high** costs a tenth of the default. About one answer in
-  thirteen is right only in part. It suits a community where the bill matters more than an
-  occasional partial answer.
-
-The documentation site's Model choice page has each of these as a `judge.toml` and covers
-other ways to save money. The 2026-09-29 and 2026-10-07 runs of the earlier configurations
-stay in `eval/published/` as `v1-*`.
+The documentation site's Model choice page has each setup as a `judge.toml` and covers
+other ways to save money. Runs of replaced models are in the repository's git history.
 
 ## Design
 

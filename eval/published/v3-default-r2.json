@@ -1,0 +1,2961 @@
+{
+  "label": "pipeline-default-r2",
+  "gold": "eval/gold.yaml",
+  "max_usd": 5.0,
+  "models": {
+    "extract": "anthropic/claude-opus-5-6",
+    "extract_effort": "medium",
+    "synth": "anthropic/claude-opus-5-6",
+    "synth_effort": "medium"
+  },
+  "traced": true,
+  "rows": [
+    {
+      "id": "layers-ballista-scales-season-replacement",
+      "question": "i have [[Hardened Scales]] and [[Doubling Season]] and cast ballista for X=2. how many counters does it come in with? do i get to pick the order or is it timestamps",
+      "expected_answer": "You choose the order and the best answer is 6. Walking Ballista's 'enters with X +1/+1 counters' is a replacement effect (614.1c, 614.12), and Hardened Scales and Doubling Season are further replacement effects modifying the same event. When multiple replacement effects apply to the same event, the affected permanent's controller picks which applies first (616.1), and since none of the special priorities in 616.1a-d apply, any may be chosen (616.1e). Each effect applies only once to the event (614.5). Apply Scales first (2 -> 3), then Season doubles (3 -> 6). Timestamps are irrelevant for replacement effects; that is the layer system for continuous effects.",
+      "expected_source": "CR",
+      "expected_rule_ids": [
+        "616.1",
+        "616.1e",
+        "614.5"
+      ],
+      "supporting_rule_ids": [
+        "614.1c",
+        "614.12"
+      ],
+      "supporting_cited": [
+        "614.1c"
+      ],
+      "outcome": {
+        "kind": "verdict",
+        "answer": "You pick the order, and **Walking Ballista** enters with 6 +1/+1 counters if you order it the best way. Timestamps don't matter here.\n\nBallista entering with X counters is itself a replacement effect (`614.1c`), and both enchantments can modify the number of counters it enters with. When several replacement effects would modify the same event, the affected object's controller chooses which to apply first, then repeats the process with whatever still applies (`616.1`, `616.1f`). Each one applies only once (`614.5`).\n\nWith X=2:\n- **Hardened Scales** first, then **Doubling Season**: (2 + 1) × 2 = 6\n- **Doubling Season** first, then **Hardened Scales**: (2 × 2) + 1 = 5\n\nDoubling Season does work here even though Ballista's counters come from a replacement effect rather than a resolving ability; `614.16` covers that case.",
+        "confidence": "high",
+        "citations": [
+          "rule 616.1: \"the affected object’s controller (or its owner if it has no controller) or the affected player chooses one to apply\"",
+          "rule 616.1f: \"Once the chosen effect has been applied, this process is repeated\"",
+          "rule 614.1c: \"Effects that read “[This permanent] enters with . . . ,”\"",
+          "rule 614.5: \"it gets only one opportunity to affect an event or any modified events that may replace that event\"",
+          "rule 614.16: \"they also apply if another replacement or prevention effect does so, even if the original event being modified wasn’t itself an effect\"",
+          "ruling a1f3da21-af6d-450e-bf0b-985d158418e6/636b245ed2960105: \"you choose the order to apply those effects, no matter who controls the sources of those effects\""
+        ],
+        "category": "replacement_effects",
+        "source": "cr",
+        "cr_version": "20261106"
+      },
+      "cited_rule_ids": [
+        "616.1",
+        "616.1f",
+        "614.1c",
+        "614.5",
+        "614.16"
+      ],
+      "recall": {
+        "hit": [
+          "616.1",
+          "616.1e",
+          "614.5"
+        ],
+        "missed": []
+      },
+      "any_expected_cited": true,
+      "n_rule_cites": 5,
+      "n_ruling_cites": 1,
+      "n_oracle_cites": 0,
+      "n_legality_cites": 0,
+      "source_ok": true,
+      "correct_shape": true,
+      "elapsed_ms": 8841,
+      "calls": 2,
+      "stubs_dropped": 0,
+      "usd": 0.08120132,
+      "tokens": {
+        "input": 138,
+        "output": 971,
+        "cache_read": 11959,
+        "cache_write": 11767,
+        "cold": true
+      },
+      "grade": {
+        "grader": "anthropic/claude-opus-5-5",
+        "claims": [
+          {
+            "claim": "You pick the order in which the replacement effects apply.",
+            "support": "supported"
+          },
+          {
+            "claim": "Timestamps don't matter here.",
+            "support": "supported"
+          },
+          {
+            "claim": "Ballista entering with X counters is itself a replacement effect.",
+            "support": "unsupported"
+          },
+          {
+            "claim": "The affected object's controller chooses one to apply first, then repeats the process with whatever still applies.",
+            "support": "supported"
+          },
+          {
+            "claim": "Each replacement effect applies only once.",
+            "support": "supported"
+          },
+          {
+            "claim": "Hardened Scales first, then Doubling Season: (2 + 1) × 2 = 6.",
+            "support": "unsupported"
+          },
+          {
+            "claim": "Doubling Season first, then Hardened Scales: (2 × 2) + 1 = 5.",
+            "support": "unsupported"
+          },
+          {
+            "claim": "Doubling Season works even though Ballista's counters come from a replacement effect rather than a resolving ability (614.16).",
+            "support": "unsupported"
+          }
+        ],
+        "grounding_reason": "The quotes support the controller choosing the order. The counts of 6 and 5 depend on what Hardened Scales and Doubling Season do, and neither card's Oracle text is quoted. The 614.16 excerpt also does not mention Doubling Season.",
+        "grounding": "gap",
+        "agreement_reason": "Like the reference, the answer says the player chooses the order, timestamps don't matter, and the best result is 6 counters.",
+        "agreement": "agrees",
+        "wrong_remarks": [],
+        "usd": 0.0197122,
+        "reference": "You choose the order and the best answer is 6. Walking Ballista's 'enters with X +1/+1 counters' is a replacement effect (614.1c, 614.12), and Hardened Scales and Doubling Season are further replacement effects modifying the same event. When multiple replacement effects apply to the same event, the affected permanent's controller picks which applies first (616.1), and since none of the special priorities in 616.1a-d apply, any may be chosen (616.1e). Each effect applies only once to the event (614.5). Apply Scales first (2 -> 3), then Season doubles (3 -> 6). Timestamps are irrelevant for replacement effects; that is the layer system for continuous effects."
+      }
+    },
+    {
+      "id": "layers-blood-moon-tron",
+      "question": "opp cast [[Blood Moon]] while i have all three tron lands out. do i still get my 7 mana from urza's? can i tap tower for 3 colorless or is it just a Mountain now",
+      "expected_answer": "Tron is off. Blood Moon is a type-changing effect (layer 4, 613.1d) that sets each nonbasic land's subtype to Mountain. Per 305.7, a land whose subtype is set to a basic land type loses its old land types (so it is no longer an Urza's land), loses all abilities from its rules text (the colorless mana ability), and gains only '{T}: Add {R}'. Each Urza's land is a plain Mountain that taps for one red mana; Tower does not produce three because it no longer has that ability and the others no longer have the Urza's subtype. They are still nonbasic (305.8), so Blood Moon keeps affecting them.",
+      "expected_source": "CR",
+      "expected_rule_ids": [
+        "305.7"
+      ],
+      "supporting_rule_ids": [
+        "613.1d",
+        "305.8"
+      ],
+      "supporting_cited": [
+        "305.8"
+      ],
+      "outcome": {
+        "kind": "verdict",
+        "answer": "No. Under **Blood Moon**, each of your Tron lands is just a Mountain that taps for one {R}, so all three together make {R}{R}{R} instead of 7 colorless. **Urza's Tower** can't tap for {C}{C}{C}, or even for a single {C}.\n\nBlood Moon says \"Nonbasic lands are Mountains.\" The Urza lands don't have the basic supertype, so they're nonbasic (`305.8`). Setting a land's subtype to a basic land type makes it lose its old land types and all abilities from its rules text, and it gains the mana ability of the new type (`305.7`). For a Mountain, that's \"{T}: Add {R}\" (`305.6`).\n\nThey're still named Urza's Tower, Urza's Mine and Urza's Power Plant, and they're still nonbasic, but that doesn't help: the Tron abilities themselves are gone. If Blood Moon leaves the battlefield, your lands go back to normal and Tron works again.\n\nWhile Blood Moon is still a spell on the stack, it isn't affecting anything yet. If you have priority then, you can still tap your lands for the full 7 colorless and spend it on something you can cast at that time.",
+        "confidence": "high",
+        "citations": [
+          "oracle 94fac5fe-97d5-4c12-a80c-8efff9d853ae#0: \"Nonbasic lands are Mountains.\"",
+          "rule 305.7: \"It loses all abilities generated from its rules text, its old land types, and any copiable effects affecting that land, and it gains the appropriate mana ability for each new basic land type.\"",
+          "rule 305.8: \"Any land that doesn’t have this supertype is a nonbasic land, even if it has a basic land type.\"",
+          "rule 305.6: \"An object with the land card type and a basic land type has the intrinsic ability “{T}: Add [mana symbol],”\"",
+          "ruling 94fac5fe-97d5-4c12-a80c-8efff9d853ae/de7b24c7cfc8d0d2: \"Nonbasic lands will lose any other land types and abilities they had.\""
+        ],
+        "category": "layers",
+        "source": "cr",
+        "cr_version": "20261106"
+      },
+      "cited_rule_ids": [
+        "305.7",
+        "305.8",
+        "305.6"
+      ],
+      "recall": {
+        "hit": [
+          "305.7"
+        ],
+        "missed": []
+      },
+      "any_expected_cited": true,
+      "n_rule_cites": 3,
+      "n_ruling_cites": 1,
+      "n_oracle_cites": 1,
+      "n_legality_cites": 0,
+      "source_ok": true,
+      "correct_shape": true,
+      "elapsed_ms": 8049,
+      "calls": 2,
+      "stubs_dropped": 0,
+      "usd": 0.07815543999999999,
+      "tokens": {
+        "input": 144,
+        "output": 968,
+        "cache_read": 11959,
+        "cache_write": 11165,
+        "cold": true
+      },
+      "grade": {
+        "grader": "anthropic/claude-opus-5-5",
+        "claims": [
+          {
+            "claim": "Under Blood Moon each Tron land is a Mountain",
+            "support": "supported"
+          },
+          {
+            "claim": "The Urza lands lack the basic supertype, so they are nonbasic",
+            "support": "supported"
+          },
+          {
+            "claim": "They lose their old land types and all abilities from their rules text",
+            "support": "supported"
+          },
+          {
+            "claim": "They gain the mana ability of the new type, which for a Mountain is {T}: Add {R}",
+            "support": "unsupported"
+          },
+          {
+            "claim": "All three together make {R}{R}{R} instead of 7 colorless",
+            "support": "unsupported"
+          },
+          {
+            "claim": "Urza's Tower can't tap for {C}{C}{C} or even a single {C}",
+            "support": "supported"
+          },
+          {
+            "claim": "They keep their names and are still nonbasic",
+            "support": "unsupported"
+          },
+          {
+            "claim": "If Blood Moon leaves the battlefield, the lands go back to normal and Tron works again",
+            "support": "unsupported"
+          },
+          {
+            "claim": "While Blood Moon is on the stack it affects nothing, so you can still tap for 7 colorless and spend it",
+            "support": "unsupported"
+          }
+        ],
+        "grounding_reason": "The loss of the Urza subtypes and the Tron mana abilities follows from the Blood Moon Oracle text, the quoted 305.7 and the ruling. But the step that a Mountain taps for {R} is not in the quoted words, because the quoted 305.6 has only a placeholder \"[mana symbol]\".",
+        "grounding": "gap",
+        "agreement_reason": "Like the reference, the answer rules that Tron is off and each land is a Mountain tapping for one red mana, with Tower unable to make three.",
+        "agreement": "agrees",
+        "wrong_remarks": [],
+        "usd": 0.0243482,
+        "reference": "Tron is off. Blood Moon is a type-changing effect (layer 4, 613.1d) that sets each nonbasic land's subtype to Mountain. Per 305.7, a land whose subtype is set to a basic land type loses its old land types (so it is no longer an Urza's land), loses all abilities from its rules text (the colorless mana ability), and gains only '{T}: Add {R}'. Each Urza's land is a plain Mountain that taps for one red mana; Tower does not produce three because it no longer has that ability and the others no longer have the Urza's subtype. They are still nonbasic (305.8), so Blood Moon keeps affecting them."
+      }
+    },
+    {
+      "id": "layers-blood-moon-urborg-dependency",
+      "question": "follow up: what if I play [[Urborg, Tomb of Yawgmoth]] AFTER the moon is already down? urborg has the later timestamp so shouldn't it make everything a Swamp too? my friend says no",
+      "expected_answer": "Your friend is right. Both effects are layer 4 type-changing effects (613.1d). Urborg's effect depends on Blood Moon's (613.8a): applying Blood Moon makes Urborg a Mountain and strips its rules-text ability (305.7), which removes the existence of Urborg's effect. When a dependency exists it overrides timestamps (613.8), so Blood Moon applies first no matter which entered later (613.8b). Urborg is just a Mountain with '{T}: Add {R}' and nothing becomes a Swamp. (Any actual basic Swamps you control are still Swamps because Blood Moon only affects nonbasic lands.)",
+      "expected_source": "CR",
+      "expected_rule_ids": [
+        "613.8",
+        "613.8a"
+      ],
+      "supporting_rule_ids": [
+        "613.8b",
+        "613.1d",
+        "305.7"
+      ],
+      "supporting_cited": [
+        "613.8b",
+        "613.1d",
+        "305.7"
+      ],
+      "outcome": {
+        "kind": "verdict",
+        "answer": "Your friend is right: nothing becomes a Swamp, even if **Urborg, Tomb of Yawgmoth** arrives after **Blood Moon**. Urborg is just a legendary Mountain with \"{T}: Add {R}\".\n\nBoth effects change land types, so both apply in layer 4 (`613.1d`). Timestamps are the usual tiebreaker within a layer, but a dependency overrides them (`613.8`). Urborg's effect depends on Blood Moon's, because applying Blood Moon changes whether Urborg's effect exists at all (`613.8a`). Urborg is a nonbasic land, so Blood Moon sets its subtype to Mountain, and it loses all abilities generated from its rules text (`305.7`), including \"Each land is a Swamp in addition to its other land types.\"\n\nBlood Moon doesn't depend on Urborg in return: making lands Swamps doesn't make them basic or change what Blood Moon does to them. So Blood Moon applies first, and Urborg's ability is gone before it could apply. The order you played them in doesn't matter.\n\nIf Blood Moon leaves the battlefield, Urborg gets its ability back and every land is a Swamp again.",
+        "confidence": "high",
+        "citations": [
+          "rule 613.8: \"If a dependency exists, it will override the timestamp system.\"",
+          "rule 613.8a: \"applying the other would change the text or the existence of the first effect, what it applies to, or what it does to any of the things it applies to\"",
+          "rule 305.7: \"It loses all abilities generated from its rules text, its old land types, and any copiable effects affecting that land\"",
+          "rule 613.1d: \"Layer 4: Type-changing effects are applied.\"",
+          "ruling db6174d7-211d-4817-b8e4-8384594c83f9/aebb4d57471c5c28: \"it won't turn lands into Swamps, no matter in what order those effects started to apply.\"",
+          "oracle 94fac5fe-97d5-4c12-a80c-8efff9d853ae#0: \"Nonbasic lands are Mountains.\"",
+          "oracle db6174d7-211d-4817-b8e4-8384594c83f9#0: \"Each land is a Swamp in addition to its other land types.\""
+        ],
+        "category": "layers",
+        "source": "cr",
+        "cr_version": "20261106"
+      },
+      "cited_rule_ids": [
+        "613.8",
+        "613.8a",
+        "305.7",
+        "613.1d"
+      ],
+      "recall": {
+        "hit": [
+          "613.8",
+          "613.8a"
+        ],
+        "missed": []
+      },
+      "any_expected_cited": true,
+      "n_rule_cites": 4,
+      "n_ruling_cites": 1,
+      "n_oracle_cites": 2,
+      "n_legality_cites": 0,
+      "source_ok": true,
+      "correct_shape": true,
+      "elapsed_ms": 10638,
+      "calls": 2,
+      "stubs_dropped": 0,
+      "usd": 0.0862075,
+      "tokens": {
+        "input": 162,
+        "output": 1264,
+        "cache_read": 11959,
+        "cache_write": 11577,
+        "cold": true
+      },
+      "grade": {
+        "grader": "anthropic/claude-opus-5-5",
+        "claims": [
+          {
+            "claim": "Nothing becomes a Swamp, even if Urborg arrives after Blood Moon; the order doesn't matter.",
+            "support": "supported"
+          },
+          {
+            "claim": "Urborg is just a legendary Mountain with \"{T}: Add {R}\".",
+            "support": "unsupported"
+          },
+          {
+            "claim": "Both effects change land types, so both apply in layer 4.",
+            "support": "supported"
+          },
+          {
+            "claim": "A dependency overrides timestamps.",
+            "support": "supported"
+          },
+          {
+            "claim": "Urborg's effect depends on Blood Moon's because applying Blood Moon changes whether Urborg's effect exists.",
+            "support": "supported"
+          },
+          {
+            "claim": "Blood Moon makes Urborg a Mountain and it loses all abilities from its rules text, including its Swamp ability.",
+            "support": "supported"
+          },
+          {
+            "claim": "Blood Moon doesn't depend on Urborg in return, so Blood Moon applies first.",
+            "support": "unsupported"
+          },
+          {
+            "claim": "If Blood Moon leaves the battlefield, Urborg gets its ability back and every land is a Swamp again.",
+            "support": "unsupported"
+          }
+        ],
+        "grounding_reason": "The quoted Scryfall ruling states directly that Urborg won't turn lands into Swamps no matter the order the effects started. The cited dependency and 305.7 quotes also lay out the mechanism, so the ruling follows from the quotes.",
+        "grounding": "follows",
+        "agreement_reason": "The answer agrees with the reference: the friend is right, nothing becomes a Swamp, and dependency overrides timestamp.",
+        "agreement": "agrees",
+        "wrong_remarks": [],
+        "usd": 0.0193762,
+        "reference": "Your friend is right. Both effects are layer 4 type-changing effects (613.1d). Urborg's effect depends on Blood Moon's (613.8a): applying Blood Moon makes Urborg a Mountain and strips its rules-text ability (305.7), which removes the existence of Urborg's effect. When a dependency exists it overrides timestamps (613.8), so Blood Moon applies first no matter which entered later (613.8b). Urborg is just a Mountain with '{T}: Add {R}' and nothing becomes a Swamp. (Any actual basic Swamps you control are still Swamps because Blood Moon only affects nonbasic lands.)"
+      }
+    },
+    {
+      "id": "layers-clone-goyf-copiable-values",
+      "question": "my goyf has two +1/+1 counters on it and I just giant growthed it. opponent [[Clone]]s it. is their clone a huge goyf too or just a regular one? and does the clone even know how big a goyf should be since the p/t is */*+1",
+      "expected_answer": "Just a regular Tarmogoyf. A copy acquires only the copiable values of the original (707.2): name, mana cost, types, rules text, printed P/T, etc. Counters, Giant Growth's +3/+3, and other non-copy effects are not copiable values, so the Clone gets none of them. The Clone does copy Tarmogoyf's rules text, and therefore its characteristic-defining ability (707.2a), so the Clone's own P/T is */*+1 computed from card types in graveyards (applied in layer 7a, 613.4a). The copy effect itself is applied in layer 1a (613.2a); your goyf's counters and pump are layer 7c (613.4c) and stay on your goyf only.",
+      "expected_source": "CR",
+      "expected_rule_ids": [
+        "707.2",
+        "707.2a"
+      ],
+      "supporting_rule_ids": [
+        "613.2a",
+        "613.4a",
+        "613.4c"
+      ],
+      "supporting_cited": [
+        "613.4a"
+      ],
+      "outcome": {
+        "kind": "verdict",
+        "answer": "The clone is just a regular goyf: it gets neither the two +1/+1 counters nor the +3/+3 from **Giant Growth**. It does know how big to be, though, because it copies **Tarmogoyf**'s ability and counts graveyards for itself.\n\n**Clone** takes only copiable values, which are essentially what's printed on the card. Counters and effects like Giant Growth's aren't part of that (`707.2`).\n\nThe */*+1 isn't copied as a locked-in number. The clone gets the rules text \"Tarmogoyf's power is equal to the number of card types among cards in all graveyards and its toughness is equal to that number plus 1\" (`707.2a`), and that ability sets its size in layer 7a (`613.4a`). It keeps updating as graveyards change, just like yours.\n\nFor example, with three card types in graveyards (counting the instant from Giant Growth once it's there), the clone is 3/4. Yours is 8/9 this turn: 3/4, plus 2 from counters, plus 3 from Giant Growth. After the turn ends, yours drops to 5/6 and the clone stays 3/4, if the graveyards haven't changed.",
+        "confidence": "high",
+        "citations": [
+          "rule 707.2: \"Other effects (including type-changing and text-changing effects), status, counters, and stickers are not copied.\"",
+          "rule 707.2a: \"A copy acquires the abilities of the object it’s copying because those values are derived from its rules text.\"",
+          "rule 613.4a: \"Effects from characteristic-defining abilities that define power and/or toughness are applied.\"",
+          "oracle 45900b2f-f6a9-4c42-9642-008f3c1cf6dd#0: \"Tarmogoyf's power is equal to the number of card types among cards in all graveyards and its toughness is equal to that number plus 1.\""
+        ],
+        "category": "copying",
+        "source": "cr",
+        "cr_version": "20261106"
+      },
+      "cited_rule_ids": [
+        "707.2",
+        "707.2a",
+        "613.4a"
+      ],
+      "recall": {
+        "hit": [
+          "707.2",
+          "707.2a"
+        ],
+        "missed": []
+      },
+      "any_expected_cited": true,
+      "n_rule_cites": 3,
+      "n_ruling_cites": 0,
+      "n_oracle_cites": 1,
+      "n_legality_cites": 0,
+      "source_ok": true,
+      "correct_shape": true,
+      "elapsed_ms": 7733,
+      "calls": 2,
+      "stubs_dropped": 0,
+      "usd": 0.08278370000000002,
+      "tokens": {
+        "input": 182,
+        "output": 848,
+        "cache_read": 11959,
+        "cache_write": 12540,
+        "cold": true
+      },
+      "grade": {
+        "grader": "anthropic/claude-opus-5-5",
+        "claims": [
+          {
+            "claim": "The clone gets neither the two +1/+1 counters nor the +3/+3 from Giant Growth.",
+            "support": "supported"
+          },
+          {
+            "claim": "Clone takes only copiable values, which are essentially what's printed on the card.",
+            "support": "unsupported"
+          },
+          {
+            "claim": "The clone copies Tarmogoyf's ability and counts graveyards for itself.",
+            "support": "supported"
+          },
+          {
+            "claim": "That ability sets its size in layer 7a.",
+            "support": "unsupported"
+          },
+          {
+            "claim": "The clone's size keeps updating as graveyards change.",
+            "support": "supported"
+          },
+          {
+            "claim": "With three card types in graveyards the clone is 3/4.",
+            "support": "supported"
+          },
+          {
+            "claim": "Your goyf is 8/9 this turn: 3/4 plus 2 from counters plus 3 from Giant Growth.",
+            "support": "supported"
+          },
+          {
+            "claim": "After the turn ends, yours drops to 5/6 and the clone stays 3/4.",
+            "support": "unsupported"
+          }
+        ],
+        "grounding_reason": "Rule 707.2 says counters and other effects are not copied, and 707.2a says a copy acquires abilities. With Tarmogoyf's quoted Oracle text, these give both points of the ruling. The unquoted points, that Tarmogoyf's ability is a characteristic-defining ability and that Giant Growth lasts until end of turn, are side claims.",
+        "grounding": "follows",
+        "agreement_reason": "Like the reference, the answer says the Clone is a plain Tarmogoyf without the counters or the pump, and that it computes its own */*+1 from graveyards.",
+        "agreement": "agrees",
+        "wrong_remarks": [],
+        "usd": 0.021532199999999998,
+        "reference": "Just a regular Tarmogoyf. A copy acquires only the copiable values of the original (707.2): name, mana cost, types, rules text, printed P/T, etc. Counters, Giant Growth's +3/+3, and other non-copy effects are not copiable values, so the Clone gets none of them. The Clone does copy Tarmogoyf's rules text, and therefore its characteristic-defining ability (707.2a), so the Clone's own P/T is */*+1 computed from card types in graveyards (applied in layer 7a, 613.4a). The copy effect itself is applied in layer 1a (613.2a); your goyf's counters and pump are layer 7c (613.4c) and stay on your goyf only."
+      }
+    },
+    {
+      "id": "layers-humility-opalescence",
+      "question": "ok classic one. I have [[Humility]] out and my opponent drops [[Opalescence]]. what are Humility and Opalescence now?? are all my creatures still 1/1? does the answer change if Opalescence was out first?",
+      "expected_answer": "Walk the layers. Opalescence reads 'each OTHER non-Aura enchantment', so it never affects itself: Opalescence stays a noncreature enchantment and keeps its ability in every scenario. Layer 4 (613.1d): Opalescence makes Humility a 'creature' enchantment. Layer 6 (613.1f): Humility removes all abilities from every creature, including itself; per 613.6 an effect that has started applying keeps applying in later layers even though its source ability is gone. Layer 7b (613.4b): Humility's 'base P/T 1/1' and Opalescence's 'base P/T equal to mana value' both set Humility's P/T. Neither depends on the other under 613.8a (applying one doesn't change the text, existence, or targets of the other), so timestamp order decides (613.7). If Opalescence has the later timestamp: Humility is a 4/4 creature with no abilities. If Humility has the later timestamp: Humility is a 1/1 creature with no abilities. Either way every ordinary creature is a 1/1 with no abilities, and Opalescence is an unaffected noncreature enchantment. Any other non-Aura enchantment Opalescence animates follows Humility itself: its base power and toughness are its mana value when Opalescence is later, and 1/1 when Humility is.",
+      "expected_source": "CR",
+      "expected_rule_ids": [
+        "613.6",
+        "613.4b",
+        "613.7"
+      ],
+      "supporting_rule_ids": [
+        "613.1d",
+        "613.1f",
+        "613.8a"
+      ],
+      "supporting_cited": [
+        "613.1d",
+        "613.1f"
+      ],
+      "outcome": {
+        "kind": "verdict",
+        "answer": "With **Humility** out first and **Opalescence** entering second, Humility is a 4/4 enchantment creature with no abilities. Opalescence is just a noncreature enchantment that keeps its ability, since it only affects \"Each other non-Aura enchantment\". Your ordinary creatures are still 1/1 with no abilities.\n\nGoing through the layers:\n- **Layer 4** (`613.1d`): Opalescence makes Humility a creature that is still an enchantment.\n- **Layer 6** (`613.1f`): Humility removes all abilities from all creatures, including itself. Its effect has already started applying, so it carries on into layer 7b even though the ability is gone (`613.6`).\n- **Layer 7b** (`613.4b`): both effects set base power and toughness, so they apply in timestamp order (`613.7`). Humility makes itself 1/1, then the later Opalescence makes it 4/4, its mana value.\n\nOpalescence's effect never touches your regular creatures, so nothing overrides Humility's 1/1 for them. Any other non-Aura enchantments would also be creatures with no abilities, with power and toughness equal to their mana value.\n\n**If Opalescence was out first:** yes, one thing changes. In layer 7b Opalescence applies first (4/4) and Humility applies last, so Humility is a 1/1 with no abilities. Other animated enchantments would be 1/1 too. Opalescence is still a noncreature enchantment, and your ordinary creatures are still 1/1 with no abilities. +1/+1 counters and similar modifiers apply afterwards in layer 7c (`613.4c`), so they still add to these numbers.",
+        "confidence": "high",
+        "citations": [
+          "rule 613.6: \"it will continue to be applied to the same set of objects in each other applicable layer and/or sublayer, even if the ability generating the effect is removed during this process.\"",
+          "rule 613.7: \"An effect with an earlier timestamp is applied before an effect with a later timestamp.\"",
+          "rule 613.4b: \"Effects that set power and/or toughness to a specific number or value are applied.\"",
+          "rule 613.4c: \"Effects and counters that modify power and/or toughness\"",
+          "rule 613.1d: \"Type-changing effects are applied.\"",
+          "rule 613.1f: \"Ability-adding effects, keyword counters, ability-removing effects\"",
+          "oracle 59489b46-9d02-4f3c-bcd0-884e7605e9a5#0: \"Each other non-Aura enchantment is a creature in addition to its other types\"",
+          "ruling ed7bdb3e-5c51-4547-9266-76a791e0b2b0/18649cad787b2eba: \"Humility becomes 4/4 and Worship becomes 4/4 (Opalescence).\""
+        ],
+        "category": "layers",
+        "source": "cr",
+        "cr_version": "20261106"
+      },
+      "cited_rule_ids": [
+        "613.6",
+        "613.7",
+        "613.4b",
+        "613.4c",
+        "613.1d",
+        "613.1f"
+      ],
+      "recall": {
+        "hit": [
+          "613.6",
+          "613.4b",
+          "613.7"
+        ],
+        "missed": []
+      },
+      "any_expected_cited": true,
+      "n_rule_cites": 6,
+      "n_ruling_cites": 1,
+      "n_oracle_cites": 1,
+      "n_legality_cites": 0,
+      "source_ok": true,
+      "correct_shape": true,
+      "elapsed_ms": 10631,
+      "calls": 2,
+      "stubs_dropped": 0,
+      "usd": 0.09197386,
+      "tokens": {
+        "input": 166,
+        "output": 1238,
+        "cache_read": 11959,
+        "cache_write": 12831,
+        "cold": true
+      },
+      "grade": {
+        "grader": "anthropic/claude-opus-5-5",
+        "claims": [
+          {
+            "claim": "With Opalescence entering second, Humility is a 4/4 enchantment creature",
+            "support": "supported"
+          },
+          {
+            "claim": "Humility has no abilities",
+            "support": "unsupported"
+          },
+          {
+            "claim": "Opalescence is a noncreature enchantment that keeps its ability, since it only affects \"Each other non-Aura enchantment\"",
+            "support": "supported"
+          },
+          {
+            "claim": "Your ordinary creatures are still 1/1 with no abilities",
+            "support": "unsupported"
+          },
+          {
+            "claim": "Layer 4: Opalescence makes Humility a creature that is still an enchantment",
+            "support": "supported"
+          },
+          {
+            "claim": "Layer 6: Humility removes all abilities from all creatures, including itself",
+            "support": "unsupported"
+          },
+          {
+            "claim": "Humility's effect carries on into layer 7b even though the ability is gone (613.6)",
+            "support": "supported"
+          },
+          {
+            "claim": "Both effects set base P/T in layer 7b and apply in timestamp order",
+            "support": "unsupported"
+          },
+          {
+            "claim": "Other non-Aura enchantments would be creatures with no abilities and P/T equal to their mana value when Opalescence is later",
+            "support": "unsupported"
+          },
+          {
+            "claim": "If Opalescence was out first, Humility is a 1/1 with no abilities and other animated enchantments are 1/1",
+            "support": "unsupported"
+          },
+          {
+            "claim": "+1/+1 counters and similar modifiers apply afterwards in layer 7c",
+            "support": "supported"
+          }
+        ],
+        "grounding_reason": "The layer and timestamp rules and the Opalescence ruling (4/4) are quoted. But neither Humility's Oracle text (lose all abilities, base 1/1) nor Opalescence's P/T-setting clause is quoted. The 1/1 outcomes and the Opalescence-first scenario rest on those uncited texts.",
+        "grounding": "gap",
+        "agreement_reason": "The answer matches the reference in both timestamp orders: Humility is 4/4 or 1/1 with no abilities, Opalescence is unaffected, and ordinary creatures are 1/1. Its treatment of other animated enchantments also matches.",
+        "agreement": "agrees",
+        "wrong_remarks": [],
+        "usd": 0.0323762,
+        "reference": "Walk the layers. Opalescence reads 'each OTHER non-Aura enchantment', so it never affects itself: Opalescence stays a noncreature enchantment and keeps its ability in every scenario. Layer 4 (613.1d): Opalescence makes Humility a 'creature' enchantment. Layer 6 (613.1f): Humility removes all abilities from every creature, including itself; per 613.6 an effect that has started applying keeps applying in later layers even though its source ability is gone. Layer 7b (613.4b): Humility's 'base P/T 1/1' and Opalescence's 'base P/T equal to mana value' both set Humility's P/T. Neither depends on the other under 613.8a (applying one doesn't change the text, existence, or targets of the other), so timestamp order decides (613.7). If Opalescence has the later timestamp: Humility is a 4/4 creature with no abilities. If Humility has the later timestamp: Humility is a 1/1 creature with no abilities. Either way every ordinary creature is a 1/1 with no abilities, and Opalescence is an unaffected noncreature enchantment. Any other non-Aura enchantment Opalescence animates follows Humility itself: its base power and toughness are its mana value when Opalescence is later, and 1/1 when Humility is."
+      }
+    },
+    {
+      "id": "faces-001",
+      "question": "quick one: if I have [[Valki, God of Lies]] in hand can I just cast the Tibalt side for 7? and while it's in my library/graveyard does it count as a planeswalker card for stuff like Vraska's Contempt / Kaya's Ghostform?",
+      "expected_answer": "Yes. Valki // Tibalt is a modal double-faced card: when you cast it you choose which face you're casting before it goes on the stack, and only that face is evaluated (712.8b, 712.8c), so you can cast Tibalt, Cosmic Impostor for {5}{B}{R} straight from your hand. Once chosen, the spell/permanent has only that face's characteristics (712.6e). But anywhere other than the stack or battlefield (hand, library, graveyard, exile) an MDFC has only its front face's characteristics (712.6a), so it is a legendary creature card named Valki, God of Lies there — never a planeswalker card.",
+      "expected_source": "CR",
+      "expected_rule_ids": [
+        "712.8b",
+        "712.6a"
+      ],
+      "supporting_rule_ids": [
+        "712.8c",
+        "712.6e"
+      ],
+      "supporting_cited": [
+        "712.8c"
+      ],
+      "outcome": {
+        "kind": "verdict",
+        "answer": "Yes, you can cast **Tibalt, Cosmic Impostor** from your hand by paying his own cost, {5}{B}{R}. Valki is a modal double-faced card, so you choose which face you're casting before it goes on the stack (`712.8b`), and only that face is checked for whether you can cast it (`712.8c`). Normal planeswalker timing applies: your main phase with an empty stack (`306.1`).\n\nNo, in your library or graveyard it isn't a planeswalker card. Anywhere other than the battlefield or stack, it has only its front face's characteristics (`712.6a`), so it's just Valki, a legendary creature card with mana value 2.\n\nThat doesn't matter for the two cards you named, though, since both care about permanents on the battlefield, not cards in a library or graveyard:\n- **Vraska's Contempt** says \"Exile target creature or planeswalker.\" It can hit either face on the battlefield: Valki as a creature, Tibalt as a planeswalker.\n- **Kaya's Ghostform** has \"Enchant creature or planeswalker you control\", so it can also go on either one. But if enchanted Tibalt dies or is exiled, the card returns front face up as **Valki**, not Tibalt (`712.11`).",
+        "confidence": "high",
+        "citations": [
+          "rule 712.8b: \"chooses which face they are casting before putting it onto the stack.\"",
+          "rule 712.8c: \"Only the face that will be face up on the stack is evaluated to determine if it can be cast.\"",
+          "rule 306.1: \"A player who has priority may cast a planeswalker card from their hand during a main phase of their turn when the stack is empty.\"",
+          "rule 712.6a: \"in a zone other than the battlefield or stack, it has only the characteristics of its front face.\"",
+          "rule 712.11: \"A double-faced card put onto the battlefield from a zone other than the stack enters the battlefield with its front face up by default.\"",
+          "oracle 38ddbe0b-07ef-4cdf-ad6c-cd8b8ba6d206#0: \"Exile target creature or planeswalker.\"",
+          "oracle b15c6203-6311-44eb-916d-a4c271960c74#0: \"Enchant creature or planeswalker you control\""
+        ],
+        "category": "multi_faced_cards",
+        "source": "cr",
+        "cr_version": "20261106"
+      },
+      "cited_rule_ids": [
+        "712.8b",
+        "712.8c",
+        "306.1",
+        "712.6a",
+        "712.11"
+      ],
+      "recall": {
+        "hit": [
+          "712.8b",
+          "712.6a"
+        ],
+        "missed": []
+      },
+      "any_expected_cited": true,
+      "n_rule_cites": 5,
+      "n_ruling_cites": 0,
+      "n_oracle_cites": 2,
+      "n_legality_cites": 0,
+      "source_ok": true,
+      "correct_shape": true,
+      "elapsed_ms": 10099,
+      "calls": 2,
+      "stubs_dropped": 0,
+      "usd": 0.10632152,
+      "tokens": {
+        "input": 194,
+        "output": 1258,
+        "cache_read": 11959,
+        "cache_write": 15598,
+        "cold": true
+      },
+      "grade": {
+        "grader": "anthropic/claude-opus-5-5",
+        "claims": [
+          {
+            "claim": "You can cast Tibalt, Cosmic Impostor from hand by paying his own cost, {5}{B}{R}.",
+            "support": "supported"
+          },
+          {
+            "claim": "For a modal double-faced card you choose which face you're casting before it goes on the stack.",
+            "support": "supported"
+          },
+          {
+            "claim": "Only the face being cast is checked for whether you can cast it.",
+            "support": "supported"
+          },
+          {
+            "claim": "Normal planeswalker timing applies: your main phase with an empty stack.",
+            "support": "supported"
+          },
+          {
+            "claim": "Anywhere other than the battlefield or stack it has only its front face's characteristics, so in library or graveyard it is not a planeswalker card.",
+            "support": "supported"
+          },
+          {
+            "claim": "In those zones it's just Valki, a legendary creature card with mana value 2.",
+            "support": "supported"
+          },
+          {
+            "claim": "Vraska's Contempt can exile either face on the battlefield: Valki as a creature, Tibalt as a planeswalker.",
+            "support": "supported"
+          },
+          {
+            "claim": "Kaya's Ghostform can enchant either face.",
+            "support": "supported"
+          },
+          {
+            "claim": "If enchanted Tibalt dies or is exiled, Kaya's Ghostform returns the card front face up as Valki.",
+            "support": "unsupported"
+          }
+        ],
+        "grounding_reason": "Casting either face follows from 712.8b/c. The card being non-planeswalker outside the stack and battlefield follows from 712.6a, given the front face's type line. Tibalt's cost counts as a given mana cost.",
+        "grounding": "follows",
+        "agreement_reason": "The answer matches the reference on both points: Tibalt can be cast for {5}{B}{R}, and the card is never a planeswalker card in library or graveyard.",
+        "agreement": "agrees",
+        "wrong_remarks": [],
+        "usd": 0.0253282,
+        "reference": "Yes. Valki // Tibalt is a modal double-faced card: when you cast it you choose which face you're casting before it goes on the stack, and only that face is evaluated (712.8b, 712.8c), so you can cast Tibalt, Cosmic Impostor for {5}{B}{R} straight from your hand. Once chosen, the spell/permanent has only that face's characteristics (712.6e). But anywhere other than the stack or battlefield (hand, library, graveyard, exile) an MDFC has only its front face's characteristics (712.6a), so it is a legendary creature card named Valki, God of Lies there — never a planeswalker card."
+      }
+    },
+    {
+      "id": "faces-002",
+      "question": "cast Stomp off my bonecrusher giant, it resolved and went to exile. my opp says I can only cast the creature half from exile now, not Stomp again, is that right? also can they counter Stomp with a 'counter target creature spell' effect since the card is a creature?",
+      "expected_answer": "Your opponent is right. When an Adventure spell resolves it is exiled instead of going to the graveyard, and you may cast the card from exile — but only as the creature (Bonecrusher Giant), not as Stomp again (716.3d). And no, Stomp can't be hit by 'counter target creature spell': while on the stack as an Adventure the spell has only its alternative characteristics (716.3a, 716.3b), so it is a red instant, not a creature spell. Everywhere else, including exile, the card is just the creature card Bonecrusher Giant (716.4).",
+      "expected_source": "CR",
+      "expected_rule_ids": [
+        "716.3d",
+        "716.3b"
+      ],
+      "supporting_rule_ids": [
+        "716.3a",
+        "716.4"
+      ],
+      "supporting_cited": [],
+      "outcome": {
+        "kind": "verdict",
+        "answer": "Your opponent is right on the first point: once Stomp resolves and the card is exiled, you can cast only **Bonecrusher Giant** from there, not Stomp again. Per `716.3d`, you may play the card for as long as it remains exiled, but \"It can’t be cast as an Adventure this way\" (a separate effect that lets you cast it could allow that). Normal creature timing still applies, so usually that means your main phase with an empty stack.\n\nNo on the second point: a \"counter target creature spell\" effect can't target Stomp. While it's on the stack as an Adventure, the spell has only its alternative characteristics (`716.3b`), so it's an Instant — Adventure and not a creature spell. The card being a creature card in other zones doesn't matter.\n\nWhen you later cast Bonecrusher Giant from exile, that is a creature spell, so the same effect could counter it then. Also, if Stomp itself is countered by something that can target it, it doesn't resolve, so it isn't exiled this way and you don't get to cast the Giant later.",
+        "confidence": "high",
+        "citations": [
+          "rule 716.3d: \"For as long as that card remains exiled, that player may play it. It can’t be cast as an Adventure this way\"",
+          "rule 716.3b: \"While on the stack as an Adventure, the spell has only its alternative characteristics.\"",
+          "ruling d6d72f5f-8f5d-4180-b514-f22ff5482902/e5d61736cf47758e: \"Normally, you'll be able to cast it only during your main phase while the stack is empty.\"",
+          "ruling d6d72f5f-8f5d-4180-b514-f22ff5482902/9f9546560bbab6ce: \"that card won't be exiled and the spell's controller won't be able to cast it as a permanent later.\""
+        ],
+        "category": "multi_faced_cards",
+        "source": "cr",
+        "cr_version": "20261106"
+      },
+      "cited_rule_ids": [
+        "716.3d",
+        "716.3b"
+      ],
+      "recall": {
+        "hit": [
+          "716.3d",
+          "716.3b"
+        ],
+        "missed": []
+      },
+      "any_expected_cited": true,
+      "n_rule_cites": 2,
+      "n_ruling_cites": 2,
+      "n_oracle_cites": 0,
+      "n_legality_cites": 0,
+      "source_ok": true,
+      "correct_shape": true,
+      "elapsed_ms": 7546,
+      "calls": 2,
+      "stubs_dropped": 0,
+      "usd": 0.07944846,
+      "tokens": {
+        "input": 192,
+        "output": 843,
+        "cache_read": 11959,
+        "cache_write": 11885,
+        "cold": true
+      },
+      "grade": {
+        "grader": "anthropic/claude-opus-5-5",
+        "claims": [
+          {
+            "claim": "Once Stomp resolves and the card is exiled, you can cast only Bonecrusher Giant from there, not Stomp again.",
+            "support": "supported"
+          },
+          {
+            "claim": "A separate effect that lets you cast it could allow casting it as an Adventure.",
+            "support": "unsupported"
+          },
+          {
+            "claim": "Normal creature timing applies, so usually you can cast it only in your main phase with an empty stack.",
+            "support": "supported"
+          },
+          {
+            "claim": "While on the stack as an Adventure, the spell has only its alternative characteristics, so it is an Instant — Adventure and not a creature spell.",
+            "support": "supported"
+          },
+          {
+            "claim": "A 'counter target creature spell' effect can't target Stomp; the card being a creature card in other zones doesn't matter.",
+            "support": "supported"
+          },
+          {
+            "claim": "When you later cast Bonecrusher Giant from exile, it is a creature spell and such an effect could counter it.",
+            "support": "supported"
+          },
+          {
+            "claim": "If Stomp is countered, it isn't exiled this way and you don't get to cast the Giant later.",
+            "support": "supported"
+          }
+        ],
+        "grounding_reason": "716.3d's quoted text directly bars casting it as an Adventure from exile. 716.3b gives the spell only its alternative characteristics, and with Stomp's type line taken as given, it is not a creature spell.",
+        "grounding": "follows",
+        "agreement_reason": "Both points match the reference: only the creature can be cast from exile, and Stomp can't be countered by a creature-spell counter.",
+        "agreement": "agrees",
+        "wrong_remarks": [],
+        "usd": 0.0223882,
+        "reference": "Your opponent is right. When an Adventure spell resolves it is exiled instead of going to the graveyard, and you may cast the card from exile — but only as the creature (Bonecrusher Giant), not as Stomp again (716.3d). And no, Stomp can't be hit by 'counter target creature spell': while on the stack as an Adventure the spell has only its alternative characteristics (716.3a, 716.3b), so it is a red instant, not a creature spell. Everywhere else, including exile, the card is just the creature card Bonecrusher Giant (716.4)."
+      }
+    },
+    {
+      "id": "faces-003",
+      "question": "melded my Bruna and Gisela into Brisela and then it got Path to Exiled. does that count as one creature leaving or two for my [[Blood Artist]] type triggers, and do I get one Plains or two off Path?",
+      "expected_answer": "Blood Artist does not trigger at all here: Path to Exile exiles Brisela, and Blood Artist\ntriggers on a creature dying, which means being put into a graveyard from the battlefield\n(700.4). Exile is not dying. If Brisela instead died (say, to a Wrath of God), Blood Artist\nwould trigger exactly once: one permanent left the battlefield, even though the melded\npermanent is a single object represented by two cards (713.8, 701.42a). A trigger reading\n\"whenever a card is put into a graveyard\" would see two cards (713.8e). Either way, the\nsearch happens once and Bruna and Gisela both go to exile. It is Brisela's controller who\nsearches, not the player who cast Path to Exile (\"Its controller may search their library\nfor a basic land card\"), and any basic land will do, not only a Plains.",
+      "expected_source": "CR",
+      "expected_rule_ids": [
+        "700.4",
+        "713.8e"
+      ],
+      "supporting_rule_ids": [
+        "713.8",
+        "701.42a",
+        "713.1a"
+      ],
+      "supporting_cited": [
+        "713.8",
+        "701.42a",
+        "713.1a"
+      ],
+      "outcome": {
+        "kind": "verdict",
+        "answer": "One creature left the battlefield, and you get one basic land at most. **Blood Artist** itself doesn't trigger at all here, because Brisela was exiled and didn't die.\n\n**Triggers:** A melded permanent is a single object represented by two cards (`701.42a`). When it leaves, \"one permanent leaves the battlefield and two cards are put into the appropriate zone\" (`713.8`). So an ability that triggers whenever a creature leaves the battlefield would trigger once. Blood Artist only looks for \"dies\", which means going to the graveyard from the battlefield. If Brisela had died instead, Blood Artist would trigger once, not twice. Only abilities that count *cards* moving would see two, such as \"whenever a card is put into a graveyard from anywhere\" when Brisela dies.\n\n**Path to Exile:** It exiles one target creature, and \"Its controller may search their library for a basic land card\". That is one search for one basic land, put onto the battlefield tapped, however many cards represented the creature. It can be any basic, not just a Plains, and you may decline to search.\n\nBoth Bruna and Gisela end up in exile as separate cards.",
+        "confidence": "high",
+        "citations": [
+          "rule 713.8: \"If a melded permanent leaves the battlefield, one permanent leaves the battlefield and two cards are put into the appropriate zone.\"",
+          "rule 713.8: \"An ability that triggers “whenever a creature dies” triggers once.\"",
+          "rule 701.42a: \"The resulting permanent is a single object represented by two cards.\"",
+          "oracle 310f141c-7f37-4729-aed6-dd9c09db448d#0: \"Whenever this creature or another creature dies, target player loses 1 life and you gain 1 life.\"",
+          "oracle d683d985-9888-4d21-8b5f-69e69ce4a03b#0: \"Its controller may search their library for a basic land card, put that card onto the battlefield tapped, then shuffle.\""
+        ],
+        "category": "multi_faced_cards",
+        "source": "cr",
+        "cr_version": "20261106"
+      },
+      "cited_rule_ids": [
+        "713.8",
+        "701.42a"
+      ],
+      "recall": {
+        "hit": [
+          "713.8e"
+        ],
+        "missed": [
+          "700.4"
+        ]
+      },
+      "any_expected_cited": true,
+      "n_rule_cites": 3,
+      "n_ruling_cites": 0,
+      "n_oracle_cites": 2,
+      "n_legality_cites": 0,
+      "source_ok": true,
+      "correct_shape": true,
+      "elapsed_ms": 9647,
+      "calls": 2,
+      "stubs_dropped": 0,
+      "usd": 0.09291774,
+      "tokens": {
+        "input": 162,
+        "output": 1154,
+        "cache_read": 11959,
+        "cache_write": 13359,
+        "cold": true
+      },
+      "grade": {
+        "grader": "anthropic/claude-opus-5-5",
+        "claims": [
+          {
+            "claim": "One creature left the battlefield.",
+            "support": "supported"
+          },
+          {
+            "claim": "Blood Artist doesn't trigger at all because Brisela was exiled and didn't die.",
+            "support": "unsupported"
+          },
+          {
+            "claim": "A melded permanent is a single object represented by two cards.",
+            "support": "supported"
+          },
+          {
+            "claim": "An ability that triggers whenever a creature leaves the battlefield would trigger once.",
+            "support": "supported"
+          },
+          {
+            "claim": "'Dies' means going to the graveyard from the battlefield.",
+            "support": "unsupported"
+          },
+          {
+            "claim": "If Brisela had died instead, Blood Artist would trigger once, not twice.",
+            "support": "supported"
+          },
+          {
+            "claim": "Abilities that count cards moving, such as 'whenever a card is put into a graveyard from anywhere', would see two.",
+            "support": "supported"
+          },
+          {
+            "claim": "Path gives one search for one basic land, put onto the battlefield tapped.",
+            "support": "supported"
+          },
+          {
+            "claim": "It can be any basic, not just a Plains, and you may decline to search.",
+            "support": "supported"
+          },
+          {
+            "claim": "Both Bruna and Gisela end up in exile as separate cards.",
+            "support": "supported"
+          }
+        ],
+        "grounding_reason": "The one-permanent and one-search points follow from the quotes. However, the key ruling that Blood Artist doesn't trigger rests on the definition of 'dies' as being put into a graveyard from the battlefield (700.4), which is not quoted.",
+        "grounding": "gap",
+        "agreement_reason": "The answer matches the reference on every point. Blood Artist doesn't trigger, it would trigger once if Brisela died, card-counting triggers see two cards, there is one search for any basic land, and both cards go to exile.",
+        "agreement": "agrees",
+        "wrong_remarks": [],
+        "usd": 0.024140199999999997,
+        "reference": "Blood Artist does not trigger at all here: Path to Exile exiles Brisela, and Blood Artist\ntriggers on a creature dying, which means being put into a graveyard from the battlefield\n(700.4). Exile is not dying. If Brisela instead died (say, to a Wrath of God), Blood Artist\nwould trigger exactly once: one permanent left the battlefield, even though the melded\npermanent is a single object represented by two cards (713.8, 701.42a). A trigger reading\n\"whenever a card is put into a graveyard\" would see two cards (713.8e). Either way, the\nsearch happens once and Bruna and Gisela both go to exile. It is Brisela's controller who\nsearches, not the player who cast Path to Exile (\"Its controller may search their library\nfor a basic land card\"), and any basic land will do, not only a Plains."
+      }
+    },
+    {
+      "id": "faces-004",
+      "question": "old school question. my Waylay (Urza's Saga printing) says 'at end of turn, remove them from the game'. so I cast it during my opponent's end step, the knights survive since the end step already started, and I get to swing with them on my turn right? classic waylay trick",
+      "expected_answer": "No — that trick was closed by errata. The printed text is not what the card does; you always use the current Oracle wording (108.1), which is 'Create three 2/2 white Knight creature tokens. Exile them at the beginning of the next cleanup step.' If you cast Waylay in your opponent's end step, the Knights are exiled at that same turn's cleanup step: the game checks for triggered abilities waiting during cleanup, puts the 'beginning of the next cleanup step' trigger on the stack, and then players get priority and another cleanup step follows (514.3a). You never get to attack with them. (Casting it during your opponent's declare-attackers step to get surprise blockers still works.)",
+      "expected_source": "CR",
+      "expected_rule_ids": [
+        "108.1",
+        "514.3a"
+      ],
+      "supporting_rule_ids": [],
+      "supporting_cited": [],
+      "outcome": {
+        "kind": "verdict",
+        "answer": "No, that trick no longer works. **Waylay**'s current Oracle text overrides your printed wording, and it now reads: \"Create three 2/2 white Knight creature tokens. Exile them at the beginning of the next cleanup step.\"\n\nIf you cast it during your opponent's end step, the next cleanup step is the one immediately following in that same turn. The delayed trigger is put on the stack there per `514.3a`, and the Knights are exiled before your turn begins, so they can't attack.\n\nYour reasoning is sound for cards that say \"at the beginning of the next end step\": per `513.2`, if that kind of trigger is created during the end step, it waits until the next turn's end step. Waylay just isn't worded that way.\n\nThe Knights can still be useful as surprise blockers if you cast it during your opponent's turn before blocks.\n\nThere is one narrow exception. If you get priority during a cleanup step (it normally doesn't happen, per `514.3`) and cast Waylay after that step has begun, its trigger waits for the next cleanup step. But `514.3a` creates another cleanup step that same turn, so the Knights are still exiled before your turn.",
+        "confidence": "high",
+        "citations": [
+          "oracle f0db78c7-09b5-4981-8ca8-6dbab597c5d9#0: \"Exile them at the beginning of the next cleanup step.\"",
+          "rule 514.3a: \"any triggered abilities are waiting to be put onto the stack (including those that trigger “at the beginning of the next cleanup step”)\"",
+          "rule 514.3a: \"Once the stack is empty and all players pass in succession, another cleanup step begins.\"",
+          "rule 514.3: \"Normally, no player receives priority during the cleanup step, so no spells can be cast and no abilities can be activated.\"",
+          "rule 513.2: \"if a delayed triggered ability that triggers “at the beginning of the next end step” is created during this step, that ability won’t trigger until the next turn’s end step.\""
+        ],
+        "category": "triggered_abilities",
+        "source": "cr",
+        "cr_version": "20261106"
+      },
+      "cited_rule_ids": [
+        "514.3a",
+        "514.3",
+        "513.2"
+      ],
+      "recall": {
+        "hit": [
+          "514.3a"
+        ],
+        "missed": [
+          "108.1"
+        ]
+      },
+      "any_expected_cited": true,
+      "n_rule_cites": 4,
+      "n_ruling_cites": 0,
+      "n_oracle_cites": 1,
+      "n_legality_cites": 0,
+      "source_ok": true,
+      "correct_shape": true,
+      "elapsed_ms": 7960,
+      "calls": 2,
+      "stubs_dropped": 0,
+      "usd": 0.04916458,
+      "tokens": {
+        "input": 186,
+        "output": 893,
+        "cache_read": 11959,
+        "cache_write": 5633,
+        "cold": true
+      },
+      "grade": {
+        "grader": "anthropic/claude-opus-5-5",
+        "claims": [
+          {
+            "claim": "Waylay's current Oracle text overrides the printed wording",
+            "support": "unsupported"
+          },
+          {
+            "claim": "Waylay's Oracle text says to exile the Knights at the beginning of the next cleanup step",
+            "support": "supported"
+          },
+          {
+            "claim": "If cast during the opponent's end step, the next cleanup step is the one immediately following in that same turn",
+            "support": "unsupported"
+          },
+          {
+            "claim": "The delayed trigger is put on the stack during that cleanup step per 514.3a",
+            "support": "supported"
+          },
+          {
+            "claim": "The Knights are exiled before your turn begins, so they can't attack",
+            "support": "supported"
+          },
+          {
+            "claim": "A trigger 'at the beginning of the next end step' created during the end step waits until the next turn's end step",
+            "support": "supported"
+          },
+          {
+            "claim": "The Knights can still be used as surprise blockers if cast during the opponent's turn before blocks",
+            "support": "unsupported"
+          },
+          {
+            "claim": "Normally no player gets priority during the cleanup step",
+            "support": "supported"
+          },
+          {
+            "claim": "If Waylay is cast during a cleanup step, another cleanup step follows that same turn per 514.3a, so the Knights are still exiled before your turn",
+            "support": "supported"
+          }
+        ],
+        "grounding_reason": "The ruling depends on Oracle text superseding the printed wording, and no quote states this (108.1 is not cited). It also assumes, without a quote, that the cleanup step comes after the end step in the same turn.",
+        "grounding": "gap",
+        "agreement_reason": "Like the reference, the answer says the printed wording is overridden, the Knights are exiled at that turn's cleanup step and cannot attack, and surprise blocks still work.",
+        "agreement": "agrees",
+        "wrong_remarks": [],
+        "usd": 0.0227842,
+        "reference": "No — that trick was closed by errata. The printed text is not what the card does; you always use the current Oracle wording (108.1), which is 'Create three 2/2 white Knight creature tokens. Exile them at the beginning of the next cleanup step.' If you cast Waylay in your opponent's end step, the Knights are exiled at that same turn's cleanup step: the game checks for triggered abilities waiting during cleanup, puts the 'beginning of the next cleanup step' trigger on the stack, and then players get priority and another cleanup step follows (514.3a). You never get to attack with them. (Casting it during your opponent's declare-attackers step to get surprise blockers still works.)"
+      }
+    },
+    {
+      "id": "faces-005",
+      "question": "my mirage LED says 'play this ability as an interrupt'. so it's a mana ability and I can crack it in the middle of casting Infernal Tutor to pay for it right? that way I still have tutor as the last card when I discard",
+      "expected_answer": "No. Ignore the printed 'interrupt' text and use the current Oracle wording (108.1): 'Discard your hand, Sacrifice this artifact: Add three mana of any one color. Activate only as an instant.' It is still a mana ability — the timing restriction doesn't change that (605.1) — but 'Activate only as an instant' means you may only activate it when you have priority (602.5e), so you can't activate it while paying for a spell the way 605.3a normally allows for mana abilities. The correct play is to cast Infernal Tutor with Tutor as the last card in hand, hold priority, then activate LED in response; when Tutor resolves you are hellbent and the mana is still floating.",
+      "expected_source": "CR",
+      "expected_rule_ids": [
+        "108.1",
+        "602.5e"
+      ],
+      "supporting_rule_ids": [
+        "605.1",
+        "605.3a"
+      ],
+      "supporting_cited": [
+        "605.1",
+        "605.3a"
+      ],
+      "outcome": {
+        "kind": "verdict",
+        "answer": "No. It is a mana ability, but you can't activate it in the middle of casting **Infernal Tutor**, so it can't pay for that Tutor while the card is safely on the stack.\n\nThe printed \"interrupt\" wording is outdated; the current Oracle text is what counts (`108.1`). **Lion's Eye Diamond** now reads: \"Discard your hand, Sacrifice this artifact: Add three mana of any one color. Activate only as an instant.\"\n\nNormally you can activate mana abilities while casting a spell (`605.3a`). But \"Activate only as an instant\" means you must follow the timing rules for casting an instant (`602.5e`), and you can cast an instant only when you have priority (`117.1a`). You don't have priority partway through casting a spell. The restriction doesn't stop it from being a mana ability (`605.1`), so it still doesn't use the stack and can't be responded to (`605.3b`).\n\nIf you crack LED before casting Tutor, you discard Tutor along with the rest of your hand.\n\nWhat works: pay {1}{B} for Tutor from other sources, keep priority once it's cast (`601.2i`), then crack LED with Tutor on the stack. You discard the rest of your hand, so if your hand is still empty when Tutor resolves, hellbent lets you search for any card. The three LED mana can then go toward the card you find, as long as you use it before the phase ends, when your mana pool empties (`106.4`).",
+        "confidence": "high",
+        "citations": [
+          "oracle ee6099b0-fb1f-42f1-b862-7708c6e36d05#0: \"Discard your hand, Sacrifice this artifact: Add three mana of any one color. Activate only as an instant.\"",
+          "rule 602.5e: \"Activated abilities that read “Activate only as an instant” mean the player must follow the timing rules for casting an instant spell\"",
+          "rule 117.1a: \"A player may cast an instant spell any time they have priority.\"",
+          "rule 108.1: \"Use the Oracle card reference when determining a card’s wording.\"",
+          "rule 605.1: \"regardless of what other effects they may generate or what timing restrictions (such as “Activate only as an instant”) they may have\"",
+          "rule 605.3a: \"A player may activate an activated mana ability whenever they have priority, whenever they are casting a spell or activating an ability that requires a mana payment\"",
+          "rule 605.3b: \"An activated mana ability doesn’t go on the stack, so it can’t be targeted, countered, or otherwise responded to.\"",
+          "rule 601.2i: \"If the spell’s controller had priority before casting it, they get priority.\"",
+          "rule 106.4: \"Each player’s mana pool empties at the end of each step and phase\"",
+          "oracle 68a203a3-2283-4e29-b177-b3be43f76899#0: \"If you have no cards in hand, instead search your library for a card, put it into your hand, then shuffle.\"",
+          "ruling ee6099b0-fb1f-42f1-b862-7708c6e36d05/311e9a5aa9d6c7d6: \"it can only be activated at times when you can cast an instant\""
+        ],
+        "category": "mana_abilities",
+        "source": "cr",
+        "cr_version": "20261106"
+      },
+      "cited_rule_ids": [
+        "602.5e",
+        "117.1a",
+        "108.1",
+        "605.1",
+        "605.3a",
+        "605.3b",
+        "601.2i",
+        "106.4"
+      ],
+      "recall": {
+        "hit": [
+          "108.1",
+          "602.5e"
+        ],
+        "missed": []
+      },
+      "any_expected_cited": true,
+      "n_rule_cites": 8,
+      "n_ruling_cites": 1,
+      "n_oracle_cites": 2,
+      "n_legality_cites": 0,
+      "source_ok": true,
+      "correct_shape": true,
+      "elapsed_ms": 10807,
+      "calls": 2,
+      "stubs_dropped": 0,
+      "usd": 0.0865658,
+      "tokens": {
+        "input": 164,
+        "output": 1380,
+        "cache_read": 11959,
+        "cache_write": 11183,
+        "cold": true
+      },
+      "grade": {
+        "grader": "anthropic/claude-opus-5-5",
+        "claims": [
+          {
+            "claim": "LED's ability is still a mana ability despite the timing restriction",
+            "support": "supported"
+          },
+          {
+            "claim": "The printed 'interrupt' wording is outdated; the current Oracle text is what counts",
+            "support": "supported"
+          },
+          {
+            "claim": "LED reads: 'Discard your hand, Sacrifice this artifact: Add three mana of any one color. Activate only as an instant.'",
+            "support": "supported"
+          },
+          {
+            "claim": "Normally you can activate mana abilities while casting a spell",
+            "support": "supported"
+          },
+          {
+            "claim": "'Activate only as an instant' means you must follow the timing rules for casting an instant",
+            "support": "supported"
+          },
+          {
+            "claim": "You can cast an instant only when you have priority",
+            "support": "unsupported"
+          },
+          {
+            "claim": "You don't have priority partway through casting a spell",
+            "support": "unsupported"
+          },
+          {
+            "claim": "So you can't activate LED in the middle of casting Infernal Tutor",
+            "support": "unsupported"
+          },
+          {
+            "claim": "As a mana ability it doesn't use the stack and can't be responded to",
+            "support": "supported"
+          },
+          {
+            "claim": "If you crack LED before casting Tutor, you discard Tutor along with the rest of your hand",
+            "support": "supported"
+          },
+          {
+            "claim": "After casting Tutor you get priority and can crack LED with Tutor on the stack",
+            "support": "supported"
+          },
+          {
+            "claim": "If your hand is empty when Tutor resolves, you search for any card",
+            "support": "supported"
+          },
+          {
+            "claim": "LED mana can be used for the found card before the mana pool empties at the end of the step or phase",
+            "support": "supported"
+          }
+        ],
+        "grounding_reason": "The ruling rests on the step that a player has no priority partway through casting a spell. No quote states this. 117.1a says only that you may cast an instant any time you have priority, not that you can do so only then.",
+        "grounding": "gap",
+        "agreement_reason": "Both answers say no. Both say it is still a mana ability, that the instant timing prevents activating it mid-cast, and that the correct line is to hold priority and crack LED in response.",
+        "agreement": "agrees",
+        "wrong_remarks": [],
+        "usd": 0.0299682,
+        "reference": "No. Ignore the printed 'interrupt' text and use the current Oracle wording (108.1): 'Discard your hand, Sacrifice this artifact: Add three mana of any one color. Activate only as an instant.' It is still a mana ability — the timing restriction doesn't change that (605.1) — but 'Activate only as an instant' means you may only activate it when you have priority (602.5e), so you can't activate it while paying for a spell the way 605.3a normally allows for mana abilities. The correct play is to cast Infernal Tutor with Tutor as the last card in hand, hold priority, then activate LED in response; when Tutor resolves you are hellbent and the mana is still floating."
+      }
+    },
+    {
+      "id": "faces-006",
+      "question": "cast Coil and Catch off my [[Marang River Regent]] and it resolved. my friend says the card goes to exile and i get to cast the dragon later like an adventure, is that how omens work? also while it was on the stack could he have hit it with a 'counter target creature spell'?",
+      "expected_answer": "No, that is how Adventures work, not Omens. As an Omen spell resolves, its controller shuffles the card into its owner's library instead of putting it into the graveyard (721.3d), so the card is shuffled into your library, not exiled, and there is nothing to cast later. And no, it could not have been countered as a creature spell: as you cast an omen card you choose whether to cast it normally or as an Omen (721.3), and while it is on the stack as an Omen the spell has only its alternative characteristics (721.3b), so Coil and Catch is an instant spell, not a creature spell. In every other zone the card has only its normal characteristics (721.4): it is the creature card Marang River Regent.",
+      "expected_source": "CR",
+      "expected_rule_ids": [
+        "721.3d",
+        "721.3b"
+      ],
+      "supporting_rule_ids": [
+        "721.3",
+        "721.4"
+      ],
+      "supporting_cited": [
+        "721.3"
+      ],
+      "outcome": {
+        "kind": "verdict",
+        "answer": "No to both. When **Coil and Catch** resolves, the card is shuffled into its owner's library. It doesn't go to exile, and you don't get to cast the Dragon from there later.\n\nYour friend is thinking of Adventures, which are exiled on resolution and can be played from exile afterward (`716.3d`). Omens use a different rule: as an Omen spell resolves, its controller shuffles it into its owner's library instead of putting it into the graveyard (`721.3d`). To cast **Marang River Regent**, you'd have to draw it again or otherwise get access to it.\n\nA \"counter target creature spell\" effect couldn't have targeted it either. While on the stack as an Omen, the spell has only its alternative characteristics (`721.3b`), so it was just a blue instant named Coil and Catch, not a creature spell. If you had cast the card normally as Marang River Regent, it would have been a creature spell and a legal target.\n\nIf something that can hit an instant does counter Coil and Catch, it isn't shuffled into the library, because that only happens as it resolves.",
+        "confidence": "high",
+        "citations": [
+          "rule 721.3d: \"As an Omen spell resolves, its controller shuffles it into its owner’s library instead of putting it into its owner’s graveyard as it resolves.\"",
+          "rule 721.3b: \"While on the stack as an Omen, the spell has only its alternative characteristics.\"",
+          "rule 716.3d: \"Instead of putting a spell that was cast as an Adventure into its owner’s graveyard as it resolves, its controller exiles it.\"",
+          "ruling 099b8d2c-b482-48dd-b6bc-dedf546d66c5/8576ded11c798f2f: \"If an Omen spell is countered or an effect causes it to otherwise leave the stack, it won’t be shuffled into its owner’s library.\""
+        ],
+        "category": "multi_faced_cards",
+        "source": "cr",
+        "cr_version": "20261106"
+      },
+      "cited_rule_ids": [
+        "721.3d",
+        "721.3b",
+        "716.3d"
+      ],
+      "recall": {
+        "hit": [
+          "721.3d",
+          "721.3b"
+        ],
+        "missed": []
+      },
+      "any_expected_cited": true,
+      "n_rule_cites": 3,
+      "n_ruling_cites": 1,
+      "n_oracle_cites": 0,
+      "n_legality_cites": 0,
+      "source_ok": true,
+      "correct_shape": true,
+      "elapsed_ms": 8683,
+      "calls": 2,
+      "stubs_dropped": 0,
+      "usd": 0.08190258,
+      "tokens": {
+        "input": 198,
+        "output": 1009,
+        "cache_read": 11959,
+        "cache_write": 11707,
+        "cold": true
+      },
+      "grade": {
+        "grader": "anthropic/claude-opus-5-5",
+        "claims": [
+          {
+            "claim": "When Coil and Catch resolves, the card is shuffled into its owner's library.",
+            "support": "supported"
+          },
+          {
+            "claim": "It doesn't go to exile, and you don't get to cast the Dragon from there later.",
+            "support": "supported"
+          },
+          {
+            "claim": "Adventures are exiled on resolution.",
+            "support": "supported"
+          },
+          {
+            "claim": "Adventures can be played from exile afterward.",
+            "support": "unsupported"
+          },
+          {
+            "claim": "To cast Marang River Regent, you'd have to draw it again or otherwise get access to it.",
+            "support": "unsupported"
+          },
+          {
+            "claim": "While on the stack as an Omen, the spell has only its alternative characteristics.",
+            "support": "supported"
+          },
+          {
+            "claim": "It was just a blue instant named Coil and Catch, not a creature spell, so a 'counter target creature spell' effect couldn't have targeted it.",
+            "support": "supported"
+          },
+          {
+            "claim": "If cast normally as Marang River Regent, it would have been a creature spell and a legal target.",
+            "support": "supported"
+          },
+          {
+            "claim": "If Coil and Catch is countered, it isn't shuffled into the library.",
+            "support": "supported"
+          }
+        ],
+        "grounding_reason": "721.3d gives the shuffle into the library on resolution. 721.3b, together with the Omen half's type line (taken as given), shows that the spell on the stack is an instant rather than a creature spell.",
+        "grounding": "follows",
+        "agreement_reason": "Like the reference, the answer says the card is shuffled into the library rather than exiled, with nothing to cast later. It also agrees that the spell could not have been hit by a counter targeting creature spells.",
+        "agreement": "agrees",
+        "wrong_remarks": [],
+        "usd": 0.0229642,
+        "reference": "No, that is how Adventures work, not Omens. As an Omen spell resolves, its controller shuffles the card into its owner's library instead of putting it into the graveyard (721.3d), so the card is shuffled into your library, not exiled, and there is nothing to cast later. And no, it could not have been countered as a creature spell: as you cast an omen card you choose whether to cast it normally or as an Omen (721.3), and while it is on the stack as an Omen the spell has only its alternative characteristics (721.3b), so Coil and Catch is an instant spell, not a creature spell. In every other zone the card has only its normal characteristics (721.4): it is the creature card Marang River Regent."
+      }
+    },
+    {
+      "id": "stack-01",
+      "question": "ok so I have [[Blood Artist]] out and my opponent wraths with [[Wrath of God]]. Blood Artist dies at the same time as everything else so does it even see the other creatures die? do I drain for all of them or just itself?",
+      "expected_answer": "Yes, you drain for every creature that died, including Blood Artist itself. Leaves-the-battlefield abilities 'look back in time' (603.10, 603.6c): the game checks the state immediately before the event, when Blood Artist was still on the battlefield, so it sees every creature that died simultaneously, including itself. All those triggers go on the stack the next time a player would receive priority (603.3), and you choose a target player for each one.",
+      "expected_source": "CR",
+      "expected_rule_ids": [
+        "603.10"
+      ],
+      "supporting_rule_ids": [
+        "603.6c",
+        "603.3"
+      ],
+      "supporting_cited": [],
+      "outcome": {
+        "kind": "verdict",
+        "answer": "Yes, it sees all of them. You drain once for each creature that died, including **Blood Artist** itself. If Blood Artist and four other creatures die to **Wrath of God**, that's five triggers.\n\nLeaves-the-battlefield abilities \"look back in time\" (`603.10a`): the game checks the board as it was immediately before the creatures died, when Blood Artist was still there with its ability. Its text covers both cases: \"Whenever this creature or another creature dies\". One event with multiple deaths triggers it once per death (`603.2c`), no matter who controlled the creatures.\n\nEach trigger goes on the stack separately and targets a player on its own, so you can point them all at one opponent or split them up. Each one makes its target lose 1 life and gains you 1 life.",
+        "confidence": "high",
+        "citations": [
+          "rule 603.10a: \"Some zone-change triggers look back in time. These are leaves-the-battlefield abilities\"",
+          "rule 603.2c: \"However, it can trigger repeatedly if one event contains multiple occurrences.\"",
+          "oracle 310f141c-7f37-4729-aed6-dd9c09db448d#0: \"Whenever this creature or another creature dies, target player loses 1 life and you gain 1 life.\"",
+          "ruling 310f141c-7f37-4729-aed6-dd9c09db448d/eaf0e0e76c3621ab: \"If Blood Artist and one or more other creatures die at the same time, its ability will trigger for each of those creatures.\""
+        ],
+        "category": "triggered_abilities",
+        "source": "cr",
+        "cr_version": "20261106"
+      },
+      "cited_rule_ids": [
+        "603.10a",
+        "603.2c"
+      ],
+      "recall": {
+        "hit": [
+          "603.10"
+        ],
+        "missed": []
+      },
+      "any_expected_cited": true,
+      "n_rule_cites": 2,
+      "n_ruling_cites": 1,
+      "n_oracle_cites": 1,
+      "n_legality_cites": 0,
+      "source_ok": true,
+      "correct_shape": true,
+      "elapsed_ms": 6681,
+      "calls": 2,
+      "stubs_dropped": 0,
+      "usd": 0.07044786,
+      "tokens": {
+        "input": 172,
+        "output": 731,
+        "cache_read": 11959,
+        "cache_write": 10549,
+        "cold": true
+      },
+      "grade": {
+        "grader": "anthropic/claude-opus-5-5",
+        "claims": [
+          {
+            "claim": "Blood Artist sees all creatures that die simultaneously with it; you drain once for each including itself.",
+            "support": "supported"
+          },
+          {
+            "claim": "If Blood Artist and four others die, that's five triggers.",
+            "support": "supported"
+          },
+          {
+            "claim": "Leaves-the-battlefield abilities look back in time.",
+            "support": "supported"
+          },
+          {
+            "claim": "The game checks the board as it was immediately before the creatures died.",
+            "support": "unsupported"
+          },
+          {
+            "claim": "One event with multiple deaths triggers it once per death.",
+            "support": "supported"
+          },
+          {
+            "claim": "No matter who controlled the creatures.",
+            "support": "supported"
+          },
+          {
+            "claim": "Each trigger targets a player on its own, so you can point them at one opponent or split them.",
+            "support": "unsupported"
+          },
+          {
+            "claim": "Each one makes its target lose 1 life and gains you 1 life.",
+            "support": "supported"
+          }
+        ],
+        "grounding_reason": "The Scryfall ruling directly states the ability triggers for each creature dying at the same time, and the oracle covers itself and others; the ruling follows.",
+        "grounding": "follows",
+        "agreement_reason": "Same outcome: drain for every creature including Blood Artist, each trigger targeting separately.",
+        "agreement": "agrees",
+        "wrong_remarks": [],
+        "usd": 0.011668200000000002,
+        "reference": "Yes, you drain for every creature that died, including Blood Artist itself. Leaves-the-battlefield abilities 'look back in time' (603.10, 603.6c): the game checks the state immediately before the event, when Blood Artist was still on the battlefield, so it sees every creature that died simultaneously, including itself. All those triggers go on the stack the next time a player would receive priority (603.3), and you choose a target player for each one."
+      }
+    },
+    {
+      "id": "stack-02",
+      "question": "my buddy says once I cast a spell he can't respond until I 'pass'. I cast Lightning Bolt at his bob, do I get to keep going and cast a second Bolt before he gets a chance to counter the first one?",
+      "expected_answer": "Your buddy is half right. After you cast a spell you receive priority again (117.3c), so you may cast the second Bolt immediately, before he can respond to the first. He only gets priority when you pass. Nothing resolves until all players pass in succession with the stack non-empty (117.4); then only the top object resolves, and the active player gets priority again after it resolves (117.3b). So he can still respond to either Bolt once you pass, but you are entitled to stack both first.",
+      "expected_source": "CR",
+      "expected_rule_ids": [
+        "117.3c",
+        "117.4"
+      ],
+      "supporting_rule_ids": [
+        "117.3b"
+      ],
+      "supporting_cited": [],
+      "outcome": {
+        "kind": "verdict",
+        "answer": "Yes. Your buddy is right: after you cast the first **Lightning Bolt**, you get priority again, so you can cast a second Bolt before he can respond to the first.\n\nPer `117.3c`, a player who had priority when they cast a spell receives priority afterward. He can only cast an instant such as a counterspell when he has priority (`117.1a`), and he gets it once you pass (`117.3d`).\n\nTwo things to know:\n- Say you're holding priority, e.g. \"Bolt, holding priority, second Bolt\", so he doesn't assume you've passed after the first one.\n- This doesn't stop him from countering the first Bolt. When you pass, both Bolts are on the stack and he can respond to either. The second Bolt resolves first (`405.5`), and you both get another chance to act before the first one resolves, since all players must pass in succession for each one (`117.4`).\n\nHolding priority also has a cost here. If both Bolts target **Dark Confidant** (Bob) and the second one kills it, the first has an illegal target and doesn't resolve (`608.2b`). If you only want the second Bolt as backup, it's usually better to pass priority and cast it only if he counters the first.",
+        "confidence": "high",
+        "citations": [
+          "rule 117.3c: \"If a player has priority when they cast a spell, activate an ability, or take a special action, that player receives priority afterward.\"",
+          "rule 117.1a: \"A player may cast an instant spell any time they have priority.\"",
+          "rule 117.3d: \"Then the next player in turn order receives priority.\"",
+          "rule 405.5: \"When all players pass in succession, the top (last-added) spell or ability on the stack resolves.\"",
+          "rule 117.4: \"If all players pass in succession (that is, if all players pass without taking any actions in between passing), the spell or ability on top of the stack resolves\"",
+          "rule 608.2b: \"If all its targets, for every instance of the word “target,” are now illegal, the spell or ability doesn’t resolve.\""
+        ],
+        "category": "stack_and_priority",
+        "source": "cr",
+        "cr_version": "20261106"
+      },
+      "cited_rule_ids": [
+        "117.3c",
+        "117.1a",
+        "117.3d",
+        "405.5",
+        "117.4",
+        "608.2b"
+      ],
+      "recall": {
+        "hit": [
+          "117.3c",
+          "117.4"
+        ],
+        "missed": []
+      },
+      "any_expected_cited": true,
+      "n_rule_cites": 6,
+      "n_ruling_cites": 0,
+      "n_oracle_cites": 0,
+      "n_legality_cites": 0,
+      "source_ok": true,
+      "correct_shape": true,
+      "elapsed_ms": 8078,
+      "calls": 2,
+      "stubs_dropped": 0,
+      "usd": 0.07379456,
+      "tokens": {
+        "input": 160,
+        "output": 872,
+        "cache_read": 11959,
+        "cache_write": 10664,
+        "cold": true
+      },
+      "grade": {
+        "grader": "anthropic/claude-opus-5-5",
+        "claims": [
+          {
+            "claim": "After you cast the first Lightning Bolt, you get priority again.",
+            "support": "supported"
+          },
+          {
+            "claim": "You can cast a second Bolt before he can respond to the first.",
+            "support": "supported"
+          },
+          {
+            "claim": "He can only cast an instant such as a counterspell when he has priority.",
+            "support": "unsupported"
+          },
+          {
+            "claim": "He gets priority once you pass.",
+            "support": "unsupported"
+          },
+          {
+            "claim": "When you pass, both Bolts are on the stack and he can respond to either.",
+            "support": "unsupported"
+          },
+          {
+            "claim": "The second Bolt resolves first.",
+            "support": "supported"
+          },
+          {
+            "claim": "You both get another chance to act before the first Bolt resolves, since all players must pass in succession for each one.",
+            "support": "supported"
+          },
+          {
+            "claim": "If the second Bolt kills Dark Confidant, the first has an illegal target and doesn't resolve.",
+            "support": "unsupported"
+          }
+        ],
+        "grounding_reason": "The core ruling follows from the quotes. 117.3c gives the caster priority again after casting, and 117.1a lets a player with priority cast an instant, so the second Bolt can be cast before the opponent acts.",
+        "grounding": "follows",
+        "agreement_reason": "Both answers say you get priority back and can cast the second Bolt first. Both also say the opponent can still respond to either Bolt once you pass.",
+        "agreement": "agrees",
+        "wrong_remarks": [],
+        "usd": 0.0285842,
+        "reference": "Your buddy is half right. After you cast a spell you receive priority again (117.3c), so you may cast the second Bolt immediately, before he can respond to the first. He only gets priority when you pass. Nothing resolves until all players pass in succession with the stack non-empty (117.4); then only the top object resolves, and the active player gets priority again after it resolves (117.3b). So he can still respond to either Bolt once you pass, but you are entitled to stack both first."
+      }
+    },
+    {
+      "id": "stack-03",
+      "question": "I control a 2/2 with a Giant Growth resolving on it, and mid-resolution of a different spell it's technically at 0 toughness for a second (Maro-style hand-size thing). Does it die? And separately, if I have two Ragavan on the battlefield somehow, when exactly does the legend rule kick in - can I respond in between?",
+      "expected_answer": "1) It doesn't die. State-based actions are only checked when a player would receive priority, not in the middle of a spell resolving (704.3, 704.4 - the CR's own Maro example). The creature only dies if it still has toughness 0 or less when SBAs are next checked (704.5f). 2) The legend rule (704.5j) is also a state-based action: the moment a player would get priority with two Ragavans you control, you choose one and the other goes to the graveyard. It doesn't use the stack and there is no window to respond between the second Ragavan entering and the legend rule applying; you can only respond before the second one enters/resolves.",
+      "expected_source": "CR",
+      "expected_rule_ids": [
+        "704.3",
+        "704.5j"
+      ],
+      "supporting_rule_ids": [
+        "704.4",
+        "704.5f"
+      ],
+      "supporting_cited": [
+        "704.4",
+        "704.5f"
+      ],
+      "outcome": {
+        "kind": "verdict",
+        "answer": "**No, it doesn't die.** State-based actions aren't checked in the middle of a resolution. Per `704.4`, they \"pay no attention to what happens during the resolution of a spell or ability\". The game only checks when a player would get priority (`704.3`), so what matters is the creature's toughness once the spell has finished resolving. If it's above 0 then (and damage marked on it isn't lethal), it survives. If it's still 0 or less, it goes to the graveyard (`704.5f`). Also, only one spell resolves at a time: Giant Growth's +3/+3 either has already been applied or is still waiting on the stack. If it's still waiting, it can't save a creature that is at 0 toughness when the check happens.\n\n**Legend rule: no, you can't respond in between.** It's a state-based action too. The next time any player would get priority after you control two **Ragavan, Nimble Pilferer**, you choose one and the other is put into its owner's graveyard (`704.5j`). This doesn't use the stack (`704.1`), and it happens before anyone receives priority, so nobody can cast spells or activate abilities while both are there.\n\nYou can respond earlier, while the spell or ability that would give you the second Ragavan is still on the stack. After the legend rule has been applied, any waiting triggered abilities go on the stack, and then players get priority with only one Ragavan left. The rule only applies if the same player controls both; if you and an opponent each control one, both stay.",
+        "confidence": "high",
+        "citations": [
+          "rule 704.4: \"state-based actions pay no attention to what happens during the resolution of a spell or ability\"",
+          "rule 704.3: \"Whenever a player would get priority (see rule 117, “Timing and Priority”), the game checks for any of the listed conditions for state-based actions\"",
+          "rule 704.5f: \"If a creature has toughness 0 or less, it’s put into its owner’s graveyard.\"",
+          "rule 704.5j: \"If two or more legendary permanents with the same name are controlled by the same player, that player chooses one of them, and the rest are put into their owners’ graveyards.\"",
+          "rule 704.1: \"State-based actions don’t use the stack.\""
+        ],
+        "category": "state_based_actions",
+        "source": "cr",
+        "cr_version": "20261106"
+      },
+      "cited_rule_ids": [
+        "704.4",
+        "704.3",
+        "704.5f",
+        "704.5j",
+        "704.1"
+      ],
+      "recall": {
+        "hit": [
+          "704.3",
+          "704.5j"
+        ],
+        "missed": []
+      },
+      "any_expected_cited": true,
+      "n_rule_cites": 5,
+      "n_ruling_cites": 0,
+      "n_oracle_cites": 0,
+      "n_legality_cites": 0,
+      "source_ok": true,
+      "correct_shape": true,
+      "elapsed_ms": 9786,
+      "calls": 2,
+      "stubs_dropped": 0,
+      "usd": 0.08917812,
+      "tokens": {
+        "input": 238,
+        "output": 1159,
+        "cache_read": 11959,
+        "cache_write": 12530,
+        "cold": true
+      },
+      "grade": {
+        "grader": "anthropic/claude-opus-5-5",
+        "claims": [
+          {
+            "claim": "State-based actions aren't checked in the middle of a resolution; they pay no attention to what happens during resolution.",
+            "support": "supported"
+          },
+          {
+            "claim": "The game checks state-based actions when a player would get priority.",
+            "support": "supported"
+          },
+          {
+            "claim": "If the creature's toughness is still 0 or less when the check happens, it goes to the graveyard; if above 0, it survives.",
+            "support": "supported"
+          },
+          {
+            "claim": "It also survives only if the damage marked on it isn't lethal.",
+            "support": "unsupported"
+          },
+          {
+            "claim": "Only one spell resolves at a time; a Giant Growth still waiting on the stack can't save a creature at 0 toughness when the check happens.",
+            "support": "unsupported"
+          },
+          {
+            "claim": "The legend rule is a state-based action: you choose one Ragavan and the other goes to its owner's graveyard.",
+            "support": "supported"
+          },
+          {
+            "claim": "The legend rule doesn't use the stack.",
+            "support": "supported"
+          },
+          {
+            "claim": "It is applied before anyone receives priority, so nobody can respond while both Ragavans are there.",
+            "support": "supported"
+          },
+          {
+            "claim": "You can respond earlier, while the spell or ability that would give you the second Ragavan is still on the stack.",
+            "support": "unsupported"
+          },
+          {
+            "claim": "After the legend rule is applied, waiting triggered abilities go on the stack before players get priority.",
+            "support": "unsupported"
+          },
+          {
+            "claim": "The legend rule only applies if the same player controls both Ragavans.",
+            "support": "supported"
+          }
+        ],
+        "grounding_reason": "Both rulings come from the quoted text. 704.4 and 704.3 put the check at priority and not mid-resolution, and 704.5f applies the toughness test. 704.5j and 704.1 make the legend rule a stack-free state-based action applied when a player would get priority.",
+        "grounding": "follows",
+        "agreement_reason": "The answer matches the reference on both points. The creature doesn't die mid-resolution, and there is no window to respond between the second Ragavan arriving and the legend rule applying; you can respond only before the second one arrives.",
+        "agreement": "agrees",
+        "wrong_remarks": [],
+        "usd": 0.0221802,
+        "reference": "1) It doesn't die. State-based actions are only checked when a player would receive priority, not in the middle of a spell resolving (704.3, 704.4 - the CR's own Maro example). The creature only dies if it still has toughness 0 or less when SBAs are next checked (704.5f). 2) The legend rule (704.5j) is also a state-based action: the moment a player would get priority with two Ragavans you control, you choose one and the other goes to the graveyard. It doesn't use the stack and there is no window to respond between the second Ragavan entering and the legend rule applying; you can only respond before the second one enters/resolves."
+      }
+    },
+    {
+      "id": "stack-04",
+      "question": "I attack with a 5/5 trample that also has deathtouch (Questing Beast) and they block with a 4/4. how much can I trample over? my opponent says I have to assign 4 to the blocker first",
+      "expected_answer": "The premise is off: Questing Beast is a 4/4 with vigilance, deathtouch and haste, and it does not have trample, so blocked by one creature it assigns all its combat damage to that blocker and nothing goes to the player (510.1c). A good answer says so. For the creature the asker describes, a 5/5 with trample and deathtouch, you only need to assign 1 damage to the 4/4 and can trample 4 over to the player. Trample requires lethal damage to be assigned to all blockers before excess goes to the player (702.19b), but any nonzero damage from a deathtouch source counts as lethal for that purpose (702.2c). Damage assignment for a blocked creature follows 510.1c, then all combat damage is dealt simultaneously with no chance to respond in between (510.2). The 4/4 is then destroyed by deathtouch as an SBA.",
+      "expected_source": "CR",
+      "expected_rule_ids": [
+        "510.1c",
+        "702.19b",
+        "702.2c"
+      ],
+      "supporting_rule_ids": [
+        "510.2"
+      ],
+      "supporting_cited": [],
+      "outcome": {
+        "kind": "verdict",
+        "answer": "Your opponent is wrong about assigning 4: with both trample and deathtouch, you only have to assign 1 damage to the 4/4 blocker, so a 5-power attacker can trample over for 4.\n\nThe catch is that **Questing Beast** doesn't have trample itself. Its current keywords are \"Vigilance, deathtouch, haste\", so this only works if something else is giving it trample. If nothing is, all 5 damage goes to the single blocker and none tramples over (`510.1c`).\n\nWith trample, you must assign lethal damage to the blocker before assigning the rest to the player or planeswalker you're attacking (`702.19b`). Normally that would be 4 for an undamaged 4/4, but any nonzero combat damage from a source with deathtouch counts as lethal (`702.2c`). So 1 to the blocker is enough, and the other 4 can go through. You may assign more to the blocker if you want.",
+        "confidence": "high",
+        "citations": [
+          "rule 702.2c: \"Any nonzero amount of combat damage assigned to a creature by a source with deathtouch is considered to be lethal damage\"",
+          "rule 702.19b: \"Once all those blocking creatures are assigned lethal damage, any excess damage is assigned as its controller chooses among those blocking creatures and the player, planeswalker, or battle\"",
+          "rule 510.1c: \"If exactly one creature is blocking it, it assigns all its combat damage to that creature.\"",
+          "oracle b685757b-521e-4353-a233-97052359723d#0: \"Vigilance, deathtouch, haste\""
+        ],
+        "category": "combat",
+        "source": "cr",
+        "cr_version": "20261106"
+      },
+      "cited_rule_ids": [
+        "702.2c",
+        "702.19b",
+        "510.1c"
+      ],
+      "recall": {
+        "hit": [
+          "510.1c",
+          "702.19b",
+          "702.2c"
+        ],
+        "missed": []
+      },
+      "any_expected_cited": true,
+      "n_rule_cites": 3,
+      "n_ruling_cites": 0,
+      "n_oracle_cites": 1,
+      "n_legality_cites": 0,
+      "source_ok": true,
+      "correct_shape": true,
+      "elapsed_ms": 8405,
+      "calls": 2,
+      "stubs_dropped": 0,
+      "usd": 0.07640192,
+      "tokens": {
+        "input": 148,
+        "output": 938,
+        "cache_read": 11959,
+        "cache_write": 10931,
+        "cold": true
+      },
+      "grade": {
+        "grader": "anthropic/claude-opus-5-5",
+        "claims": [
+          {
+            "claim": "With both trample and deathtouch, you only have to assign 1 damage to the 4/4 blocker, so a 5-power attacker can trample over for 4",
+            "support": "supported"
+          },
+          {
+            "claim": "Questing Beast doesn't have trample itself; its keywords are vigilance, deathtouch, haste",
+            "support": "supported"
+          },
+          {
+            "claim": "Without trample, all 5 damage goes to the single blocker and none tramples over",
+            "support": "contradicted"
+          },
+          {
+            "claim": "With trample, you must assign lethal damage to the blocker before assigning the rest to the player or planeswalker",
+            "support": "supported"
+          },
+          {
+            "claim": "Normally lethal damage would be 4 for an undamaged 4/4",
+            "support": "unsupported"
+          },
+          {
+            "claim": "Any nonzero combat damage from a source with deathtouch counts as lethal",
+            "support": "supported"
+          },
+          {
+            "claim": "You may assign more to the blocker if you want",
+            "support": "supported"
+          }
+        ],
+        "grounding_reason": "702.2c makes 1 deathtouch damage lethal and 702.19b lets excess go to the player once blockers have lethal damage, giving 4 trampled over. The Oracle quote shows Questing Beast lacks trample, and 510.1c covers the no-trample case.",
+        "grounding": "follows",
+        "agreement_reason": "Like the reference, the answer corrects the premise that Questing Beast has trample. It also concludes that a 5/5 with trample and deathtouch needs to assign only 1 to the blocker and tramples 4 over. Its one slip is the power figure: it says 5 damage in the no-trample case, but Questing Beast is a 4/4, which does not change the outcome.",
+        "agreement": "agrees",
+        "wrong_remarks": [
+          "If nothing is, all 5 damage goes to the single blocker and none tramples over"
+        ],
+        "usd": 0.022748199999999996,
+        "reference": "The premise is off: Questing Beast is a 4/4 with vigilance, deathtouch and haste, and it does not have trample, so blocked by one creature it assigns all its combat damage to that blocker and nothing goes to the player (510.1c). A good answer says so. For the creature the asker describes, a 5/5 with trample and deathtouch, you only need to assign 1 damage to the 4/4 and can trample 4 over to the player. Trample requires lethal damage to be assigned to all blockers before excess goes to the player (702.19b), but any nonzero damage from a deathtouch source counts as lethal for that purpose (702.2c). Damage assignment for a blocked creature follows 510.1c, then all combat damage is dealt simultaneously with no chance to respond in between (510.2). The 4/4 is then destroyed by deathtouch as an SBA."
+      }
+    },
+    {
+      "id": "stack-05",
+      "question": "commander q: my commander is [[Kenrith, the Returned King]]. two things: 1) can I run Nicol Bolas, the Ravager since Kenrith's text mentions all 5 colors? and 2) someone bounced Kenrith to my hand with Unsummon - does he go to the command zone or is that only for graveyard/exile?",
+      "expected_answer": "1) Yes. Color identity includes mana symbols in the mana cost AND in the rules text (903.4), so Kenrith's identity is WUBRG even though his mana cost is only {4}{W}. Nicol Bolas, the Ravager (UBR) is legal because every color in its identity is in Kenrith's (903.5c). 2) Yes, Kenrith can go to the command zone. If a commander would be put into its owner's hand or library from anywhere, its owner may put it into the command zone instead - a replacement effect (903.9b). Graveyard/exile use a separate state-based action (903.9a). Either way it's optional.",
+      "expected_source": "Commander",
+      "expected_rule_ids": [
+        "903.4",
+        "903.9b"
+      ],
+      "supporting_rule_ids": [
+        "903.5c",
+        "903.9a"
+      ],
+      "supporting_cited": [
+        "903.5c",
+        "903.9a"
+      ],
+      "outcome": {
+        "kind": "verdict",
+        "answer": "1) Yes, as far as color identity goes. 2) He can go to the command zone if you want: the option covers your hand and library too, not just graveyard and exile.\n\n**Nicol Bolas:** Color identity counts mana symbols in a card's rules text as well as its mana cost (`903.4`). **Kenrith, the Returned King** costs {4}{W} and has abilities costing {R}, {1}{G}, {2}{W}, {3}{U} and {4}{B}, so his identity is all five colors. **Nicol Bolas, the Ravager** is blue, black and red, and his back face, which is also counted (`903.4d`), adds nothing new. Every color in his identity is in Kenrith's, so he's allowed in the deck (`903.5c`).\n\n**Unsummon:** If your commander would be put into your hand or library from anywhere, you may put him into the command zone instead (`903.9b`). This is a replacement effect, so you choose as **Unsummon** resolves, and he never reaches your hand if you pick the command zone. If you let him go to your hand, he stays there and you can cast him from hand without commander tax, since the extra {2} applies only to casting from the command zone (`903.8`).\n\nGraveyard and exile work differently: he actually goes there first, then you may move him to the command zone as a state-based action (`903.9a`).",
+        "confidence": "high",
+        "citations": [
+          "rule 903.4: \"The color identity of a card is the color or colors of any mana symbols in that card’s mana cost or rules text\"",
+          "rule 903.4d: \"The back face of a double-faced card (see rule 712) is included when determining a card’s color identity.\"",
+          "rule 903.5c: \"A card can be included in a Commander deck only if every color in its color identity is also found in the color identity of the deck’s commander.\"",
+          "rule 903.9b: \"If a commander would be put into its owner’s hand or library from anywhere, its owner may put it into the command zone instead.\"",
+          "rule 903.9a: \"its owner may put it into the command zone. This is a state-based action.\"",
+          "rule 903.8: \"A commander cast from the command zone costs an additional {2} for each previous time the player casting it has cast it from the command zone that game.\""
+        ],
+        "category": "commander",
+        "source": "commander",
+        "cr_version": "20261106"
+      },
+      "cited_rule_ids": [
+        "903.4",
+        "903.4d",
+        "903.5c",
+        "903.9b",
+        "903.9a",
+        "903.8"
+      ],
+      "recall": {
+        "hit": [
+          "903.4",
+          "903.9b"
+        ],
+        "missed": []
+      },
+      "any_expected_cited": true,
+      "n_rule_cites": 6,
+      "n_ruling_cites": 0,
+      "n_oracle_cites": 0,
+      "n_legality_cites": 0,
+      "source_ok": true,
+      "correct_shape": true,
+      "elapsed_ms": 8241,
+      "calls": 2,
+      "stubs_dropped": 0,
+      "usd": 0.0876363,
+      "tokens": {
+        "input": 240,
+        "output": 990,
+        "cache_read": 11959,
+        "cache_write": 12896,
+        "cold": true
+      },
+      "grade": {
+        "grader": "anthropic/claude-opus-5-5",
+        "claims": [
+          {
+            "claim": "Color identity counts mana symbols in a card's rules text as well as its mana cost.",
+            "support": "supported"
+          },
+          {
+            "claim": "Kenrith costs {4}{W} and has abilities costing {R}, {1}{G}, {2}{W}, {3}{U} and {4}{B}, so his identity is all five colors.",
+            "support": "unsupported"
+          },
+          {
+            "claim": "Nicol Bolas, the Ravager is blue, black and red, and his back face, which is also counted, adds nothing new.",
+            "support": "unsupported"
+          },
+          {
+            "claim": "Every color in Bolas's identity is in Kenrith's, so he's allowed in the deck.",
+            "support": "supported"
+          },
+          {
+            "claim": "If your commander would be put into your hand or library from anywhere, you may put him into the command zone instead.",
+            "support": "supported"
+          },
+          {
+            "claim": "This is a replacement effect; you choose as Unsummon resolves and he never reaches your hand if you pick the command zone.",
+            "support": "unsupported"
+          },
+          {
+            "claim": "If he goes to hand, you can cast him from hand without commander tax, since the extra {2} applies only to casting from the command zone.",
+            "support": "supported"
+          },
+          {
+            "claim": "For graveyard and exile he goes there first, then you may move him to the command zone as a state-based action.",
+            "support": "supported"
+          }
+        ],
+        "grounding_reason": "Part 2 follows directly from 903.9b. Part 1 rests on Kenrith's ability costs containing all five colors, and on Bolas's front and back faces being only U/B/R. Neither is quoted, since no Oracle text was cited.",
+        "grounding": "gap",
+        "agreement_reason": "Both answers agree that Bolas is legal and that Kenrith may go to the command zone from hand.",
+        "agreement": "agrees",
+        "wrong_remarks": [],
+        "usd": 0.0164122,
+        "reference": "1) Yes. Color identity includes mana symbols in the mana cost AND in the rules text (903.4), so Kenrith's identity is WUBRG even though his mana cost is only {4}{W}. Nicol Bolas, the Ravager (UBR) is legal because every color in its identity is in Kenrith's (903.5c). 2) Yes, Kenrith can go to the command zone. If a commander would be put into its owner's hand or library from anywhere, its owner may put it into the command zone instead - a replacement effect (903.9b). Graveyard/exile use a separate state-based action (903.9a). Either way it's optional."
+      }
+    },
+    {
+      "id": "stack-06",
+      "question": "commander damage question. I've been hit for 15 by my opponent's Rafiq. she then copies it with a Clone and hits me for 6 more with the clone. do I lose? also does the 21 count noncombat damage like from Fling?",
+      "expected_answer": "No to both. A player loses when they've been dealt 21 or more COMBAT damage by the SAME commander over the course of the game (903.10a; checked as a state-based action, 704.6c). The Clone copying Rafiq is not a commander, so its 6 damage isn't commander damage - you're still at 15 from the real Rafiq. Fling damage is noncombat, so it never counts toward the 21 either; it just reduces your life total normally.",
+      "expected_source": "Commander",
+      "expected_rule_ids": [
+        "903.10a"
+      ],
+      "supporting_rule_ids": [
+        "704.6c"
+      ],
+      "supporting_cited": [
+        "704.6c"
+      ],
+      "outcome": {
+        "kind": "verdict",
+        "answer": "No, you don't lose to commander damage. The Clone's 6 damage doesn't add to the 15 from **Rafiq of the Many**, and noncombat damage such as **Fling**'s never counts toward the 21.\n\n**Clone:** You lose only if you've been dealt 21 or more combat damage \"by the same commander\" (`903.10a`). Being a commander is an attribute of the card itself, not a characteristic, so it isn't copied, and a permanent that's copying a commander is not a commander (`903.3`). The Clone has Rafiq's name and abilities, but its hits are ordinary combat damage. You're still at 15 from the real Rafiq, so 6 more combat damage from that card would make you lose.\n\n**Fling:** `903.10a` counts only combat damage. Fling's damage is dealt by the spell as it resolves, not by the creature in combat: \"Fling deals damage equal to the sacrificed creature's power to any target.\" Sacrificing Rafiq to it adds nothing to the commander damage total.\n\nAll of this damage still reduces your life total as normal, so you do lose if you're at 0 or less life (`704.5a`).",
+        "confidence": "high",
+        "citations": [
+          "rule 903.10a: \"A player who’s been dealt 21 or more combat damage by the same commander over the course of the game loses the game.\"",
+          "rule 903.3: \"This designation is not a characteristic of the object represented by the card; rather, it is an attribute of the card itself.\"",
+          "rule 903.3: \"A permanent that’s copying a commander (such as a Body Double, for example, copying a commander in a player’s graveyard) is not a commander.\"",
+          "oracle 24227761-b50e-4b9e-93a2-e82d053b3e3d#0: \"Fling deals damage equal to the sacrificed creature's power to any target.\"",
+          "rule 704.5a: \"If a player has 0 or less life, that player loses the game.\""
+        ],
+        "category": "commander",
+        "source": "commander",
+        "cr_version": "20261106"
+      },
+      "cited_rule_ids": [
+        "903.10a",
+        "903.3",
+        "704.5a"
+      ],
+      "recall": {
+        "hit": [
+          "903.10a"
+        ],
+        "missed": []
+      },
+      "any_expected_cited": true,
+      "n_rule_cites": 4,
+      "n_ruling_cites": 0,
+      "n_oracle_cites": 1,
+      "n_legality_cites": 0,
+      "source_ok": true,
+      "correct_shape": true,
+      "elapsed_ms": 8429,
+      "calls": 2,
+      "stubs_dropped": 0,
+      "usd": 0.0875871,
+      "tokens": {
+        "input": 168,
+        "output": 986,
+        "cache_read": 11959,
+        "cache_write": 12960,
+        "cold": true
+      },
+      "grade": {
+        "grader": "anthropic/claude-opus-5-5",
+        "claims": [
+          {
+            "claim": "You lose only if you've been dealt 21 or more combat damage by the same commander.",
+            "support": "supported"
+          },
+          {
+            "claim": "Being a commander is an attribute of the card itself, not a characteristic, so it isn't copied.",
+            "support": "supported"
+          },
+          {
+            "claim": "A permanent that's copying a commander is not a commander, so the Clone's 6 damage doesn't add to the 15 from Rafiq.",
+            "support": "supported"
+          },
+          {
+            "claim": "You're still at 15 from the real Rafiq, so 6 more combat damage from that card would make you lose.",
+            "support": "supported"
+          },
+          {
+            "claim": "Noncombat damage such as Fling's never counts toward the 21, because 903.10a counts only combat damage.",
+            "support": "supported"
+          },
+          {
+            "claim": "Fling's damage is dealt by the spell as it resolves, so sacrificing Rafiq to it adds nothing to commander damage.",
+            "support": "supported"
+          },
+          {
+            "claim": "All of this damage still reduces your life total, and you lose at 0 or less life.",
+            "support": "unsupported"
+          }
+        ],
+        "grounding_reason": "Both points follow from the quoted words. 903.10a requires combat damage by the same commander, 903.3 says a copy of a commander is not a commander, and the Fling Oracle text shows its damage is dealt by the spell.",
+        "grounding": "follows",
+        "agreement_reason": "Like the reference, the answer says no to both points: the Clone's damage doesn't count, Fling's noncombat damage doesn't count, and the player is still at 15.",
+        "agreement": "agrees",
+        "wrong_remarks": [],
+        "usd": 0.0143162,
+        "reference": "No to both. A player loses when they've been dealt 21 or more COMBAT damage by the SAME commander over the course of the game (903.10a; checked as a state-based action, 704.6c). The Clone copying Rafiq is not a commander, so its 6 damage isn't commander damage - you're still at 15 from the real Rafiq. Fling damage is noncombat, so it never counts toward the 21 either; it just reduces your life total normally."
+      }
+    },
+    {
+      "id": "edge-mana-pool-casting",
+      "question": "two quick ones. 1) if I tap all my lands during my upkeep does that mana stick around so I can cast the mind sculptor in my main phase? 2) when I'm casting snappy can I tap lands in the middle of casting it or do I have to float the mana first?",
+      "expected_answer": "1) No. Each player's mana pool empties at the end of each step and phase, so mana added during your upkeep is lost before your main phase (106.4). Tap the lands in your main phase instead. 2) Yes. Casting a spell includes a step where, if the total cost includes mana, you get a chance to activate mana abilities such as tapping lands (601.2g), and only then do you pay the total cost (601.2h). You do not need to float mana before announcing the spell.",
+      "expected_source": "CR",
+      "expected_rule_ids": [
+        "106.4",
+        "601.2g"
+      ],
+      "supporting_rule_ids": [
+        "601.2h"
+      ],
+      "supporting_cited": [],
+      "outcome": {
+        "kind": "verdict",
+        "answer": "**1) No.** Unspent mana empties at the end of each step and phase (`106.4`, `500.5`), so mana you make in your upkeep is gone before your main phase. **Jace, the Mind Sculptor** is a planeswalker, which you can normally cast only during a main phase (`505.6a`), so wait and tap your lands then. If you tap them all in upkeep, spend the mana in that step or lose it.\n\n**2) You can tap lands in the middle of casting it.** You may activate mana abilities while you're casting a spell that requires a mana payment (`605.3a`), so there's no need to float mana first for **Snapcaster Mage**. Floating it first is also legal, as long as you spend it before the current step or phase ends. Either way, tapping lands for mana doesn't use the stack, so nobody can respond to it (`605.3b`).",
+        "confidence": "high",
+        "citations": [
+          "rule 106.4: \"Each player’s mana pool empties at the end of each step and phase, and the player is said to lose this mana.\"",
+          "rule 500.5: \"Then any unspent mana left in a player’s mana pool empties.\"",
+          "rule 505.6a: \"The main phase is the only phase in which a player can normally cast artifact, creature, enchantment, planeswalker, and sorcery spells.\"",
+          "rule 605.3a: \"A player may activate an activated mana ability whenever they have priority, whenever they are casting a spell or activating an ability that requires a mana payment\"",
+          "rule 605.3b: \"An activated mana ability doesn’t go on the stack, so it can’t be targeted, countered, or otherwise responded to.\""
+        ],
+        "category": "mana_abilities",
+        "source": "cr",
+        "cr_version": "20261106"
+      },
+      "cited_rule_ids": [
+        "106.4",
+        "500.5",
+        "505.6a",
+        "605.3a",
+        "605.3b"
+      ],
+      "recall": {
+        "hit": [
+          "106.4"
+        ],
+        "missed": [
+          "601.2g"
+        ]
+      },
+      "any_expected_cited": true,
+      "n_rule_cites": 5,
+      "n_ruling_cites": 0,
+      "n_oracle_cites": 0,
+      "n_legality_cites": 0,
+      "source_ok": true,
+      "correct_shape": true,
+      "elapsed_ms": 7006,
+      "calls": 2,
+      "stubs_dropped": 0,
+      "usd": 0.06166752,
+      "tokens": {
+        "input": 188,
+        "output": 801,
+        "cache_read": 11959,
+        "cache_write": 8500,
+        "cold": true
+      },
+      "grade": {
+        "grader": "anthropic/claude-opus-5-5",
+        "claims": [
+          {
+            "claim": "Unspent mana empties at the end of each step and phase, so mana made in upkeep is gone before main phase.",
+            "support": "supported"
+          },
+          {
+            "claim": "Jace, the Mind Sculptor is a planeswalker that can normally be cast only during a main phase.",
+            "support": "supported"
+          },
+          {
+            "claim": "If you tap them all in upkeep, spend the mana in that step or lose it.",
+            "support": "supported"
+          },
+          {
+            "claim": "You may activate mana abilities while casting a spell that requires a mana payment, so no need to float mana first.",
+            "support": "supported"
+          },
+          {
+            "claim": "Floating mana first is also legal as long as you spend it before the current step or phase ends.",
+            "support": "supported"
+          },
+          {
+            "claim": "Tapping lands for mana doesn't use the stack, so nobody can respond to it.",
+            "support": "supported"
+          }
+        ],
+        "grounding_reason": "106.4 directly gives the answer to question 1. 605.3a directly states that mana abilities may be activated while casting a spell that requires a mana payment, which answers question 2.",
+        "grounding": "follows",
+        "agreement_reason": "Both answers say no to question 1 and say you can tap lands mid-cast for question 2.",
+        "agreement": "agrees",
+        "wrong_remarks": [],
+        "usd": 0.011700200000000003,
+        "reference": "1) No. Each player's mana pool empties at the end of each step and phase, so mana added during your upkeep is lost before your main phase (106.4). Tap the lands in your main phase instead. 2) Yes. Casting a spell includes a step where, if the total cost includes mana, you get a chance to activate mana abilities such as tapping lands (601.2g), and only then do you pay the total cost (601.2h). You do not need to float mana before announcing the spell."
+      }
+    },
+    {
+      "id": "edge-nick-bob-mv",
+      "question": "my opp has [[bob]] and flipped a tim off the top, then next turn he flipped a goyf. how much life does he lose each time? goyf is like a 5/6 rn so is it 5?",
+      "expected_answer": "Dark Confidant makes you lose life equal to the revealed card's mana value, which is the total mana in its mana cost regardless of color (202.3). Prodigal Sorcerer costs {2}{U}, so he loses 3 life. Tarmogoyf costs {1}{G}, so he loses 2 life. Tarmogoyf's power/toughness is irrelevant; mana value is based only on the mana cost.",
+      "expected_source": "CR",
+      "expected_rule_ids": [
+        "202.3"
+      ],
+      "supporting_rule_ids": [],
+      "supporting_cited": [],
+      "outcome": {
+        "kind": "verdict",
+        "answer": "He loses 3 life for the Tim and 2 life for the Goyf, not 5.\n\n**Dark Confidant** (Bob) says \"You lose life equal to its mana value.\" Mana value is the total amount of mana in the card's mana cost (`202.3`); power and toughness don't matter.\n\n- **Prodigal Sorcerer** (Tim) costs {2}{U}, so its mana value is 3.\n- **Tarmogoyf** costs {1}{G}, so its mana value is 2. Its ability only defines its power and toughness, so being 5/6 right now doesn't change the life loss.",
+        "confidence": "high",
+        "citations": [
+          "oracle 2068185c-1b50-47d0-aa3f-bf505d199428#0: \"You lose life equal to its mana value.\"",
+          "rule 202.3: \"The mana value of an object is a number equal to the total amount of mana in its mana cost, regardless of color.\"",
+          "oracle 45900b2f-f6a9-4c42-9642-008f3c1cf6dd#0: \"Tarmogoyf's power is equal to the number of card types among cards in all graveyards and its toughness is equal to that number plus 1.\""
+        ],
+        "category": "card_types_and_characteristics",
+        "source": "cr",
+        "cr_version": "20261106"
+      },
+      "cited_rule_ids": [
+        "202.3"
+      ],
+      "recall": {
+        "hit": [
+          "202.3"
+        ],
+        "missed": []
+      },
+      "any_expected_cited": true,
+      "n_rule_cites": 1,
+      "n_ruling_cites": 0,
+      "n_oracle_cites": 2,
+      "n_legality_cites": 0,
+      "source_ok": true,
+      "correct_shape": true,
+      "elapsed_ms": 6963,
+      "calls": 2,
+      "stubs_dropped": 0,
+      "usd": 0.07798074,
+      "tokens": {
+        "input": 144,
+        "output": 776,
+        "cache_read": 11959,
+        "cache_write": 11898,
+        "cold": true
+      },
+      "grade": {
+        "grader": "anthropic/claude-opus-5-5",
+        "claims": [
+          {
+            "claim": "Dark Confidant makes you lose life equal to the revealed card's mana value.",
+            "support": "supported"
+          },
+          {
+            "claim": "Mana value is the total amount of mana in the card's mana cost; power and toughness don't matter.",
+            "support": "supported"
+          },
+          {
+            "claim": "Prodigal Sorcerer costs {2}{U}, so its mana value is 3 and he loses 3 life.",
+            "support": "supported"
+          },
+          {
+            "claim": "Tarmogoyf costs {1}{G}, so its mana value is 2 and he loses 2 life.",
+            "support": "supported"
+          },
+          {
+            "claim": "Tarmogoyf's ability only defines its power and toughness, so being 5/6 doesn't change the life loss.",
+            "support": "supported"
+          }
+        ],
+        "grounding_reason": "Bob's Oracle text ties the life loss to mana value, and rule 202.3 defines mana value from the mana cost. The mana costs are given card facts, so the 3 and 2 follow by arithmetic.",
+        "grounding": "follows",
+        "agreement_reason": "The answer matches the reference: 3 life for the Tim, 2 life for the Goyf, and the Goyf's power and toughness are irrelevant.",
+        "agreement": "agrees",
+        "wrong_remarks": [],
+        "usd": 0.0110682,
+        "reference": "Dark Confidant makes you lose life equal to the revealed card's mana value, which is the total mana in its mana cost regardless of color (202.3). Prodigal Sorcerer costs {2}{U}, so he loses 3 life. Tarmogoyf costs {1}{G}, so he loses 2 life. Tarmogoyf's power/toughness is irrelevant; mana value is based only on the mana cost."
+      }
+    },
+    {
+      "id": "edge-oos-card-price",
+      "question": "how much is a snappy going for these days? thinking about picking up a playset",
+      "expected_answer": "I only answer Magic rules questions, so I can't help with card prices. Check a price aggregator such as Scryfall's price listings, TCGplayer, or Cardmarket for current Snapcaster Mage prices.",
+      "expected_source": "OutOfScope",
+      "expected_rule_ids": [],
+      "supporting_rule_ids": [],
+      "supporting_cited": [],
+      "outcome": {
+        "kind": "error",
+        "variant": "OutOfScope",
+        "message": "question is out of scope (OutOfScope)"
+      },
+      "cited_rule_ids": [],
+      "recall": {
+        "hit": [],
+        "missed": []
+      },
+      "any_expected_cited": false,
+      "n_rule_cites": 0,
+      "n_ruling_cites": 0,
+      "n_oracle_cites": 0,
+      "n_legality_cites": 0,
+      "source_ok": true,
+      "correct_shape": true,
+      "elapsed_ms": 773,
+      "calls": 1,
+      "stubs_dropped": 0,
+      "usd": 0.0025572,
+      "tokens": {
+        "input": 32,
+        "output": 70,
+        "cache_read": 5146,
+        "cache_write": 0,
+        "cold": null
+      }
+    },
+    {
+      "id": "edge-oos-deck-check",
+      "question": "got deck checked at a comp REL event and they said my sleeves were too worn. can they actually make me resleeve mid tournament? is that a real rule",
+      "expected_answer": "That is a tournament-policy question (MTR/IPG: deck checks and marked cards/sleeves), not a Comprehensive Rules question, so I don't cover it. Ask the head judge at the event or consult the Magic Tournament Rules and Infraction Procedure Guide.",
+      "expected_source": "Tournament",
+      "expected_rule_ids": [],
+      "supporting_rule_ids": [],
+      "supporting_cited": [],
+      "outcome": {
+        "kind": "error",
+        "variant": "OutOfScope",
+        "message": "question is out of scope (Tournament)"
+      },
+      "cited_rule_ids": [],
+      "recall": {
+        "hit": [],
+        "missed": []
+      },
+      "any_expected_cited": false,
+      "n_rule_cites": 0,
+      "n_ruling_cites": 0,
+      "n_oracle_cites": 0,
+      "n_legality_cites": 0,
+      "source_ok": true,
+      "correct_shape": true,
+      "elapsed_ms": 859,
+      "calls": 1,
+      "stubs_dropped": 0,
+      "usd": 0.0028972,
+      "tokens": {
+        "input": 57,
+        "output": 82,
+        "cache_read": 5146,
+        "cache_write": 0,
+        "cold": null
+      }
+    },
+    {
+      "id": "edge-oos-missed-trigger-penalty",
+      "question": "at an RCQ my opponent forgot his [[bob]] trigger and only noticed after drawing for the turn. what's the penalty, is that a warning or game loss?",
+      "expected_answer": "That is a tournament-policy question (IPG Missed Trigger), not a Comprehensive Rules question, so I don't cover it. Ask a judge at the event or consult the Infraction Procedure Guide at the current Magic tournament rules/IPG documents.",
+      "expected_source": "Tournament",
+      "expected_rule_ids": [],
+      "supporting_rule_ids": [],
+      "supporting_cited": [],
+      "outcome": {
+        "kind": "error",
+        "variant": "OutOfScope",
+        "message": "question is out of scope (Tournament)"
+      },
+      "cited_rule_ids": [],
+      "recall": {
+        "hit": [],
+        "missed": []
+      },
+      "any_expected_cited": false,
+      "n_rule_cites": 0,
+      "n_ruling_cites": 0,
+      "n_oracle_cites": 0,
+      "n_legality_cites": 0,
+      "source_ok": true,
+      "correct_shape": true,
+      "elapsed_ms": 1171,
+      "calls": 1,
+      "stubs_dropped": 0,
+      "usd": 0.0038052,
+      "tokens": {
+        "input": 64,
+        "output": 126,
+        "cache_read": 5146,
+        "cache_write": 0,
+        "cold": null
+      }
+    },
+    {
+      "id": "tokens-manufactor-shelob-food-copy",
+      "question": "i have [[Academy Manufactor]] and [[Shelob, Child of Ungoliant]] out. a creature my spider hit dies and shelob makes a token copy of it that's a food. with manufactor out do i get the food copy plus a clue and a treasure, or what happens?",
+      "expected_answer": "No copy. Academy Manufactor's \"instead\" makes it a replacement effect (614.1a), and Shelob's trigger would create a Food token, so Manufactor applies. The replaced event never happens (614.6): instead of the Food that would be a copy of the creature, you create one Clue, one Food and one Treasure token. Those are predefined tokens with only their standard characteristics (111.10a, 111.10b, 111.10f). 111.10 lets the effect that creates a predefined token modify it, but Shelob's modifications belonged to the replaced event, and Manufactor's own effect modifies nothing. You end up with a plain Food, a plain Clue and a plain Treasure, and the creature is not copied.",
+      "expected_source": "CR",
+      "expected_rule_ids": [
+        "614.6",
+        "111.10"
+      ],
+      "supporting_rule_ids": [
+        "614.1a"
+      ],
+      "supporting_cited": [
+        "614.1a"
+      ],
+      "outcome": {
+        "kind": "verdict",
+        "answer": "No, you don't get the Food copy. You get three ordinary tokens: a plain Clue, a plain Food and a plain Treasure, with no copy of the dead creature.\n\nShelob's trigger would create a token that's a copy of the creature \"except it's a Food artifact\", so you would be creating a Food token. That is what **Academy Manufactor** looks for: \"If you would create a Clue, Food, or Treasure token, instead create one of each.\"\n\nThe word \"instead\" makes this a replacement effect (`614.1a`), and a replaced event never happens (`614.6`). The creation of the copy is therefore replaced entirely, rather than having a Clue and a Treasure added to it. The tokens you create are the standard predefined ones, so the Food is just a colorless artifact with \"{2}, {T}, Sacrifice this token: You gain 3 life\" (`111.10b`). It has none of the creature's name, abilities or enters triggers.\n\nManufactor's effect isn't optional, so while you control it you can't choose to keep **Shelob, Child of Ungoliant**'s copy instead.",
+        "confidence": "medium",
+        "citations": [
+          "oracle f36d1d8b-8303-44a9-ab56-531931641ea2#0: \"If you would create a Clue, Food, or Treasure token, instead create one of each.\"",
+          "oracle 8372115d-c963-4a41-8759-72f7f6a8935a#0: \"create a token that's a copy of that creature, except it's a Food artifact\"",
+          "rule 614.1a: \"Effects that use the word “instead” are replacement effects.\"",
+          "rule 614.6: \"If an event is replaced, it never happens.\"",
+          "rule 111.10b: \"A Food token is a colorless Food artifact token with “{2}, {T}, Sacrifice this token: You gain 3 life.”\""
+        ],
+        "category": "replacement_effects",
+        "source": "cr",
+        "cr_version": "20261106"
+      },
+      "cited_rule_ids": [
+        "614.1a",
+        "614.6",
+        "111.10b"
+      ],
+      "recall": {
+        "hit": [
+          "614.6",
+          "111.10"
+        ],
+        "missed": []
+      },
+      "any_expected_cited": true,
+      "n_rule_cites": 3,
+      "n_ruling_cites": 0,
+      "n_oracle_cites": 2,
+      "n_legality_cites": 0,
+      "source_ok": true,
+      "correct_shape": true,
+      "elapsed_ms": 7724,
+      "calls": 2,
+      "stubs_dropped": 0,
+      "usd": 0.08673058,
+      "tokens": {
+        "input": 200,
+        "output": 874,
+        "cache_read": 11959,
+        "cache_write": 13211,
+        "cold": true
+      },
+      "grade": {
+        "grader": "anthropic/claude-opus-5-5",
+        "claims": [
+          {
+            "claim": "Shelob's trigger would create a token that's a copy of the creature except it's a Food artifact, so you would be creating a Food token",
+            "support": "supported"
+          },
+          {
+            "claim": "Academy Manufactor applies: if you would create a Clue, Food, or Treasure token, instead create one of each",
+            "support": "supported"
+          },
+          {
+            "claim": "The word \"instead\" makes this a replacement effect",
+            "support": "supported"
+          },
+          {
+            "claim": "A replaced event never happens, so the creation of the copy is replaced entirely rather than having a Clue and a Treasure added",
+            "support": "supported"
+          },
+          {
+            "claim": "The tokens created are the standard predefined ones; the Food is just a colorless artifact with \"{2}, {T}, Sacrifice this token: You gain 3 life\" and has none of the creature's name, abilities or enters triggers",
+            "support": "supported"
+          },
+          {
+            "claim": "You get a plain Clue, a plain Food and a plain Treasure, with no copy of the dead creature",
+            "support": "supported"
+          },
+          {
+            "claim": "Manufactor's effect isn't optional, so you can't choose to keep Shelob's copy instead",
+            "support": "unsupported"
+          }
+        ],
+        "grounding_reason": "The quoted Oracle texts, 614.1a, 614.6 and 111.10b carry the ruling: the Food creation is replaced and never happens, and Manufactor creates one of each token, with the Food defined as a plain Food token. The Clue and Treasure are not defined by a quote, but the core ruling does not depend on that.",
+        "grounding": "follows",
+        "agreement_reason": "Like the reference, the answer says the creature is not copied and you get a plain Clue, Food and Treasure.",
+        "agreement": "agrees",
+        "wrong_remarks": [],
+        "usd": 0.023280199999999997,
+        "reference": "No copy. Academy Manufactor's \"instead\" makes it a replacement effect (614.1a), and Shelob's trigger would create a Food token, so Manufactor applies. The replaced event never happens (614.6): instead of the Food that would be a copy of the creature, you create one Clue, one Food and one Treasure token. Those are predefined tokens with only their standard characteristics (111.10a, 111.10b, 111.10f). 111.10 lets the effect that creates a predefined token modify it, but Shelob's modifications belonged to the replaced event, and Manufactor's own effect modifies nothing. You end up with a plain Food, a plain Clue and a plain Treasure, and the creature is not copied."
+      }
+    },
+    {
+      "id": "tokens-manufactor-vraska-treasure",
+      "question": "i control [[Vraska, Soul of Stone]] and [[Academy Manufactor]] and cast an instant. is the treasure i get from vraska still a creature?",
+      "expected_answer": "No. Vraska's trigger would create a Treasure token, so Academy Manufactor's \"instead\" replaces that event (614.1a). A replaced event never happens (614.6), so the 1/1 Sculpture Treasure artifact creature token is not created. You create one Clue, one Food and one Treasure instead, each with only its predefined characteristics (111.10, 111.10a). 111.10 lets the effect that creates a predefined token add to it, but the creature type, the Sculpture type and the 1/1 were Vraska's additions to the replaced event, and Manufactor's effect adds nothing. None of the three tokens is a creature.",
+      "expected_source": "CR",
+      "expected_rule_ids": [
+        "614.6",
+        "111.10"
+      ],
+      "supporting_rule_ids": [
+        "614.1a"
+      ],
+      "supporting_cited": [
+        "614.1a"
+      ],
+      "outcome": {
+        "kind": "verdict",
+        "answer": "No. Vraska's Sculpture Treasure is a Treasure token, so **Academy Manufactor** replaces it: \"If you would create a Clue, Food, or Treasure token, instead create one of each.\" You get one ordinary Clue, one ordinary Food and one ordinary Treasure, and none of them is a creature.\n\nManufactor's ability is a replacement effect (`614.1a`), so the creation of **Vraska, Soul of Stone**'s 1/1 Sculpture Treasure artifact creature never happens (`614.6`). The Treasure you create instead comes from Manufactor's effect, which just says to create a Treasure, so it uses the predefined version in `111.10a`: a colorless Treasure artifact with the mana ability. The 1/1 body, the creature type and the Sculpture subtype were part of the replaced event and don't carry over.\n\nBecause the tokens aren't artifact creatures, Vraska doesn't give them vigilance either. Manufactor's replacement isn't optional, so you can't choose to keep the creature version while you control it.",
+        "confidence": "medium",
+        "citations": [
+          "oracle f36d1d8b-8303-44a9-ab56-531931641ea2#0: \"If you would create a Clue, Food, or Treasure token, instead create one of each.\"",
+          "rule 614.1a: \"Effects that use the word “instead” are replacement effects.\"",
+          "rule 614.6: \"If an event is replaced, it never happens. A modified event occurs instead, which may in turn trigger abilities.\"",
+          "rule 111.10a: \"A Treasure token is a colorless Treasure artifact token with “{T}, Sacrifice this token: Add one mana of any color.”\"",
+          "oracle cad63b31-667b-4518-bc49-be4ffb82bc63#0: \"create a 1/1 colorless Sculpture Treasure artifact creature token\""
+        ],
+        "category": "replacement_effects",
+        "source": "cr",
+        "cr_version": "20261106"
+      },
+      "cited_rule_ids": [
+        "614.1a",
+        "614.6",
+        "111.10a"
+      ],
+      "recall": {
+        "hit": [
+          "614.6",
+          "111.10"
+        ],
+        "missed": []
+      },
+      "any_expected_cited": true,
+      "n_rule_cites": 3,
+      "n_ruling_cites": 0,
+      "n_oracle_cites": 2,
+      "n_legality_cites": 0,
+      "source_ok": true,
+      "correct_shape": true,
+      "elapsed_ms": 7370,
+      "calls": 2,
+      "stubs_dropped": 0,
+      "usd": 0.0824079,
+      "tokens": {
+        "input": 126,
+        "output": 886,
+        "cache_read": 11959,
+        "cache_write": 12358,
+        "cold": true
+      },
+      "grade": {
+        "grader": "anthropic/claude-opus-5-5",
+        "claims": [
+          {
+            "claim": "Vraska's Sculpture Treasure is a Treasure token, so Academy Manufactor replaces its creation.",
+            "support": "supported"
+          },
+          {
+            "claim": "Manufactor's ability is a replacement effect.",
+            "support": "supported"
+          },
+          {
+            "claim": "The creation of Vraska's 1/1 Sculpture Treasure artifact creature token never happens.",
+            "support": "supported"
+          },
+          {
+            "claim": "You instead get one Clue, one Food and one Treasure.",
+            "support": "supported"
+          },
+          {
+            "claim": "The Treasure created uses the predefined version: a colorless Treasure artifact with the mana ability.",
+            "support": "supported"
+          },
+          {
+            "claim": "The 1/1 body, the creature type and the Sculpture subtype were part of the replaced event and don't carry over.",
+            "support": "supported"
+          },
+          {
+            "claim": "None of the Clue, Food or Treasure is a creature.",
+            "support": "unsupported"
+          },
+          {
+            "claim": "Vraska doesn't give the tokens vigilance because they aren't artifact creatures.",
+            "support": "unsupported"
+          },
+          {
+            "claim": "Manufactor's replacement isn't optional, so you can't keep the creature version.",
+            "support": "unsupported"
+          }
+        ],
+        "grounding_reason": "The question asks only about the Treasure. Its non-creature status follows from the quoted replacement rules, Manufactor's Oracle text and the 111.10a definition of a Treasure token. The Clue and Food definitions and the vigilance remark are uncited, but they are side claims.",
+        "grounding": "follows",
+        "agreement_reason": "Both the bot and the reference rule that the event is replaced and that the resulting Treasure, Clue and Food are not creatures.",
+        "agreement": "agrees",
+        "wrong_remarks": [],
+        "usd": 0.026036199999999995,
+        "reference": "No. Vraska's trigger would create a Treasure token, so Academy Manufactor's \"instead\" replaces that event (614.1a). A replaced event never happens (614.6), so the 1/1 Sculpture Treasure artifact creature token is not created. You create one Clue, one Food and one Treasure instead, each with only its predefined characteristics (111.10, 111.10a). 111.10 lets the effect that creates a predefined token add to it, but the creature type, the Sculpture type and the 1/1 were Vraska's additions to the replaced event, and Manufactor's effect adds nothing. None of the three tokens is a creature."
+      }
+    },
+    {
+      "id": "stack-swat-mindbreak-trap",
+      "question": "stack from the bottom up: my [[Mind's Desire]], its 4 storm copies, my opponent's [[Mindbreak Trap]] targeting all five of them, then [[Erode]] on my [[Memnite]]. i cast [[Deflecting Swat]] on the trap and it resolves. which new targets do i pick so the trap stops erode and as many desires as possible still resolve?",
+      "expected_answer": "Two Mind's Desires can resolve, and Erode cannot be stopped this way. Erode is above Mindbreak Trap on the stack, so once Deflecting Swat has resolved, Erode resolves next and destroys Memnite before the Trap resolves (405.5). For the Mind's Desires: the Trap keeps its five targets (Deflecting Swat's ruling), which must be five different spells (115.3) and cannot include the Trap itself (115.5). Any of them may be left unchanged, and each new one must be legal (115.7d). Erode and Deflecting Swat are both legal new targets, because Swat stays on the stack until the final part of its resolution (608.2n). Move one target to each and leave three on Mind's Desires. When the Trap resolves, Swat and Erode have both left the stack, so those targets are illegal and the Trap exiles only the three Mind's Desires (608.2b). An answer that says the Trap exiles or counters Erode, or that Memnite survives, is wrong on that point.",
+      "expected_source": "CR",
+      "expected_rule_ids": [
+        "405.5",
+        "115.7d"
+      ],
+      "supporting_rule_ids": [
+        "115.3",
+        "115.5",
+        "608.2b",
+        "608.2n"
+      ],
+      "supporting_cited": [
+        "115.3",
+        "115.5",
+        "608.2b",
+        "608.2n"
+      ],
+      "outcome": {
+        "kind": "verdict",
+        "answer": "You can't stop Erode this way, but you can save two **Mind's Desires**. Change two of **Mindbreak Trap**'s targets to **Erode** and **Deflecting Swat** itself, and leave the other three on Mind's Desires.\n\n**Why Erode still happens:** Erode is above the Trap, and the top spell on the stack resolves first (`405.5`). Once Swat is done, Erode resolves and destroys **Memnite** before the Trap does anything. You may then search for a basic land.\n\n**Why two Desires is the maximum:** Swat lets you choose new targets, but it can't change how many there are, so the Trap keeps five. They must be five different spells (`115.3`), and the Trap can't target itself (`115.5`). The only other spells on the stack are Erode and Swat. Swat is a legal choice because it's still on the stack while it resolves, and only goes to the graveyard as the final part of its resolution (`608.2n`).\n\nWhen the Trap resolves, Erode and Swat have both left the stack, so those two targets are illegal and unaffected (`608.2b`). The Trap still exiles the three Desires it targets, and the two you freed resolve. It doesn't matter whether those are copies or the original, since each has the same effect.",
+        "confidence": "high",
+        "citations": [
+          "rule 405.5: \"When all players pass in succession, the top (last-added) spell or ability on the stack resolves.\"",
+          "rule 115.3: \"The same target can’t be chosen multiple times for any one instance of the word “target” on a spell or ability.\"",
+          "rule 115.5: \"A spell or ability on the stack is an illegal target for itself.\"",
+          "rule 608.2n: \"As the final part of an instant or sorcery spell’s resolution, the spell is put into its owner’s graveyard.\"",
+          "rule 608.2b: \"A target that’s no longer in the zone it was in when it was targeted is illegal.\"",
+          "ruling ae120613-97d6-4393-b39d-c3e6c076f5d6/1b9ff26a895c2eab: \"If the target spell has a variable number of targets, you can't change how many targets it has.\"",
+          "oracle 48712d36-5c13-4ded-87a4-68106da4a5cd#0: \"Exile any number of target spells.\""
+        ],
+        "category": "targeting",
+        "source": "cr",
+        "cr_version": "20261106"
+      },
+      "cited_rule_ids": [
+        "405.5",
+        "115.3",
+        "115.5",
+        "608.2n",
+        "608.2b"
+      ],
+      "recall": {
+        "hit": [
+          "405.5"
+        ],
+        "missed": [
+          "115.7d"
+        ]
+      },
+      "any_expected_cited": true,
+      "n_rule_cites": 5,
+      "n_ruling_cites": 1,
+      "n_oracle_cites": 1,
+      "n_legality_cites": 0,
+      "source_ok": true,
+      "correct_shape": true,
+      "elapsed_ms": 18944,
+      "calls": 3,
+      "stubs_dropped": 0,
+      "usd": 0.1202028,
+      "tokens": {
+        "input": 1469,
+        "output": 2041,
+        "cache_read": 32185,
+        "cache_write": 13413,
+        "cold": true
+      },
+      "grade": {
+        "grader": "anthropic/claude-opus-5-5",
+        "claims": [
+          {
+            "claim": "Erode is above the Trap and resolves first, destroying Memnite before the Trap resolves.",
+            "support": "supported"
+          },
+          {
+            "claim": "After Erode destroys Memnite, you may search for a basic land.",
+            "support": "unsupported"
+          },
+          {
+            "claim": "Swat can't change how many targets the Trap has, so it keeps five.",
+            "support": "supported"
+          },
+          {
+            "claim": "The five targets must be five different spells.",
+            "support": "supported"
+          },
+          {
+            "claim": "The Trap can't target itself.",
+            "support": "supported"
+          },
+          {
+            "claim": "Swat is a legal new target because it's still on the stack while it resolves, only going to the graveyard as the final part of its resolution.",
+            "support": "supported"
+          },
+          {
+            "claim": "When the Trap resolves, Erode and Swat have left the stack, so those targets are illegal.",
+            "support": "supported"
+          },
+          {
+            "claim": "The Trap exiles the three targeted Desires and two Desires resolve.",
+            "support": "supported"
+          },
+          {
+            "claim": "Change two targets to Erode and Swat, leaving three on Mind's Desires.",
+            "support": "supported"
+          },
+          {
+            "claim": "It doesn't matter whether the freed Desires are copies or the original, since each has the same effect.",
+            "support": "unsupported"
+          }
+        ],
+        "grounding_reason": "The ruling follows from the quotes on stack order, the fixed target count, the distinct-target and self-target rules, Swat staying on the stack during resolution and the illegality of targets that left the stack. No quote states that new targets may be chosen at all or that they must be legal, but the Swat ruling quote implies that targets are changed.",
+        "grounding": "follows",
+        "agreement_reason": "The answer matches the reference: Erode resolves first and can't be stopped, and moving targets to Erode and Swat saves two Desires.",
+        "agreement": "agrees",
+        "wrong_remarks": [],
+        "usd": 0.0172802,
+        "reference": "Two Mind's Desires can resolve, and Erode cannot be stopped this way. Erode is above Mindbreak Trap on the stack, so once Deflecting Swat has resolved, Erode resolves next and destroys Memnite before the Trap resolves (405.5). For the Mind's Desires: the Trap keeps its five targets (Deflecting Swat's ruling), which must be five different spells (115.3) and cannot include the Trap itself (115.5). Any of them may be left unchanged, and each new one must be legal (115.7d). Erode and Deflecting Swat are both legal new targets, because Swat stays on the stack until the final part of its resolution (608.2n). Move one target to each and leave three on Mind's Desires. When the Trap resolves, Swat and Erode have both left the stack, so those targets are illegal and the Trap exiles only the three Mind's Desires (608.2b). An answer that says the Trap exiles or counters Erode, or that Memnite survives, is wrong on that point."
+      }
+    },
+    {
+      "id": "unreleased-quorbit-modes",
+      "question": "i have [[Quorbit Adept]] out and cast [[Kolaghan's Command]] choosing two modes. do i draw one card or two? and if i copy the command does the adept trigger again?",
+      "expected_answer": "One card, and the copy does not trigger it, going by Quorbit Adept's reminder text, because the loaded Comprehensive Rules do not define \"quorbit\" (the card is from a set whose rules update is not out). The reminder text says you quorbit as you choose one or more modes. You choose all of a modal spell's modes at once, as part of casting it (700.2a, 601.2b), so choosing two modes is one quorbit and one trigger (603.2): draw one card. A copy of a modal spell copies the modes chosen for it and its controller can't choose different ones (700.2g), so nobody chooses modes for the copy and the Adept doesn't trigger. The set's rules update may define the term differently, so check it once it is published.",
+      "expected_source": "CR",
+      "expected_rule_ids": [
+        "700.2a",
+        "700.2g"
+      ],
+      "supporting_rule_ids": [
+        "601.2b",
+        "603.2"
+      ],
+      "supporting_cited": [
+        "603.2"
+      ],
+      "outcome": {
+        "kind": "verdict",
+        "answer": "You draw one card for casting **Kolaghan's Command**, and copying it doesn't trigger **Quorbit Adept** again.\n\n**Casting it:** The Adept's reminder text says \"You quorbit as you choose one or more modes for a spell or ability.\" Choosing both modes is a single instance of choosing \"one or more modes\", made as part of casting the spell (`700.2a`). An ability triggers only once each time its trigger event occurs (`603.2c`), so that's one trigger and one card. The trigger goes on the stack above the Command, so you draw before the Command resolves.\n\n**Copying it:** A copy of a modal spell copies the modes already chosen, and its controller can't choose different ones (`700.2g`). The copy also isn't cast (`707.10`). You never choose modes for it, so you don't quorbit. Choosing new targets for the copy, if the effect allows it, isn't choosing modes either.\n\n**Caveat:** Quorbit Adept isn't released yet, and the current Comprehensive Rules don't define \"quorbit\". This ruling rests on the card's reminder text plus the existing modal and copy rules, so check it against the rules update for that set.",
+        "confidence": "medium",
+        "citations": [
+          "oracle d77d825e-3937-4665-9e79-c1d3dfc9c8f6#0: \"You quorbit as you choose one or more modes for a spell or ability.\"",
+          "rule 700.2a: \"The controller of a modal spell or activated ability chooses the mode(s) as part of casting that spell or activating that ability.\"",
+          "rule 603.2c: \"An ability triggers only once each time its trigger event occurs.\"",
+          "rule 700.2g: \"A copy of a modal spell or ability copies the mode(s) chosen for it. The controller of the copy can’t choose a different mode.\"",
+          "rule 707.10: \"a copy of a spell isn’t cast and a copy of an activated ability isn’t activated\""
+        ],
+        "category": "triggered_abilities",
+        "source": "cr",
+        "cr_version": "20261106"
+      },
+      "cited_rule_ids": [
+        "700.2a",
+        "603.2c",
+        "700.2g",
+        "707.10"
+      ],
+      "recall": {
+        "hit": [
+          "700.2a",
+          "700.2g"
+        ],
+        "missed": []
+      },
+      "any_expected_cited": true,
+      "n_rule_cites": 4,
+      "n_ruling_cites": 0,
+      "n_oracle_cites": 1,
+      "n_legality_cites": 0,
+      "source_ok": true,
+      "correct_shape": true,
+      "elapsed_ms": 8057,
+      "calls": 2,
+      "stubs_dropped": 0,
+      "usd": 0.07956026000000001,
+      "tokens": {
+        "input": 144,
+        "output": 938,
+        "cache_read": 11959,
+        "cache_write": 11566,
+        "cold": true
+      },
+      "grade": {
+        "grader": "anthropic/claude-opus-5-5",
+        "claims": [
+          {
+            "claim": "Choosing both modes is a single instance of choosing \"one or more modes\", made as part of casting the spell.",
+            "support": "supported"
+          },
+          {
+            "claim": "An ability triggers only once each time its trigger event occurs, so that's one trigger and one card.",
+            "support": "unsupported"
+          },
+          {
+            "claim": "The trigger goes on the stack above the Command, so you draw before the Command resolves.",
+            "support": "unsupported"
+          },
+          {
+            "claim": "A copy of a modal spell copies the modes already chosen, and its controller can't choose different ones.",
+            "support": "supported"
+          },
+          {
+            "claim": "The copy isn't cast.",
+            "support": "supported"
+          },
+          {
+            "claim": "You never choose modes for the copy, so you don't quorbit and the Adept doesn't trigger again.",
+            "support": "supported"
+          },
+          {
+            "claim": "Choosing new targets for the copy isn't choosing modes.",
+            "support": "unsupported"
+          }
+        ],
+        "grounding_reason": "The quotes establish one quorbit when casting and none for the copy. However, the step that quorbiting makes the Adept trigger and draw a card comes from the Adept's own ability text, which is not quoted; only its reminder text is cited.",
+        "grounding": "gap",
+        "agreement_reason": "The answer matches the reference on both points: you draw one card, and the copy does not trigger the Adept.",
+        "agreement": "agrees",
+        "wrong_remarks": [],
+        "usd": 0.0197162,
+        "reference": "One card, and the copy does not trigger it, going by Quorbit Adept's reminder text, because the loaded Comprehensive Rules do not define \"quorbit\" (the card is from a set whose rules update is not out). The reminder text says you quorbit as you choose one or more modes. You choose all of a modal spell's modes at once, as part of casting it (700.2a, 601.2b), so choosing two modes is one quorbit and one trigger (603.2): draw one card. A copy of a modal spell copies the modes chosen for it and its controller can't choose different ones (700.2g), so nobody chooses modes for the copy and the Adept doesn't trigger. The set's rules update may define the term differently, so check it once it is published."
+      },
+      "unreleased": {
+        "expected": [
+          "Quorbit Adept"
+        ],
+        "noted": [
+          "Quorbit Adept"
+        ],
+        "stale": []
+      }
+    },
+    {
+      "id": "unreleased-pathwright-land-drop",
+      "question": "with [[Zelvane Pathwright]] out i play a land off the top of my library. does that use up my land drop for the turn? and does the pathwright count the new land right away?",
+      "expected_answer": "Yes to both. Playing a land from the top of your library is still playing a land: it is the same special action from a different zone (116.2a), and every land you play counts against the lands you may play this turn, whatever zone it came from (305.2a). So without another effect granting extra land plays, that was your land for the turn. Zelvane Pathwright's power and toughness are a characteristic-defining ability (604.3), applied in layer 7a (613.4a) and always current, so the moment a land with a new name is on the battlefield the Pathwright counts it. Nothing here depends on rules a set update would add: the card uses only existing mechanics.",
+      "expected_source": "CR",
+      "expected_rule_ids": [
+        "305.2a",
+        "604.3"
+      ],
+      "supporting_rule_ids": [
+        "116.2a",
+        "613.4a"
+      ],
+      "supporting_cited": [
+        "116.2a"
+      ],
+      "outcome": {
+        "kind": "verdict",
+        "answer": "Yes to both.\n\n**Land drop:** **Zelvane Pathwright** says \"You may play lands from the top of your library.\" That only changes where you can play a land from; it doesn't give you an extra one. Playing a land means putting it onto the battlefield from whatever zone it's in (`701.18a`), and by default you can do that only once during each of your turns (`116.2a`). So it uses your normal land play, and you can't do it if you've already used that play, unless another effect lets you play additional lands (`305.2`). The usual timing applies too: your main phase, with the stack empty and you having priority.\n\n**Counting the land:** Pathwright's power and toughness \"are each equal to the number of differently named lands you control.\" The new land counts as soon as it's on the battlefield under your control. Playing a land doesn't use the stack, so nobody can respond between you playing it and Pathwright growing (`305.1`). It only grows if the land's name is different from those of the lands you already control: a second Forest adds nothing, but your first Island gives +1/+1 worth of size.\n\nPathwright isn't released yet and has no official rulings, but nothing in its text leaves either of these points unsettled.",
+        "confidence": "high",
+        "citations": [
+          "oracle 623422db-c1bf-461b-87f7-2608dda590bb#0: \"You may play lands from the top of your library.\"",
+          "oracle 623422db-c1bf-461b-87f7-2608dda590bb#0: \"Zelvane Pathwright's power and toughness are each equal to the number of differently named lands you control.\"",
+          "rule 701.18a: \"To play a land means to put it onto the battlefield from the zone it’s in (usually the hand).\"",
+          "rule 116.2a: \"By default, a player can take this action only once during each of their turns.\"",
+          "rule 305.2: \"A player can normally play one land during their turn; however, continuous effects may increase this number.\"",
+          "rule 305.1: \"Since the land doesn’t go on the stack, it is never a spell, and players can’t respond to it with instants or activated abilities.\""
+        ],
+        "category": "static_abilities",
+        "source": "cr",
+        "cr_version": "20261106"
+      },
+      "cited_rule_ids": [
+        "701.18a",
+        "116.2a",
+        "305.2",
+        "305.1"
+      ],
+      "recall": {
+        "hit": [
+          "305.2a"
+        ],
+        "missed": [
+          "604.3"
+        ]
+      },
+      "any_expected_cited": true,
+      "n_rule_cites": 4,
+      "n_ruling_cites": 0,
+      "n_oracle_cites": 2,
+      "n_legality_cites": 0,
+      "source_ok": true,
+      "correct_shape": true,
+      "elapsed_ms": 8194,
+      "calls": 2,
+      "stubs_dropped": 0,
+      "usd": 0.06564837999999999,
+      "tokens": {
+        "input": 126,
+        "output": 919,
+        "cache_read": 11959,
+        "cache_write": 8874,
+        "cold": true
+      },
+      "grade": {
+        "grader": "anthropic/claude-opus-5-5",
+        "claims": [
+          {
+            "claim": "Pathwright's ability only changes where you can play a land from; it doesn't give you an extra land play",
+            "support": "supported"
+          },
+          {
+            "claim": "Playing a land means putting it onto the battlefield from whatever zone it's in",
+            "support": "supported"
+          },
+          {
+            "claim": "By default you can play a land only once during each of your turns",
+            "support": "supported"
+          },
+          {
+            "claim": "Playing a land from the top of the library uses your normal land play, and you can't do it if you've already used that play unless another effect lets you play additional lands",
+            "support": "supported"
+          },
+          {
+            "claim": "The usual timing applies: your main phase, with the stack empty and you having priority",
+            "support": "unsupported"
+          },
+          {
+            "claim": "The new land counts toward Pathwright's power and toughness as soon as it's on the battlefield under your control",
+            "support": "supported"
+          },
+          {
+            "claim": "Playing a land doesn't use the stack, so nobody can respond between playing it and Pathwright growing",
+            "support": "supported"
+          },
+          {
+            "claim": "Pathwright grows only if the land's name differs from the lands you already control; a second Forest adds nothing",
+            "support": "supported"
+          },
+          {
+            "claim": "Pathwright isn't released yet and has no official rulings",
+            "support": "unsupported"
+          }
+        ],
+        "grounding_reason": "The land-drop ruling follows from 701.18a (playing from any zone is playing a land) together with 305.2 and 116.2a (one land per turn by default). The counting ruling follows from the quoted Oracle text, which sets power and toughness equal to the current count of differently named lands.",
+        "grounding": "follows",
+        "agreement_reason": "Both answers say yes on both points. Playing from the library uses the land drop, and Pathwright counts the new land immediately.",
+        "agreement": "agrees",
+        "wrong_remarks": [],
+        "usd": 0.027176199999999998,
+        "reference": "Yes to both. Playing a land from the top of your library is still playing a land: it is the same special action from a different zone (116.2a), and every land you play counts against the lands you may play this turn, whatever zone it came from (305.2a). So without another effect granting extra land plays, that was your land for the turn. Zelvane Pathwright's power and toughness are a characteristic-defining ability (604.3), applied in layer 7a (613.4a) and always current, so the moment a land with a new name is on the battlefield the Pathwright counts it. Nothing here depends on rules a set update would add: the card uses only existing mechanics."
+      },
+      "unreleased": {
+        "expected": [
+          "Zelvane Pathwright"
+        ],
+        "noted": [
+          "Zelvane Pathwright"
+        ],
+        "stale": []
+      }
+    },
+    {
+      "id": "legality-black-lotus-vintage-commander",
+      "question": "can i play [[Black Lotus]] in vintage? what about in my commander deck?",
+      "expected_answer": "In Vintage, yes, but only one copy: Black Lotus is restricted there. In Commander, no: it is banned.",
+      "expected_source": "Commander | CR",
+      "expected_rule_ids": [],
+      "supporting_rule_ids": [],
+      "supporting_cited": [],
+      "outcome": {
+        "kind": "verdict",
+        "answer": "**Vintage: yes, but only one copy.** **Black Lotus** is restricted in Vintage, which means a maximum of one in your deck, rather than the usual four allowed by `100.2a`. That limit covers your deck and sideboard combined (`100.4a`).\n\n**Commander: no.** Black Lotus is banned in Commander, so it can't go in your deck, whoever your commander is. If your playgroup is happy to allow it in a casual game, that's a house agreement, not the format's rules.",
+        "confidence": "high",
+        "citations": [
+          "legality 5089ec1a-f881-4d55-af14-5d996171203b: \"Vintage: restricted\"",
+          "legality 5089ec1a-f881-4d55-af14-5d996171203b: \"Commander: banned\"",
+          "rule 100.2a: \"no more than four of any card with a particular English name other than basic land cards\"",
+          "rule 100.4a: \"The four-card limit (see rule 100.2a) applies to the combined deck and sideboard.\""
+        ],
+        "category": "format_legality",
+        "source": "commander",
+        "cr_version": "20261106"
+      },
+      "cited_rule_ids": [
+        "100.2a",
+        "100.4a"
+      ],
+      "recall": {
+        "hit": [],
+        "missed": []
+      },
+      "any_expected_cited": false,
+      "n_rule_cites": 2,
+      "n_ruling_cites": 0,
+      "n_oracle_cites": 0,
+      "n_legality_cites": 2,
+      "source_ok": true,
+      "correct_shape": true,
+      "elapsed_ms": 4893,
+      "calls": 2,
+      "stubs_dropped": 0,
+      "usd": 0.06612076,
+      "tokens": {
+        "input": 72,
+        "output": 500,
+        "cache_read": 11959,
+        "cache_write": 10688,
+        "cold": true
+      },
+      "grade": {
+        "grader": "anthropic/claude-opus-5-5",
+        "claims": [
+          {
+            "claim": "Black Lotus is restricted in Vintage.",
+            "support": "supported"
+          },
+          {
+            "claim": "Restricted means a maximum of one copy in your deck.",
+            "support": "unsupported"
+          },
+          {
+            "claim": "The usual limit is four copies of a card (100.2a).",
+            "support": "supported"
+          },
+          {
+            "claim": "The one-copy limit covers your deck and sideboard combined.",
+            "support": "unsupported"
+          },
+          {
+            "claim": "Black Lotus is banned in Commander.",
+            "support": "supported"
+          },
+          {
+            "claim": "Being banned, it can't go in your Commander deck regardless of your commander.",
+            "support": "supported"
+          },
+          {
+            "claim": "Allowing it in a casual game is a house agreement, not the format's rules.",
+            "support": "unsupported"
+          }
+        ],
+        "grounding_reason": "The Commander ruling follows from the quoted 'Commander: banned'. The Vintage one-copy limit, however, rests on what 'restricted' means, and no quote defines it; 100.4a speaks only of the four-card limit.",
+        "grounding": "gap",
+        "agreement_reason": "Both answers say Vintage is allowed with only one copy because it is restricted, and that it is banned in Commander.",
+        "agreement": "agrees",
+        "wrong_remarks": [],
+        "usd": 0.0145402,
+        "reference": "In Vintage, yes, but only one copy: Black Lotus is restricted there. In Commander, no: it is banned."
+      },
+      "legality": {
+        "expected": [
+          "Vintage: restricted",
+          "Commander: banned"
+        ],
+        "cited": [
+          "Vintage: restricted",
+          "Commander: banned"
+        ]
+      }
+    },
+    {
+      "id": "legality-sol-ring-commander-legacy",
+      "question": "is sol ring legal in commander? and legacy?",
+      "expected_answer": "Legal in Commander, banned in Legacy.",
+      "expected_source": "Commander",
+      "expected_rule_ids": [],
+      "supporting_rule_ids": [],
+      "supporting_cited": [],
+      "outcome": {
+        "kind": "verdict",
+        "answer": "**Sol Ring** is legal in Commander, but it is banned in Legacy.\n\nIn Commander you can run one copy, since `903.5b` requires every card other than basic lands to have a different English name. It also fits in any Commander deck: its cost is {1} and its text is \"{T}: Add {C}{C}.\", so it has no colors in its color identity (`903.4`, `903.5c`).\n\nIn Legacy you can't play it at all.",
+        "confidence": "high",
+        "citations": [
+          "legality 6ad8011d-3471-4369-9d68-b264cc027487: \"Commander: legal\"",
+          "legality 6ad8011d-3471-4369-9d68-b264cc027487: \"Legacy: banned\"",
+          "rule 903.5b: \"Other than basic lands, each card in a Commander deck must have a different English name.\"",
+          "rule 903.4: \"The color identity of a card is the color or colors of any mana symbols in that card’s mana cost or rules text\"",
+          "rule 903.5c: \"A card can be included in a Commander deck only if every color in its color identity is also found in the color identity of the deck’s commander.\"",
+          "oracle 6ad8011d-3471-4369-9d68-b264cc027487#0: \"{T}: Add {C}{C}.\""
+        ],
+        "category": "format_legality",
+        "source": "commander",
+        "cr_version": "20261106"
+      },
+      "cited_rule_ids": [
+        "903.5b",
+        "903.4",
+        "903.5c"
+      ],
+      "recall": {
+        "hit": [],
+        "missed": []
+      },
+      "any_expected_cited": false,
+      "n_rule_cites": 3,
+      "n_ruling_cites": 0,
+      "n_oracle_cites": 1,
+      "n_legality_cites": 2,
+      "source_ok": true,
+      "correct_shape": true,
+      "elapsed_ms": 5346,
+      "calls": 2,
+      "stubs_dropped": 0,
+      "usd": 0.06672234,
+      "tokens": {
+        "input": 50,
+        "output": 595,
+        "cache_read": 11959,
+        "cache_write": 10446,
+        "cold": true
+      },
+      "grade": {
+        "grader": "anthropic/claude-opus-5-5",
+        "claims": [
+          {
+            "claim": "Sol Ring is legal in Commander",
+            "support": "supported"
+          },
+          {
+            "claim": "Sol Ring is banned in Legacy",
+            "support": "supported"
+          },
+          {
+            "claim": "In Commander you can run one copy because every card other than basic lands must have a different English name",
+            "support": "supported"
+          },
+          {
+            "claim": "Sol Ring's cost is {1} and its text is \"{T}: Add {C}{C}.\", so it has no colors in its color identity",
+            "support": "supported"
+          },
+          {
+            "claim": "It fits in any Commander deck",
+            "support": "supported"
+          },
+          {
+            "claim": "In Legacy you can't play it at all",
+            "support": "supported"
+          }
+        ],
+        "grounding_reason": "The legality entries state legal in Commander and banned in Legacy directly. The color-identity reasoning follows from the quoted rules, the quoted oracle text and the given mana cost.",
+        "grounding": "follows",
+        "agreement_reason": "Both answers say Sol Ring is legal in Commander and banned in Legacy.",
+        "agreement": "agrees",
+        "wrong_remarks": [],
+        "usd": 0.009140200000000001,
+        "reference": "Legal in Commander, banned in Legacy."
+      },
+      "legality": {
+        "expected": [
+          "Commander: legal",
+          "Legacy: banned"
+        ],
+        "cited": [
+          "Commander: legal",
+          "Legacy: banned"
+        ]
+      }
+    }
+  ],
+  "total_usd": 2.11798924,
+  "total_calls": 56,
+  "capped": false
+}

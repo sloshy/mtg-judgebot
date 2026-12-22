@@ -386,7 +386,7 @@ mod tests {
 
     fn body_with(stop: &str, content: &Value, stop_details: &Value) -> Value {
         json!({
-            "id": "msg_1", "model": "claude-opus-5-5", "role": "assistant",
+            "id": "msg_1", "model": "claude-opus-5-6", "role": "assistant",
             "content": content, "stop_reason": stop, "stop_details": stop_details,
             "usage": {"input_tokens": 10, "output_tokens": 5}
         })
@@ -465,7 +465,7 @@ mod tests {
             tool_calls: vec![],
             stop,
             usage: Some(Usage::default()),
-            model: "claude-opus-5-5".into(),
+            model: "claude-opus-5-6".into(),
             assistant: AssistantTurn {
                 backend: "test",
                 raw: Value::Null,
@@ -781,7 +781,7 @@ mod tests {
         // Assert what actually went over the wire.
         let reqs = server.received_requests().await.unwrap_or_default();
         let sent: Value = serde_json::from_slice(&reqs.first().map_or_default(|r| r.body.clone()))?;
-        assert_eq!(at(&sent, "/model"), "claude-opus-5-5");
+        assert_eq!(at(&sent, "/model"), "claude-opus-5-6");
         assert_eq!(at(&sent, "/output_config/effort"), "low");
         assert_eq!(at(&sent, "/output_config/format/type"), "json_schema");
         assert!(sent.get("temperature").is_none());
