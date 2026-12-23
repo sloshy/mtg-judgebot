@@ -219,9 +219,9 @@ columns and indexes) and `pg_trgm` (trigram similarity). Migrations are in
 | `printed_names` | Scryfall bulk `default_cards` | daily | every name ever printed, for old or errata'd names |
 | `rulings` | Scryfall bulk `rulings` | daily | keyed by a hash of the content, so a re-import is the same ruling |
 | `rules`, `glossary` | the CR `.txt` from Wizards | on release, detected daily | see chunking below |
-| `card_aliases` | `data/aliases.yaml` | when the built-in copy changes, detected daily | nicknames |
-| `card_notes` | `data/notes.yaml` | when the built-in copy changes, detected daily | nightmare cards |
-| `curated_lists` | each alias or note load | with the list | where each list came from (built-in or a file), and its digest |
+| `card_aliases` | `data/aliases.yaml` and the operator's changes | when either changes, detected daily | nicknames |
+| `card_notes` | `data/notes.yaml` and the operator's changes | when either changes, detected daily | nightmare cards |
+| `curated_changes`, `curated_lists` | each alias or note load | with the list | the operator's changes to each list, and when it was loaded |
 | `rule_sections` | the CR `.txt` from Wizards | with each CR load | each section's title and part |
 | `categories` | `data/categories.yaml`, via the compiled enum | with each CR load and each refresh | category → CR sections, named by title in the file and stored as the numbers they have in the loaded CR |
 | `calls`, `ratings` | every interface | continuous | answers and their votes |

@@ -28,10 +28,9 @@ A flat mapping of nickname to canonical card name: `bob: Dark Confidant`,
   a suffix.
 
 The list is compiled into the binary. After an edit, rebuild and run
-`judgebot ingest aliases` with no file, which loads the built-in copy (as `init` and the
-scheduled refresh do). Naming a file (`judgebot ingest aliases data/aliases.yaml`) loads
-that file as the operator's own list, which opts it out of built-in updates
-([Reloading](#reloading)).
+`judgebot ingest aliases`, which loads the built-in copy with the operator's changes over
+it (as `init` and the scheduled refresh do). An operator who wants a nickname of their own
+loads a file of changes and does not edit this one ([Reloading](#reloading)).
 
 ## `data/notes.yaml`: nightmare cards
 
@@ -47,8 +46,7 @@ numbers after each Comprehensive Rules release. A note can
 also settle a card the rules text and rulings leave open, such as Academy Manufactor's
 "one of each".
 
-Loading works as for aliases: rebuild, then `judgebot ingest notes` with no file. Naming a
-file opts the list out of built-in updates ([Reloading](#reloading)).
+Loading works as for aliases: rebuild, then `judgebot ingest notes`.
 
 ## `data/categories.yaml`: the taxonomy
 
@@ -123,23 +121,19 @@ Extend it when adding capability, and re-verify rule ids on each CR release.
 
 ## Reloading
 
-Each load records where its list came from: `builtin` (`init`, or `aliases` / `notes`
-with no file) or `file`, with a digest of the YAML. The scheduled refresh's `lists` step
-reloads a built-in list when the binary's copy differs, so an edit merged here reaches
-every deployment that uses the built-in lists on its first refresh after the upgrade. A
-list loaded from a file is the operator's, and neither the refresh nor `init` touches it.
-Loading a file therefore opts that list out of built-in updates, even a file identical to
-the built-in copy, until `aliases` or `notes` is run again with no file. The image carries
-binaries only, no `data/`, so on a deploy host without a Rust toolchain, mount the file in:
-`docker compose run --rm -v ./data:/data:ro refresh aliases /data/aliases.yaml`.
+The database's lists are always built from two parts: the copy in the binary, and the
+operator's changes, kept in their own table. The scheduled refresh's `lists` step builds
+them again whenever the result would differ, so an edit merged here reaches every
+deployment on its first refresh after the upgrade, and an operator's own entry still wins.
+The operator's side is described in the
+[deployment guide](../../self-hosting/deployment/#curated-lists).
 
-A list loaded by a release before the record existed has none. The refresh adopts it as
-built-in only when its table holds exactly what the binary's copy, or an earlier
-release's built-in copy, loads. Otherwise it leaves the list alone and logs a warning
-until the operator runs `aliases <file>` (keep theirs) or `aliases` with no file (take
-the built-in copy), and likewise for `notes`.
+A list loaded by a 2.x release does not say which entries are the operator's. The first
+load converts it: an entry that the binary's copy or an earlier release's has is taken as
+built-in, and any other becomes one of the operator's changes.
 
 The earlier copies are `data/legacy/`, listed in `LEGACY` in
 `crates/bot/src/ingest/aliases.rs` and `notes.rs`. **A change to a list's entries (not
 only its comments) copies the file as it was before the change into `data/legacy/` and
-appends it to `LEGACY`**, so a database still holding that release's rows is recognised.
+appends it to `LEGACY`**, so that converting a list
+from that release does not take its old entries for the operator's.

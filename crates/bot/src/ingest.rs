@@ -171,10 +171,8 @@ fn load_config() -> Result<crate::config::Config> {
 /// Unlike [`refresh`] it stops at the first failure, because each step needs
 /// the one before it (aliases resolve against cards, embeddings read rules).
 /// Every step is idempotent, so the fix for a failed `init` is to run it
-/// again. It loads the built-in alias and note lists, replacing the tables
-/// and recording them as built-in, so the refresh keeps them current
-/// ([`lists`]). A list the operator loaded from a file is kept, with a
-/// warning, so a re-run never replaces it. With no
+/// again. It loads the built-in alias and note lists with the operator's
+/// changes over them ([`lists`]), so a re-run never loses a change. With no
 /// embedder configured `embed` skips itself with a warning, and with no
 /// `DISCORD_TOKEN` the emoji step is skipped the same way.
 ///
@@ -409,14 +407,14 @@ async fn init_data(
     Ok(())
 }
 
-/// One of `init`'s two list steps ([`lists::init_list`]), logged as its own.
+/// One of `init`'s two list steps ([`lists::load`]), logged as its own.
 async fn init_list(
     lease: &mut RefreshLease,
     steps: &mut InitSteps,
     list: lists::List,
 ) -> Result<lists::ListOutcome> {
     let t = steps.next(lease, list.name()).await?;
-    let r = lists::init_list(lease, list).await?;
+    let r = lists::load(lease, list, lists::Edit::Keep).await?;
     InitSteps::done(list.name(), t);
     Ok(r)
 }

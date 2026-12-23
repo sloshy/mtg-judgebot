@@ -1,18 +1,16 @@
 //! Hand-curated nickname loader: YAML (`alias: Card Name`) -> `card_aliases`
-//! (lowercased). Names are resolved case-insensitively against `cards.name`,
-//! then `card_faces.name`; unresolved names are reported and skipped. The
-//! table is replaced wholesale, and where the list came from is recorded in
-//! the same transaction ([`super::lists`]).
+//! (lowercased). The table is the built-in copy with the operator's changes
+//! over it ([`super::lists`]), replaced wholesale. Names are resolved
+//! case-insensitively ([`super::lists::CardNames`]); unresolved names are reported and skipped.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context as _, Result};
 use sqlx::{PgConnection, PgPool, Postgres, QueryBuilder};
 use uuid::Uuid;
 
 use super::{
-    RefreshLease,
-    lists::{self, List, ListText, Loaded, Resolved, Source, Warnings},
+    lists::{self, CardNames, Changes, Curated, List, Resolved, Warnings},
     scryfall::BATCH,
 };
 
@@ -50,154 +48,91 @@ pub(crate) fn parse_alias_yaml(text: &str) -> Result<Vec<(String, String)>> {
         .collect())
 }
 
-/// The cards each lowercased name means, from `rows` of
-/// `(lower(name), oracle_id)`.
-fn by_name(rows: Vec<(String, Uuid)>) -> BTreeMap<String, BTreeSet<Uuid>> {
-    let mut by_name: BTreeMap<String, BTreeSet<Uuid>> = BTreeMap::new();
-    for (name, id) in rows {
-        by_name.entry(name).or_default().insert(id);
+/// The nickname list ([`List::Aliases`]).
+pub(super) struct Aliases;
+
+impl Curated for Aliases {
+    const LIST: List = List::Aliases;
+    type Row = Row;
+
+    /// A name is looked up among card names first and face names only when no
+    /// card has it, so a card's own name wins over the same name on another
+    /// card's face (Lightning Bolt, and the Lightning Bolt face of an
+    /// Emeritus). A name that means several cards at the level it is found
+    /// (Un-cards share names across variants) is left unresolved rather than
+    /// given to whichever row the database returned first.
+    ///
+    /// A change whose card does not resolve leaves its alias out: the
+    /// built-in entry it replaces is not what the operator asked for.
+    async fn compose(
+        pool: &PgPool,
+        base: &str,
+        changes: &Changes,
+        warnings: Warnings,
+    ) -> Result<Resolved<Row>> {
+        let mut wanted: BTreeMap<String, String> = BTreeMap::new();
+        for (alias, name) in parse_alias_yaml(base)? {
+            wanted.entry(alias).or_insert(name);
+        }
+        for (alias, change) in changes.iter() {
+            let before = match change {
+                Some(name) => wanted.insert(alias.to_owned(), name.to_owned()),
+                None => wanted.remove(alias),
+            };
+            warnings.change(Self::LIST, alias, change, before.as_deref());
+        }
+        let cards = CardNames::find(pool, wanted.values()).await?;
+        let (mut rows, mut unresolved) = (Vec::new(), Vec::new());
+        for (alias, name) in wanted {
+            match cards.one(Self::LIST, &name, warnings) {
+                Some(id) => rows.push((alias, id)),
+                None => unresolved.push(name),
+            }
+        }
+        Ok(Resolved { rows, unresolved })
     }
-    by_name
-}
 
-/// The rows YAML `text` loads against today's cards, without writing them.
-///
-/// A name is looked up among card names first and face names only when no
-/// card has it, so a card's own name wins over the same name on another
-/// card's face (Lightning Bolt, and the Lightning Bolt face of an Emeritus).
-/// A name that means several cards at the level it is found (Un-cards share
-/// names across variants) is ambiguous and left unresolved, as the notes
-/// loader and the card resolver do, rather than given to whichever row the
-/// database returned first.
-///
-/// # Errors
-/// On parse or database failure.
-pub(super) async fn resolve(
-    pool: &PgPool,
-    text: &str,
-    warnings: Warnings,
-) -> Result<Resolved<Row>> {
-    let pairs = parse_alias_yaml(text)?;
-    let wanted: Vec<String> = pairs
-        .iter()
-        .map(|(_, n)| n.to_lowercase())
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .collect();
-
-    let cards = by_name(
-        sqlx::query_as("SELECT lower(name), oracle_id FROM cards WHERE lower(name) = ANY($1)")
-            .bind(&wanted)
+    async fn loaded(pool: &PgPool) -> Result<BTreeSet<Row>> {
+        let rows: Vec<Row> = sqlx::query_as("SELECT alias, oracle_id FROM card_aliases")
             .fetch_all(pool)
             .await
-            .context("resolving alias names against cards")?,
-    );
-    let faces = by_name(
-        sqlx::query_as(
-            "SELECT DISTINCT lower(name), oracle_id FROM card_faces WHERE lower(name) = ANY($1)",
-        )
-        .bind(&wanted)
-        .fetch_all(pool)
-        .await
-        .context("resolving alias names against card_faces")?,
-    );
-
-    let mut resolved = Resolved::default();
-    let mut seen_alias: HashSet<String> = HashSet::new();
-    for (alias, name) in pairs {
-        if !seen_alias.insert(alias.clone()) {
-            if warnings == Warnings::Log {
-                tracing::warn!(alias, "aliases: duplicate alias; first wins");
-            }
-            continue;
-        }
-        let key = name.to_lowercase();
-        let ids = cards.get(&key).or_else(|| faces.get(&key));
-        match ids.map(|ids| (ids.len(), ids.first())) {
-            Some((1, Some(id))) => resolved.rows.push((alias, *id)),
-            Some((n, _)) if n > 1 => {
-                if warnings == Warnings::Log {
-                    tracing::warn!(
-                        alias,
-                        name,
-                        candidates = n,
-                        "aliases: card name is ambiguous; use the full name"
-                    );
-                }
-                resolved.unresolved.push(name);
-            }
-            _ => resolved.unresolved.push(name),
-        }
+            .context("reading card_aliases")?;
+        Ok(rows.into_iter().collect())
     }
-    Ok(resolved)
-}
 
-/// What `card_aliases` holds now.
-///
-/// # Errors
-/// On a database failure.
-pub(super) async fn loaded(pool: &PgPool) -> Result<BTreeSet<Row>> {
-    let rows: Vec<Row> = sqlx::query_as("SELECT alias, oracle_id FROM card_aliases")
-        .fetch_all(pool)
-        .await
-        .context("reading card_aliases")?;
-    Ok(rows.into_iter().collect())
-}
+    async fn described(pool: &PgPool, rows: &BTreeSet<Row>) -> Result<BTreeMap<String, String>> {
+        let names = lists::card_names(pool, rows.iter().map(|(_, id)| *id)).await?;
+        Ok(rows
+            .iter()
+            .filter_map(|(alias, id)| Some((alias.clone(), names.get(id)?.clone())))
+            .collect())
+    }
 
-/// Replace `card_aliases` with `rows`, inside the caller's transaction.
-async fn replace(tx: &mut PgConnection, rows: &[Row]) -> Result<()> {
-    sqlx::query!("DELETE FROM card_aliases")
-        .execute(&mut *tx)
-        .await
-        .context("clearing card_aliases")?;
-    for chunk in rows.chunks(BATCH) {
-        let mut qb: QueryBuilder<Postgres> =
-            QueryBuilder::new("INSERT INTO card_aliases (alias, oracle_id) ");
-        qb.push_values(chunk, |mut b, (alias, id)| {
-            b.push_bind(alias).push_bind(id);
-        });
-        qb.build()
+    async fn replace(tx: &mut PgConnection, rows: &[Row]) -> Result<()> {
+        sqlx::query!("DELETE FROM card_aliases")
             .execute(&mut *tx)
             .await
-            .context("inserting card_aliases")?;
+            .context("clearing card_aliases")?;
+        for chunk in rows.chunks(BATCH) {
+            let mut qb: QueryBuilder<Postgres> =
+                QueryBuilder::new("INSERT INTO card_aliases (alias, oracle_id) ");
+            qb.push_values(chunk, |mut b, (alias, id)| {
+                b.push_bind(alias).push_bind(id);
+            });
+            qb.build()
+                .execute(&mut *tx)
+                .await
+                .context("inserting card_aliases")?;
+        }
+        Ok(())
     }
-    Ok(())
-}
-
-/// Load aliases from `text` (the built-in copy or an operator's file),
-/// replacing the table contents and recording the source in the same
-/// transaction. Unresolved card names are reported as warnings and skipped.
-///
-/// # Errors
-/// On parse or database failure.
-pub async fn run(lease: &mut RefreshLease, text: &ListText) -> Result<Loaded> {
-    let pool = lease.pool();
-    if text.source() == Source::Builtin {
-        lists::ensure_cards(pool, List::Aliases).await?;
-    }
-    let resolved = resolve(pool, text.yaml(List::Aliases), Warnings::Log).await?;
-    let mut tx = pool.begin().await?;
-    replace(&mut tx, &resolved.rows).await?;
-    lists::record(&mut tx, List::Aliases, text).await?;
-    tx.commit().await?;
-    let loaded = resolved.loaded();
-    tracing::info!(
-        rows = loaded.rows,
-        unresolved = loaded.unresolved,
-        source = text.source().as_str(),
-        "card_aliases replaced"
-    );
-    if !resolved.unresolved.is_empty() {
-        tracing::warn!(names = ?resolved.unresolved, "aliases: unresolved card names (run `judgebot ingest cards` first?)");
-    }
-    Ok(loaded)
 }
 
 #[cfg(test)]
 mod tests {
     use uuid::Uuid;
 
-    use super::{Warnings, parse_alias_yaml, resolve};
+    use super::{Aliases, Changes, Curated as _, Warnings, parse_alias_yaml};
 
     #[test]
     fn alias_yaml_parses_quotes_and_comments() -> anyhow::Result<()> {
@@ -249,9 +184,10 @@ mod tests {
         .await?;
         card("Sly Spy", &["Sly Spy"]).await?;
         card("Sly Spy", &["Sly Spy"]).await?;
-        let r = resolve(
+        let r = Aliases::compose(
             &pool,
             "bolt: Lightning Bolt\nspy: Sly Spy\nemeritus: Emeritus of Conflict\n",
+            &Changes::default(),
             Warnings::Quiet,
         )
         .await?;

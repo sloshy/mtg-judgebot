@@ -78,7 +78,7 @@ again for every rule and glossary entry, and stored calls and ratings cannot be
 re-ingested, so without the dump they are lost.
 
 Nearly all of an instance's state is in the database: calls, ratings, the feedback
-queue, the spend ledger, refresh runs, the curated lists' records. Outside it, copy
+queue, the spend ledger, refresh runs, your changes to the curated lists. Outside it, copy
 these files from the old checkout to the new one:
 
 - `.env`, and `.env.deploy` when the `tunnel` or `backup` profile is on.
@@ -1247,8 +1247,8 @@ steps, in order:
 2. `rules latest`: reads Wizards' rules page, compares the linked
    `MagicCompRules <date>.txt` against `max(rules.cr_version)` and loads it only when
    the version differs.
-3. `lists`: reloads the built-in alias and note lists when an upgrade changed them, and
-   leaves a list you loaded from your own file alone (see below).
+3. `lists`: rebuilds the alias and note lists from the built-in copies with your changes
+   over them, when an upgrade, your changes or the cards altered the result (see below).
 4. `prune`: deletes calls older than `JUDGE_CALL_RETENTION_DAYS`, with their ratings
    (see Retention below). Skipped when the variable is unset or `0`.
 5. `sweep`: clears the address and user agent of web ratings older than
@@ -1555,37 +1555,48 @@ already-loaded version that way, delete the cached txt first.
 
 ### Curated lists
 
-The nickname list (`card_aliases`) and the notes on hard cards (`card_notes`) come from
-`data/aliases.yaml` and `data/notes.yaml`, which are compiled into the binary. Each load
-records where its list came from in `curated_lists`: `builtin` for `init` and for
-`judgebot ingest aliases` / `notes` with no file, `file` when you name one. It also
-records the SHA-256 of the YAML loaded. The `lists` step reads that record for each list:
+The nickname list (`card_aliases`) and the notes on hard cards (`card_notes`) are built
+from two parts: the copies of `data/aliases.yaml` and `data/notes.yaml` compiled into the
+binary, and your changes to them, stored in `curated_changes`. An upgrade can add,
+correct or drop any built-in entry. Where you changed an entry, yours wins.
 
-- `builtin`, and the binary's copy is the same: the table is compared with what that
-  copy loads against today's cards. Equal is `current`. Otherwise it is reloaded
-  (`reloaded`): a list loaded before the cards were, or naming a card Scryfall added or
-  restored since, fills in by itself.
-- `builtin`, and the binary's copy differs (an upgrade changed it): reloaded from the
-  binary's copy (`reloaded`).
-- `file`: your own list, never touched (`kept`, reason `file`).
+A file of changes has the built-in files' format and names only what you change:
 
-**Loading a file opts that list out of built-in updates**, even a file identical to the
-built-in copy, until you load it again with no file. Each run logs this at INFO.
+```yaml
+bobby: Dark Confidant   # add a nickname, or point a built-in one at another card
+bolt: null              # turn a built-in one off
+```
 
-A list loaded before the record existed has none. The step reloads it, recording it as
-built-in (`adopted`), only when its table holds exactly what the binary's copy, or an
-earlier release's built-in copy, loads. A list with anything added, removed or pointed
-at another card is kept (reason `unrecorded`), and each run logs a warning until you
-settle it:
+| Command | What it does |
+| --- | --- |
+| `judgebot ingest aliases <file>` | Replaces your changes with the file's, and loads the list. |
+| `judgebot ingest aliases --changes` | Prints your changes as such a file. |
+| `judgebot ingest aliases --clear` | Drops your changes. |
+| `judgebot ingest aliases` | Loads the list with the changes you have. Every refresh does this. |
 
-- `judgebot ingest aliases <file>` (or `notes <file>`) records your list as yours.
-- `judgebot ingest aliases` (or `notes`) with no file loads the built-in copy, which the
-  refresh then keeps current.
+`notes` takes the same arguments. Its file maps a card name to the note's text, and a
+change applies to the card, whichever of its names the file uses.
+
+- A file replaces all of your earlier changes, so keep it, or start from `--changes`.
+- An entry equal to the built-in one still counts as yours and gets no updates. The load
+  logs each one. Leave it out unless you mean to keep it fixed.
+- An entry whose card name matches no card, or several, is logged. A nickname is then left
+  out of the list, without falling back to the built-in entry. A note changes nothing,
+  because its name was the only thing saying which card it meant.
 
 The image has no `data/` directory, so on a deploy host mount the file, from the
-repository root: `docker compose run --rm -v ./data:/data:ro refresh aliases /data/aliases.yaml`. `init`
-keeps a list you loaded from a file, with a warning, and loads the built-in copy of the
-other.
+directory it is in: `docker compose run --rm -v "$PWD:/lists:ro" refresh aliases /lists/my-aliases.yaml`.
+To save your changes to a file:
+`docker compose run --rm -T refresh aliases --changes > my-aliases.yaml`.
+
+**Lists from 2.x.** A 2.x list was one whole file, with nothing to say which entries were
+yours. The first load or refresh converts it (`converted` in the run's record):
+
+- an entry that this release's or an earlier release's built-in copy has is built-in
+- any other entry becomes one of your changes
+- a built-in entry the list did not have is added, because one you removed and one that
+  is only newer look the same. The log names each one. To turn some off again, load a
+  file of changes with `null` for them.
 
 ### Embedding model change
 

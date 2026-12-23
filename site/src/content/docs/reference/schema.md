@@ -19,9 +19,10 @@ offline data in `.sqlx/`).
 | `card_faces` | One row per face (every card has at least one): name, Oracle text, mana cost, type line, printed power and toughness, loyalty or defense, color indicator. The last five are as printed (`*`, `1+*` and `X` are values) and are empty until the cards step has run on 3.0 or later. |
 | `printed_names` | Names a card was printed under before errata or renaming, so historical names still resolve. (Short names like "Ragavan" resolve by the name before the comma, not through this table.) |
 | `rulings` | Scryfall rulings, keyed by content (`ruling_key`, sixteen hex characters) so a reindexed ruling is the same ruling. |
-| `card_aliases` | Nicknames from `data/aliases.yaml`, lowercased. |
-| `card_notes` | Hand-written notes from `data/notes.yaml`. |
-| `curated_lists` | One row per curated list (`aliases`, `notes`): where the loaded copy came from (`builtin` or `file`), the SHA-256 of its YAML and when it was loaded. Written in the transaction that replaces the list. The refresh reloads a `builtin` list whose digest is not the binary's copy's, and never a `file` one. |
+| `card_aliases` | Nicknames, lowercased: `data/aliases.yaml` with the operator's changes over it. |
+| `card_notes` | Hand-written notes: `data/notes.yaml` with the operator's changes over it. |
+| `curated_changes` | The operator's changes to the two lists above: the list, the entry's name and its value, where NULL turns a built-in entry off. |
+| `curated_lists` | One row per curated list (`aliases`, `notes`) built from the binary's copy and `curated_changes`, with when it was last loaded. A list with no row was loaded by 2.x, and its next load converts it. |
 
 ## Rules
 

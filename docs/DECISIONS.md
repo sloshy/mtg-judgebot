@@ -2881,3 +2881,39 @@ prints those a face has.
   not retire an old answer that used the wrong one.
 - *Showing color identity for every question.* One more line per card that decides nothing
   in most of them.
+
+## D52. Operator changes to the curated lists
+
+*Decided 2026-12-23.*
+
+The nickname list and the notes on hard cards ship in the binary, and an operator could
+replace either with a file. That made a list wholly ours or wholly theirs. One added
+nickname ended every built-in update, and a list with no record of its source could only
+be left alone with a warning, because nothing told our entries from the operator's.
+
+- **The changes are stored, and the list is built.** `curated_changes` holds what the
+  operator said about a name: a value, or NULL for "off". `card_aliases` and `card_notes`
+  are the binary's copy with those over it (`judge_bot::ingest::lists`). An upgrade may
+  add, correct or drop any built-in entry, and the operator's entry wins.
+- **In the database, not a mounted file.** Every refresh builds the lists, in whichever
+  process holds the lease, and a backup carries the changes.
+- **A file replaces all the changes.** What is stored is what the file says, and
+  `--changes` prints it back.
+- **No fallback for a nickname.** A nickname whose card name does not resolve is left out
+  and logged. Falling back would point it at a card the operator had replaced. A note is
+  matched by its card, so one that does not resolve changes nothing.
+- **Old names resolve.** A change stores the card's name as the operator wrote it, and
+  `printed_names` keeps a renamed card's old one.
+- **2.x lists are converted once.** A row that any built-in copy loads is ours, and the
+  rest become changes. A built-in entry the list lacked is added and named in the log.
+
+**Rejected:**
+
+- *Merging new built-in entries into the operator's list.* The list alone cannot tell a
+  removed entry from a new one, or an entry we have since corrected from one the operator
+  chose.
+- *Converting a missing entry to "off".* It keeps a trimmed list exactly as it was, but
+  most missing entries are only newer than the list, and they would stay off for good. A
+  nickname that comes back is named in the log and takes one line to turn off.
+- *Keeping the whole-file mode beside this one.* Two meanings for one file, and the one
+  that stops updates is the one an operator would reach for first.

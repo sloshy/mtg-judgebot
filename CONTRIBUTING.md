@@ -180,11 +180,12 @@ title, never by number. The
 build cannot know whether a title exists, so after an edit run `judgebot ingest rules
 latest` against a loaded database and check that its log lists no entry that names
 nothing. `data/aliases.yaml` and `data/notes.yaml` are compiled in as
-data and loaded into the database by `judgebot ingest`. A deployment that loaded the
-built-in copy picks up an edit on its first refresh after the upgrade. A change to their
+data and loaded into the database by `judgebot ingest`. A deployment
+picks up an edit on its first refresh after the upgrade, with its operator's own changes
+kept over it. A change to their
 entries, not only comments, also copies the previous file into `data/legacy/` and appends
-it to `LEGACY` in `crates/bot/src/ingest/aliases.rs` or `notes.rs`, so a database loaded
-before the source record existed is still recognised as built-in.
+it to `LEGACY` in `crates/bot/src/ingest/aliases.rs` or `notes.rs`, so that converting
+a list loaded by 2.x does not take old built-in entries for the operator's.
 
 **Gold set changes.** `eval/gold.yaml` quotes every rule id (unquoted `702.10` is a
 float and is rejected). `cargo run -p judge-eval -- recall` is the free retrieval gate.

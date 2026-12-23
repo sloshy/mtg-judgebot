@@ -1,27 +1,27 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT source, digest FROM curated_lists WHERE list = $1",
+  "query": "SELECT name, value FROM curated_changes WHERE list = $1",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "source",
+        "name": "name",
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "curated_lists",
-            "name": "source"
+            "table": "curated_changes",
+            "name": "name"
           }
         }
       },
       {
         "ordinal": 1,
-        "name": "digest",
+        "name": "value",
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "curated_lists",
-            "name": "digest"
+            "table": "curated_changes",
+            "name": "value"
           }
         }
       }
@@ -33,8 +33,8 @@
     },
     "nullable": [
       false,
-      false
+      true
     ]
   },
-  "hash": "ee41fae43ff78578145711a0e010a0a5a168ee420d0873ad881224d572737ccb"
+  "hash": "f8326f45c0f8d1bebc75d92914e8a93ba42d32412f9971fdfd6b78e9c15600b1"
 }

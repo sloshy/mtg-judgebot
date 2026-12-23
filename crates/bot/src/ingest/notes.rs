@@ -1,9 +1,9 @@
 //! Hand-written "nightmare card" notes: YAML (`Card Name: markdown note`) -> `card_notes`.
 //!
-//! Names are resolved case-insensitively through `printed_names` (so old and face
-//! names work); unresolved names are reported as warnings and skipped. The table is
-//! replaced wholesale, mirroring the alias loader, and where the list came from
-//! is recorded in the same transaction ([`super::lists`]).
+//! The table is the built-in copy with the operator's changes over it
+//! ([`super::lists`]), replaced wholesale. Names are resolved
+//! case-insensitively ([`super::lists::CardNames`], so old and face names
+//! work); unresolved names are reported as warnings and skipped.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -11,10 +11,7 @@ use anyhow::{Context as _, Result};
 use sqlx::{PgConnection, PgPool, Postgres, QueryBuilder};
 use uuid::Uuid;
 
-use super::{
-    RefreshLease,
-    lists::{self, List, ListText, Loaded, Resolved, Source, Warnings},
-};
+use super::lists::{self, CardNames, Changes, Curated, List, Resolved, Warnings};
 
 /// Parse the notes file: a flat mapping of card name to note text.
 ///
@@ -45,120 +42,98 @@ pub const LEGACY: &[&str] = &[include_str!("../../../../data/legacy/notes-v1.2.0
 /// A `card_notes` row: the card and its note.
 pub(super) type Row = (Uuid, String);
 
-/// The rows YAML `text` loads against today's cards, without writing them.
-///
-/// # Errors
-/// On parse or database failure.
-pub(super) async fn resolve(
-    pool: &PgPool,
-    text: &str,
-    warnings: Warnings,
-) -> Result<Resolved<Row>> {
-    let pairs = parse_notes_yaml(text)?;
-    let wanted: Vec<String> = pairs.iter().map(|(n, _)| n.to_lowercase()).collect();
-    let rows = sqlx::query!(
-        r#"
-        SELECT DISTINCT ON (lower(printed_name)) lower(printed_name) AS "name!", oracle_id
-        FROM printed_names
-        WHERE lower(printed_name) = ANY($1)
-        ORDER BY lower(printed_name), oracle_id
-        "#,
-        &wanted
-    )
-    .fetch_all(pool)
-    .await
-    .context("resolving note card names")?;
-    // A name shared by several cards (a face name) is ambiguous: refuse rather than guess.
-    let counts = sqlx::query!(
-        "SELECT lower(printed_name) AS \"name!\", count(DISTINCT oracle_id) AS \"n!\" FROM printed_names WHERE lower(printed_name) = ANY($1) GROUP BY 1",
-        &wanted
-    )
-    .fetch_all(pool)
-    .await
-    .context("counting note card names")?;
-    let by_name: BTreeMap<String, Uuid> = rows.into_iter().map(|r| (r.name, r.oracle_id)).collect();
+/// The notes on hard cards ([`List::Notes`]).
+pub(super) struct Notes;
 
-    let mut resolved = Resolved::default();
-    for (name, note) in pairs {
-        let key = name.to_lowercase();
-        let n = counts.iter().find(|c| c.name == key).map_or(0, |c| c.n);
-        match by_name.get(&key) {
-            Some(id) if n == 1 => resolved.rows.push((*id, note)),
-            Some(_) => {
+impl Curated for Notes {
+    const LIST: List = List::Notes;
+    type Row = Row;
+
+    /// A change is matched to the note it replaces by card, not by spelling:
+    /// an operator may name a card by a printed or face name the built-in
+    /// copy does not use. One whose name does not resolve therefore changes
+    /// nothing: there is no telling which note it meant.
+    async fn compose(
+        pool: &PgPool,
+        base: &str,
+        changes: &Changes,
+        warnings: Warnings,
+    ) -> Result<Resolved<Row>> {
+        let base = parse_notes_yaml(base)?;
+        let names = base.iter().map(|(name, _)| name.as_str());
+        let names = names.chain(changes.iter().map(|(name, _)| name));
+        let cards = CardNames::find(pool, names).await?;
+        let mut unresolved = Vec::new();
+        let mut notes: BTreeMap<Uuid, String> = BTreeMap::new();
+        for (name, note) in base {
+            match cards.one(Self::LIST, &name, warnings) {
+                Some(id) => {
+                    notes.entry(id).or_insert(note);
+                }
+                None => unresolved.push(name),
+            }
+        }
+        let mut seen: BTreeSet<Uuid> = BTreeSet::new();
+        for (name, change) in changes.iter() {
+            let Some(id) = cards.one(Self::LIST, name, warnings) else {
+                unresolved.push(name.to_owned());
+                continue;
+            };
+            if !seen.insert(id) {
                 if warnings == Warnings::Log {
                     tracing::warn!(
                         name,
-                        candidates = n,
-                        "notes: card name is ambiguous; use the full name"
+                        "notes: another of your changes names the same card; the first wins"
                     );
                 }
-                resolved.unresolved.push(name);
+                continue;
             }
-            None => resolved.unresolved.push(name),
+            let before = match change {
+                Some(note) => notes.insert(id, note.to_owned()),
+                None => notes.remove(&id),
+            };
+            warnings.change(Self::LIST, name, change, before.as_deref());
         }
+        Ok(Resolved {
+            rows: notes.into_iter().collect(),
+            unresolved,
+        })
     }
-    Ok(resolved)
-}
 
-/// What `card_notes` holds now.
-///
-/// # Errors
-/// On a database failure.
-pub(super) async fn loaded(pool: &PgPool) -> Result<BTreeSet<Row>> {
-    let rows: Vec<Row> = sqlx::query_as("SELECT oracle_id, note FROM card_notes")
-        .fetch_all(pool)
-        .await
-        .context("reading card_notes")?;
-    Ok(rows.into_iter().collect())
-}
+    async fn loaded(pool: &PgPool) -> Result<BTreeSet<Row>> {
+        let rows: Vec<Row> = sqlx::query_as("SELECT oracle_id, note FROM card_notes")
+            .fetch_all(pool)
+            .await
+            .context("reading card_notes")?;
+        Ok(rows.into_iter().collect())
+    }
 
-/// Replace `card_notes` with `rows`, inside the caller's transaction.
-async fn replace(tx: &mut PgConnection, rows: &[Row]) -> Result<()> {
-    sqlx::query!("DELETE FROM card_notes")
-        .execute(&mut *tx)
-        .await
-        .context("clearing card_notes")?;
-    if !rows.is_empty() {
-        let mut qb: QueryBuilder<Postgres> =
-            QueryBuilder::new("INSERT INTO card_notes (oracle_id, note) ");
-        qb.push_values(rows, |mut b, (id, note)| {
-            b.push_bind(id).push_bind(note);
-        });
-        qb.build()
+    async fn described(pool: &PgPool, rows: &BTreeSet<Row>) -> Result<BTreeMap<String, String>> {
+        let names = lists::card_names(pool, rows.iter().map(|(id, _)| *id)).await?;
+        Ok(rows
+            .iter()
+            .filter_map(|(id, note)| Some((names.get(id)?.clone(), note.clone())))
+            .collect())
+    }
+
+    async fn replace(tx: &mut PgConnection, rows: &[Row]) -> Result<()> {
+        sqlx::query!("DELETE FROM card_notes")
             .execute(&mut *tx)
             .await
-            .context("inserting card_notes")?;
+            .context("clearing card_notes")?;
+        if !rows.is_empty() {
+            let mut qb: QueryBuilder<Postgres> =
+                QueryBuilder::new("INSERT INTO card_notes (oracle_id, note) ");
+            qb.push_values(rows, |mut b, (id, note)| {
+                b.push_bind(id).push_bind(note);
+            });
+            qb.build()
+                .execute(&mut *tx)
+                .await
+                .context("inserting card_notes")?;
+        }
+        Ok(())
     }
-    Ok(())
-}
-
-/// Load notes from `text` (the built-in copy or an operator's file),
-/// replacing the `card_notes` table contents and recording the source in the
-/// same transaction.
-///
-/// # Errors
-/// On parse or database failure.
-pub async fn run(lease: &mut RefreshLease, text: &ListText) -> Result<Loaded> {
-    let pool = lease.pool();
-    if text.source() == Source::Builtin {
-        lists::ensure_cards(pool, List::Notes).await?;
-    }
-    let resolved = resolve(pool, text.yaml(List::Notes), Warnings::Log).await?;
-    let mut tx = pool.begin().await?;
-    replace(&mut tx, &resolved.rows).await?;
-    lists::record(&mut tx, List::Notes, text).await?;
-    tx.commit().await?;
-    let loaded = resolved.loaded();
-    tracing::info!(
-        rows = loaded.rows,
-        unresolved = loaded.unresolved,
-        source = text.source().as_str(),
-        "card_notes replaced"
-    );
-    if !resolved.unresolved.is_empty() {
-        tracing::warn!(names = ?resolved.unresolved, "notes: unresolved card names (run `judgebot ingest cards` first?)");
-    }
-    Ok(loaded)
 }
 
 #[cfg(test)]

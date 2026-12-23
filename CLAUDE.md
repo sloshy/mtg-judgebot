@@ -70,7 +70,7 @@ short versions of the model, web and API material and links to those pages.
 `npm --prefix site run build` runs the sync first. `publish-docs.yml` deploys `site/dist`
 to GitHub Pages on pushes touching the sources.
 
-`docs/` holds five files: `ARCHITECTURE.md` (what exists), `DECISIONS.md` (why, D1–D51),
+`docs/` holds five files: `ARCHITECTURE.md` (what exists), `DECISIONS.md` (why, D1–D52),
 `PROVIDERS.md` (the model-provider reference), `DEPLOYMENT.md`, `EXPLAINER.md`. Retired
 proposals live in git history only.
 
@@ -594,10 +594,11 @@ cargo run -r -p judgebot -- ingest init                 # the whole first load: 
                                                         # (in the image: docker compose run --rm refresh init)
 cargo run -r -p judgebot -- ingest cards                # Scryfall bulk sync (cached in .cache/)
 cargo run -r -p judgebot -- ingest rules <url|path>     # CR parse from a given file or URL
-cargo run -r -p judgebot -- ingest aliases [yaml]       # no file = the data/aliases.yaml built into the binary
+cargo run -r -p judgebot -- ingest aliases [yaml]       # the built-in data/aliases.yaml with the operator's changes
+                                                        # over it (D52); a file replaces those changes,
+                                                        # --clear drops them, --changes prints them
 cargo run -r -p judgebot -- ingest notes [yaml]         # likewise data/notes.yaml (include_str!, so the image
-                                                        # needs no data/ directory); both record the source
-                                                        # (builtin | file) in curated_lists
+                                                        # needs no data/ directory)
 cargo run -r -p judgebot -- ingest embed                # only rows with NULL embedding; the configured
                                                         # embedder ([models.embed] or VOYAGE_API_KEY); refuses
                                                         # if embedding_space or the columns' width differ
@@ -1488,16 +1489,18 @@ cron (`JUDGE_REFRESH_HOURS=0`). It shares the lease and the record with the sche
 the `MagicCompRules <date>.txt` link and compares the date to the stored `cr_version`.
 The CR loader nulls embeddings only for rules whose text changed, so a new CR costs the
 embedder a few hundred rules. `aliases` and `notes` are repo data, compiled into
-`judgebot` (`include_str!`) and loaded by `init`, or by `aliases` / `notes` (no argument:
-the built-in copy; a file: the operator's). Each load records its source and the YAML's
-SHA-256 in `curated_lists`, in the transaction that replaces the table. The refresh's
-`lists` step (`ingest::lists`) reloads a built-in list whose digest is not the binary's,
-or whose table no longer equals what the binary's copy resolves to today, and never
-touches a file-sourced one (nor does `init`). A list with no record (loaded before the
-table existed) is adopted as built-in only when its table equals what the current copy or
-a `LEGACY` copy (`data/legacy/`) resolves to; anything else is kept with a WARN. A change
-to a list's entries appends the previous file to `LEGACY`. A built-in load refuses with
-no cards loaded.
+`judgebot` (`include_str!`). Their tables are always built, never edited (D52,
+`ingest::lists`): the binary's copy with the operator's `Changes` over it
+(`curated_changes`: list, name, value, NULL = turned off). `lists::load(lease, list,
+Edit::{Keep, Replace})` is the one writer, for `init`, the commands and the refresh's
+`lists` step. It writes changes, table and `curated_lists` row in one transaction, and
+answers `Current` when the table already equals what `Curated::compose` gives today. A
+nickname whose card does not resolve is left out, never given the built-in card; such a
+note changes nothing. A list
+with no `curated_lists` row is a 2.x list: `convert` takes rows that the current or a
+`LEGACY` copy (`data/legacy/`) loads as ours, the rest as changes, and adds the built-in
+entries it lacked (a WARN names them). A change to a list's entries appends the previous
+file to `LEGACY`. A load that has to write refuses with no cards loaded.
 
 **Ingest runs take the refresh lease** (`judge_bot::lease`).
 

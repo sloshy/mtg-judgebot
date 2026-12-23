@@ -97,15 +97,16 @@ docker compose run --rm refresh embed          # with an embedder configured
 docker compose run --rm refresh emoji          # once the Discord app exists
 ```
 
-To load your own `aliases` or `notes` list, mount the file and name it, running from the
-repository root. Each command replaces its whole table and records the list as yours, so
-the daily refresh and a later `init` leave it alone. That also opts it out of updates to
-the built-in list until you run the command again with no file. A built-in list is
-reloaded by the refresh when an upgrade changes it.
+To add nicknames or notes of your own, write a file with only your changes. `name: text`
+adds or replaces an entry and `name: null` turns a built-in one off. Mount the file and
+name it:
 
 ```sh
-docker compose run --rm -v ./data:/data:ro refresh aliases /data/aliases.yaml
+docker compose run --rm -v "$PWD:/lists:ro" refresh aliases /lists/my-aliases.yaml
 ```
+
+Your changes are stored in the database. The daily refresh and a later `init` keep them
+and still bring in updates to the built-in list.
 
 ## Embedding width
 

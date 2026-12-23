@@ -182,6 +182,13 @@ admin API, the MCP tools and `judge-cli` change. Read **Upgrading** before deplo
   - All but the color identity are empty until the next data refresh. Run `scripts/refresh-data.sh` after the
     deploy to have them at once.
 
+- **Your own nicknames and notes beside the built-in ones** (D52). A file loaded with
+  `judgebot ingest aliases <file>` or `notes <file>` now holds only your changes:
+  `name: text` adds or replaces an entry, and `name: null` turns a built-in one off. They
+  are stored in the database, every refresh applies them over the built-in list, and
+  updates to that list keep arriving. `--changes` prints your changes as a file and
+  `--clear` drops them.
+
 ### Fixed
 
 - **A question survives a failed schema enforcement.** The 5.6 models can stop without an
@@ -292,6 +299,11 @@ admin API, the MCP tools and `judge-cli` change. Read **Upgrading** before deplo
 - **Building from source needs Rust 1.100** (`rust-toolchain.toml`, the `Dockerfile`).
 - **cloudflared 2026.11.1** for the tunnel.
 
+- **A curated list file is a set of changes, not the whole list** (D52). In 2.x,
+  `judgebot ingest aliases <file>` replaced the list and stopped updates to it. The
+  `lists` step's record says `converted` where it said `adopted`, never says `kept`, and
+  counts your `changes`. `curated_lists` loses its `source` and `digest` columns.
+
 ### Removed
 
 - **The `partial` score**: `score: "partial"` in a feedback request is a 400, and the
@@ -335,6 +347,12 @@ admin API, the MCP tools and `judge-cli` change. Read **Upgrading** before deplo
   release. The upgrade after 5.6 drops them.
 - **Update clients of the HTTP API, the MCP admin tools and `judge-cli`** for the shapes
   under **Changed** and **Removed**.
+
+- **Do not load a 2.x nickname or note file again as it is.** 3.0 would store every entry
+  in it as your change, and those would get no updates. A list already loaded needs
+  nothing: the first refresh converts it, adds the built-in entries it did not have and
+  logs their names. After that, `judgebot ingest aliases --changes` (or `notes`) prints
+  the file to keep and edit (`docs/DEPLOYMENT.md`, Curated lists).
 
 **The deploy**
 

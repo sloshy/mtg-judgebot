@@ -82,7 +82,11 @@ async fn main() -> Result<()> {
                 }
                 ingest::Launch::Run(cmd) => cmd,
             };
-            setup()?;
+            setup(if cmd.prints_a_file() {
+                Logs::Stderr
+            } else {
+                Logs::Stdout
+            })?;
             ingest::run(cmd).await
         }
         Invocation::Backup { args } => match backup::parse(args)? {
@@ -96,7 +100,7 @@ async fn main() -> Result<()> {
             }
         },
         Invocation::Serve { roles } => {
-            setup()?;
+            setup(Logs::Stdout)?;
             let judge_roles = judge_llm::env::process(ROLES_ENV);
             // A 1.x `.env` may still choose interfaces through API_INTERFACES,
             // which the compose file no longer reads: starting without the
@@ -115,16 +119,27 @@ async fn main() -> Result<()> {
 }
 
 /// `.env`, then logging.
-fn setup() -> Result<()> {
+fn setup(logs: Logs) -> Result<()> {
     // A missing .env is fine; a malformed one is not.
     match dotenvy::dotenv() {
         Ok(_) | Err(dotenvy::Error::Io(_)) => {}
         Err(e) => return Err(anyhow::Error::from(e).context("load .env")),
     }
-    tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .init();
+    let subscriber = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env());
+    match logs {
+        Logs::Stdout => subscriber.init(),
+        Logs::Stderr => subscriber.with_writer(std::io::stderr).init(),
+    }
     Ok(())
+}
+
+/// Where the log lines go.
+#[derive(Clone, Copy, Debug)]
+enum Logs {
+    Stdout,
+    /// Standard output is the command's result, to be redirected to a file.
+    Stderr,
 }
 
 /// What the process calls itself in the spend alerts, the refresh record

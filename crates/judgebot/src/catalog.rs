@@ -66,9 +66,9 @@ where GET /api/health and GET /api/about are served whichever of them is on.
 `judge-cli admin-url` prints the admin page's address with its token.
 Everything else is configured through the environment (see .env.example).";
 
-const INGEST: &str = "usage: judgebot ingest <init | cards | rules <path-or-url | latest> | aliases [yaml] | notes [yaml] | embed | reembed [--yes] [--clear] | emoji | retire | prune | migrate | refresh | upgrade>\n\
+const INGEST: &str = "usage: judgebot ingest <init | cards | rules <path-or-url | latest> | aliases [<yaml> | --clear | --changes] | notes [<yaml> | --clear | --changes] | embed | reembed [--yes] [--clear] | emoji | retire | prune | migrate | refresh | upgrade>\n\
 init: the whole first load (migrate, cards, rules latest, aliases, notes, embed, emoji). It is safe to run again.\n\
-aliases, notes: with no file, the lists this binary was built with (data/*.yaml), which refresh then keeps current. A file is yours, and refresh leaves it alone.";
+aliases, notes: load the lists this binary was built with (data/*.yaml) with your changes over them, as every refresh does. A file replaces your changes: `name: text` adds or replaces an entry, `name: null` turns one off. --clear drops your changes. --changes prints them as such a file.";
 
 const BACKUP: &str = "\
 usage: judgebot backup <run | list | fetch <name> [file] | serve | check>

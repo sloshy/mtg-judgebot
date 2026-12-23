@@ -6,8 +6,10 @@
 //! judgebot ingest cards                 # Scryfall bulk: cards, card_faces, printed_names, rulings
 //! judgebot ingest rules <path-or-url>   # Comprehensive Rules txt -> rules + glossary
 //! judgebot ingest rules latest          # the release linked from Wizards' rules page, if newer than the DB
-//! judgebot ingest aliases [yaml]        # hand-curated nicknames -> card_aliases (no file: the built-in copy)
-//! judgebot ingest notes [yaml]          # hand-written nightmare-card notes -> card_notes (likewise)
+//! judgebot ingest aliases [yaml]        # nicknames -> card_aliases: the built-in list with the operator's
+//!                                       #   changes over it. A file replaces those changes, --clear drops
+//!                                       #   them, --changes prints them as such a file and loads nothing
+//! judgebot ingest notes [yaml]          # nightmare-card notes -> card_notes (likewise)
 //! judgebot ingest embed                 # fill NULL embeddings on rules/glossary/calls via the configured embedder
 //! judgebot ingest reembed [--yes] [--clear]  # make the database hold the configured embedder's space: switch
 //!                                       #   and re-embed all when it holds another, else fill what is empty
@@ -58,9 +60,10 @@ use std::{
 use anyhow::{Context as _, Result};
 use judge_bot::budget::{self, Budget};
 use judge_bot::ingest::{
-    Caller, Embedder, RefreshLease, aliases, cache_dir, connect, cr, embed, embedder_from_config,
-    emoji, ensure_writable, init, lease, lists::ListText, notes, prune, reembed, refresh, retire,
-    schema, scryfall,
+    Caller, Embedder, RefreshLease, cache_dir, connect, cr, embed, embedder_from_config, emoji,
+    ensure_writable, init, lease,
+    lists::{self, Changes, Edit, List},
+    prune, reembed, refresh, retire, schema, scryfall,
 };
 use judge_llm::SpendMeter;
 use sqlx::PgPool;
@@ -76,8 +79,19 @@ pub enum Command {
     Upgrade,
     /// Scryfall and Discord only; must work with no `DATABASE_URL`.
     Emoji,
+    /// Reads only: prints the operator's changes to a curated list.
+    Changes(List),
     /// Writes data: runs under the refresh lease.
     Leased(Leased),
+}
+
+impl Command {
+    /// Whether standard output is the command's result, to be redirected to
+    /// a file, so log lines must not go there.
+    #[must_use]
+    pub const fn prints_a_file(&self) -> bool {
+        matches!(self, Self::Changes(_))
+    }
 }
 
 /// The commands that write data, each run under the refresh lease.
@@ -87,11 +101,9 @@ pub enum Leased {
     Rules {
         source: String,
     },
-    Aliases {
-        yaml: Yaml,
-    },
-    Notes {
-        yaml: Yaml,
+    List {
+        list: List,
+        source: ChangeSource,
     },
     Embed,
     /// The dry run too, to keep it simple: it waits for a run in progress
@@ -108,28 +120,49 @@ pub enum Leased {
 /// What `refresh_runs.process` says ran a refresh from this command line.
 const PROCESS: &str = "ingest";
 
-/// Where a curated list comes from: the copy of `data/*.yaml` this binary was
-/// built with, or a file the operator edited. The load records which, so the
-/// refresh keeps a built-in copy current and leaves a file alone.
+/// Where the operator's changes to a curated list come from.
 #[derive(Debug, PartialEq, Eq)]
-pub enum Yaml {
-    Builtin,
+pub enum ChangeSource {
+    /// The ones on record stay.
+    Kept,
+    /// A file replaces them.
     File(PathBuf),
+    /// None: the built-in copy as it is.
+    Cleared,
 }
 
-impl Yaml {
-    fn from_arg(arg: Option<String>) -> Self {
-        arg.map_or(Self::Builtin, |p| Self::File(PathBuf::from(p)))
-    }
-
-    fn read(&self) -> Result<ListText> {
+impl ChangeSource {
+    fn read(&self, list: List) -> Result<Edit> {
         match self {
-            Self::Builtin => Ok(ListText::Builtin),
+            Self::Kept => Ok(Edit::Keep),
+            Self::Cleared => Ok(Edit::Replace(Changes::default())),
             Self::File(path) => std::fs::read_to_string(path)
-                .map(ListText::File)
+                .map_err(anyhow::Error::from)
+                .and_then(|text| Changes::parse(list, &text))
+                .map(Edit::Replace)
                 .with_context(|| format!("reading {}", path.display())),
         }
     }
+}
+
+/// The arguments after `aliases` or `notes`: at most one.
+fn list_command(list: List, mut args: impl Iterator<Item = String>) -> Result<Command> {
+    let usage = || {
+        let name = list.name();
+        anyhow::anyhow!("usage: judgebot ingest {name} [<yaml> | --clear | --changes]")
+    };
+    let arg = args.next();
+    if args.next().is_some() {
+        return Err(usage());
+    }
+    let source = match arg.as_deref() {
+        None => ChangeSource::Kept,
+        Some("--changes") => return Ok(Command::Changes(list)),
+        Some("--clear") => ChangeSource::Cleared,
+        Some(flag) if flag.starts_with('-') => return Err(usage()),
+        Some(path) => ChangeSource::File(PathBuf::from(path)),
+    };
+    Ok(Command::Leased(Leased::List { list, source }))
 }
 
 /// The `rules` argument that means "whatever Wizards currently publishes".
@@ -148,12 +181,8 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command> {
                 anyhow::anyhow!("usage: judgebot ingest rules <path-or-url | latest>")
             })?,
         }),
-        Some("aliases") => leased(Leased::Aliases {
-            yaml: Yaml::from_arg(args.next()),
-        }),
-        Some("notes") => leased(Leased::Notes {
-            yaml: Yaml::from_arg(args.next()),
-        }),
+        Some("aliases") => list_command(List::Aliases, args),
+        Some("notes") => list_command(List::Notes, args),
         Some("init") => Ok(Command::Init),
         Some("embed") => leased(Leased::Embed),
         Some("reembed") => {
@@ -250,6 +279,19 @@ pub async fn run(cmd: Command) -> Result<()> {
             println!("upgrade: {kind}");
             Ok(())
         }
+        Command::Changes(list) => {
+            let name = list.name();
+            let changes = lists::changes(&connect().await?, list)
+                .await?
+                .with_context(|| {
+                    format!(
+                        "this release has not loaded the {name} list yet: run `judgebot ingest \
+                         {name}` first"
+                    )
+                })?;
+            print!("{}", changes.to_yaml()?);
+            Ok(())
+        }
         Command::Emoji => emoji::run(&cache_dir).await.map(drop),
         Command::Leased(cmd) => {
             let meter = SpendMeter::from_env()?;
@@ -291,8 +333,7 @@ enum Job {
     Cards,
     RulesLatest,
     Rules(String),
-    Aliases(ListText),
-    Notes(ListText),
+    List(List, Edit),
     Embed(Option<Embedder>),
     Reembed {
         embedder: Option<Embedder>,
@@ -313,8 +354,7 @@ impl Job {
             Leased::Cards => Self::Cards,
             Leased::Rules { source } if source == LATEST => Self::RulesLatest,
             Leased::Rules { source } => Self::Rules(source),
-            Leased::Aliases { yaml } => Self::Aliases(yaml.read()?),
-            Leased::Notes { yaml } => Self::Notes(yaml.read()?),
+            Leased::List { list, source } => Self::List(list, source.read(list)?),
             Leased::Embed => Self::Embed(embedder_from_config(meter)?),
             Leased::Reembed { yes, clear } => Self::Reembed {
                 embedder: embedder_from_config(meter)?,
@@ -350,8 +390,11 @@ impl Job {
             Self::Cards => scryfall::run(lease, cache_dir).await,
             Self::RulesLatest => cr::run_latest(lease, cache_dir).await.map(drop),
             Self::Rules(source) => cr::run(lease, &source, cache_dir).await.map(drop),
-            Self::Aliases(text) => aliases::run(lease, &text).await.map(drop),
-            Self::Notes(text) => notes::run(lease, &text).await.map(drop),
+            Self::List(list, edit) => {
+                let outcome = lists::load(lease, list, edit).await?;
+                tracing::info!(list = list.name(), ?outcome, "list done");
+                Ok(())
+            }
             Self::Embed(embedder) => embed::run(lease, embedder.as_deref()).await.map(drop),
             Self::Reembed {
                 embedder,
@@ -380,19 +423,33 @@ mod tests {
     }
 
     #[test]
-    fn the_curated_lists_default_to_the_built_in_copy() -> Result<()> {
+    fn a_curated_list_takes_a_file_or_one_flag() -> Result<()> {
         assert!(matches!(parse(&["init"])?, Command::Init));
-        assert!(matches!(
-            parse(&["aliases"])?,
-            Command::Leased(Leased::Aliases {
-                yaml: Yaml::Builtin
-            })
-        ));
-        assert!(matches!(
-            parse(&["notes", "/data/notes.yaml"])?,
-            Command::Leased(Leased::Notes { yaml: Yaml::File(p) }) if p == std::path::Path::new("/data/notes.yaml")
-        ));
-        assert!(parse(&["nonsense"]).is_err());
+        for (args, want) in [
+            (&["aliases"][..], ChangeSource::Kept),
+            (&["aliases", "--clear"], ChangeSource::Cleared),
+            (
+                &["aliases", "/d/a.yaml"],
+                ChangeSource::File("/d/a.yaml".into()),
+            ),
+        ] {
+            assert!(
+                matches!(
+                    parse(args)?,
+                    Command::Leased(Leased::List { list: List::Aliases, source }) if source == want
+                ),
+                "{args:?}"
+            );
+        }
+        let print = parse(&["notes", "--changes"])?;
+        assert!(matches!(print, Command::Changes(List::Notes)) && print.prints_a_file());
+        for bad in [
+            &["nonsense"][..],
+            &["aliases", "--clean"],
+            &["aliases", "a.yaml", "--clear"],
+        ] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
         Ok(())
     }
 
@@ -438,13 +495,8 @@ mod tests {
     }
 
     #[test]
-    fn a_curated_list_reads_the_built_in_copy_or_the_file() -> Result<()> {
-        assert_eq!(Yaml::Builtin.read()?, ListText::Builtin);
-        assert!(
-            Yaml::File("/nonexistent/aliases.yaml".into())
-                .read()
-                .is_err()
-        );
-        Ok(())
+    fn a_missing_file_fails_before_anything_connects() {
+        let file = ChangeSource::File("/nonexistent/aliases.yaml".into());
+        assert!(file.read(List::Aliases).is_err());
     }
 }

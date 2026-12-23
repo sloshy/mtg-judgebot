@@ -26,8 +26,8 @@
 //! ```json
 //! [{"step": "cards",  "outcome": "ok", "summary": null},
 //!  {"step": "rules",  "outcome": "ok", "summary": {"cr": "updated", "version": "20260819", "url": "https://…"}},
-//!  {"step": "lists",  "outcome": "ok", "summary": {"aliases": {"action": "reloaded", "rows": 54, "unresolved": 0},
-//!                                                "notes": {"action": "kept", "reason": "file"}}},
+//!  {"step": "lists",  "outcome": "ok", "summary": {"aliases": {"action": "reloaded", "rows": 54, "unresolved": 0, "changes": 2},
+//!                                                "notes": {"action": "current"}}},
 //!  {"step": "prune",  "outcome": "ok", "summary": {"days": 90, "calls": 12, "ratings": 3}},
 //!  {"step": "sweep",  "outcome": "ok", "summary": {"days": 90, "ratings": 2}},
 //!  {"step": "retire", "outcome": "ok", "summary": {"checked": 40, "retired": 1, "restored": 0, "still_retired": 2}},
@@ -47,9 +47,9 @@
 //! release was already loaded; an embed summary is rows embedded per table
 //! (`{"rules": 12, "glossary": 0, "calls": 3}`); an emoji summary is
 //! `{"uploaded", "skipped", "unusable", "failed"}` counts. A lists summary has
-//! one entry per list, tagged by `action`: `current`, `reloaded` or `adopted`
-//! (with `rows` and `unresolved`), `kept` with a `reason` (`file`, or
-//! `unrecorded`: [`lists::Keep`]), or `failed` with an `error`. A failed
+//! one entry per list, tagged by `action`: `current`, `reloaded` or
+//! `converted` (with `rows`, `unresolved` and the operator's `changes`), or
+//! `failed` with an `error` ([`lists::ListOutcome`]). A failed
 //! `lists` step keeps both lists' outcomes beside its `error`, in `summary`;
 //! a failed step of any other kind has no `summary`.
 //!
@@ -1056,10 +1056,9 @@ mod tests {
                     aliases: lists::ListOutcome::Reloaded(lists::Loaded {
                         rows: 54,
                         unresolved: 0,
+                        changes: 2,
                     }),
-                    notes: lists::ListOutcome::Kept {
-                        reason: lists::Keep::File,
-                    },
+                    notes: lists::ListOutcome::Current,
                 },
             }),
             StepReport::Retire(Outcome::Ok {
@@ -1090,8 +1089,8 @@ mod tests {
                 {"step": "rules", "outcome": "ok",
                  "summary": {"cr": "updated", "version": "20260819", "url": "https://example.test/cr.txt"}},
                 {"step": "lists", "outcome": "ok",
-                 "summary": {"aliases": {"action": "reloaded", "rows": 54, "unresolved": 0},
-                             "notes": {"action": "kept", "reason": "file"}}},
+                 "summary": {"aliases": {"action": "reloaded", "rows": 54, "unresolved": 0, "changes": 2},
+                             "notes": {"action": "current"}}},
                 {"step": "retire", "outcome": "ok",
                  "summary": {"checked": 40, "retired": 1, "restored": 0, "still_retired": 2}},
                 {"step": "embed", "outcome": "skipped", "reason": "no_embedder"},
@@ -1107,10 +1106,7 @@ mod tests {
             {"step": "retire", "outcome": "skipped", "reason": "init_stopped"},
             {"step": "lists", "outcome": "ok",
              "summary": {"aliases": {"action": "current"},
-                         "notes": {"action": "adopted", "rows": 7, "unresolved": 1}}},
-            {"step": "lists", "outcome": "ok",
-             "summary": {"aliases": {"action": "kept", "reason": "unrecorded"},
-                         "notes": {"action": "current"}}},
+                         "notes": {"action": "converted", "rows": 7, "unresolved": 1, "changes": 0}}},
             {"step": "lists", "outcome": "failed", "error": "aliases: no cards are loaded"},
             {"step": "lists", "outcome": "failed", "error": "aliases: no cards are loaded",
              "summary": {"aliases": {"action": "failed", "error": "no cards are loaded"},
