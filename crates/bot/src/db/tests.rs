@@ -2984,6 +2984,8 @@ async fn a_fixture_card_is_assessed_like_a_stored_one(pool: PgPool) -> anyhow::R
         name: "Quorbit Adept".into(),
         oracle_text: "Whenever you quorbit, draw a card.".into(),
         mana_cost: String::new(),
+        stats: None,
+        color_indicator: judge_core::Colors::default(),
         type_line: "Creature — Human Wizard".into(),
     }];
     let status = |r: Release| r.status();

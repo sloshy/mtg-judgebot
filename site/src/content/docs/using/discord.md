@@ -83,8 +83,9 @@ cannot be made public afterwards. Ask again with `/judge`.
 Lookups from the bot's database. They call no model, cost nothing and answer at once.
 
 - `/card` takes a name or nickname, resolved as `/judge` resolves it, and shows every
-  face's mana cost, type line and current Oracle text, then the card's rulings, newest
-  first. The title links to the card on Scryfall. A name that could mean several cards
+  face's mana cost, color indicator, type line, current Oracle text and printed power
+  and toughness, loyalty or defense, then the card's color identity and its rulings,
+  newest first. The title links to the card on Scryfall. A name that could mean several cards
   lists them.
 - `/rule` takes a rule number: `702.19` (the rule with its sub-rules and examples),
   `702.19b` (one sub-rule) or `702` (the section, as many whole rules as fit). The title

@@ -11,7 +11,7 @@ use std::{borrow::Cow, fmt, sync::LazyLock};
 use uuid::Uuid;
 
 use crate::preview::{CardStatus, Release};
-use crate::{Category, quote};
+use crate::{Category, Colors, Stats, quote};
 
 /// Regex for `RuleId`: `702` | `702.19` | `702.19b` | `704.5aa` (the CR runs
 /// past `z` into two-letter sub-rules). ASCII digits only: the `regex` crate's
@@ -216,8 +216,8 @@ pub fn ruling_key(published_at: &str, text: &str) -> RulingKey {
 /// Persisted with a call for every card in its context, so the retirement pass
 /// can tell that a card the answer was *about* has since been reworded even
 /// when the answer cited only the CR — the common shape, and the one case an
-/// erratum would otherwise leave undetected. Name, type line and mana cost are
-/// excluded: they are not what a ruling turns on, and an errata'd name is
+/// erratum would otherwise leave undetected. Name, type line, mana cost, printed
+/// stats and colors are excluded: they are not what a ruling turns on, and an errata'd name is
 /// exactly the kind of change that must not retire a correct answer.
 #[must_use]
 pub fn oracle_fingerprint(card: &Card) -> String {
@@ -310,6 +310,13 @@ pub struct Face {
     pub mana_cost: String,
     /// Full type line.
     pub type_line: String,
+    /// Printed power and toughness, loyalty or defense. `None` for a face with
+    /// no number box, and for one stored before these were loaded.
+    #[serde(default)]
+    pub stats: Option<Stats>,
+    /// Its color indicator (CR 204); empty when it has none.
+    #[serde(default)]
+    pub color_indicator: Colors,
 }
 
 /// A card a question was resolved to, as a reply names it ("Cards: …"): what
@@ -351,6 +358,12 @@ pub struct Card {
     /// All faces; single-faced cards have exactly one.
     #[schemars(with = "Vec<Face>")]
     pub faces: NonEmpty<Face>,
+    /// Its color identity (CR 903.4), as Scryfall computes it; empty is
+    /// colorless. `None` when it is not known, which is not the same: a card
+    /// stored in a session before this was loaded, or a list that names
+    /// something other than a color.
+    #[serde(default)]
+    pub color_identity: Option<Colors>,
     /// Whether it is out yet, as of the day it was loaded (D42). Absent in
     /// what older builds stored: released.
     #[serde(default)]

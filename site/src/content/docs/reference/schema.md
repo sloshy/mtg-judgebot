@@ -15,8 +15,8 @@ offline data in `.sqlx/`).
 
 | Table | Contents |
 | --- | --- |
-| `cards` | One row per card (Scryfall `oracle_id`), with its name and layout. |
-| `card_faces` | One row per face (every card has at least one): name, Oracle text, mana cost, type line. |
+| `cards` | One row per card (Scryfall `oracle_id`), with its name, layout and color identity. |
+| `card_faces` | One row per face (every card has at least one): name, Oracle text, mana cost, type line, printed power and toughness, loyalty or defense, color indicator. The last five are as printed (`*`, `1+*` and `X` are values) and are empty until the cards step has run on 3.0 or later. |
 | `printed_names` | Names a card was printed under before errata or renaming, so historical names still resolve. (Short names like "Ragavan" resolve by the name before the comma, not through this table.) |
 | `rulings` | Scryfall rulings, keyed by content (`ruling_key`, sixteen hex characters) so a reindexed ruling is the same ruling. |
 | `card_aliases` | Nicknames from `data/aliases.yaml`, lowercased. |

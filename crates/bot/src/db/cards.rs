@@ -4,7 +4,9 @@
 use std::collections::HashMap;
 
 use judge_core::preview::{COVER_WINDOW_DAYS, Term, rules_terms};
-use judge_core::{Card, CardId, CardLegality, Face, JudgeError, Layout, Release};
+use judge_core::{
+    Card, CardId, CardLegality, Color, Colors, Face, JudgeError, Layout, Release, Stats,
+};
 use nonempty::NonEmpty;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -16,6 +18,7 @@ struct FaceRow {
     name: String,
     layout: String,
     keywords: Vec<String>,
+    color_identity: Vec<String>,
     /// The first printing's date when it is after today (the database's).
     upcoming_on: Option<String>,
     /// The loaded CR is dated more than `COVER_WINDOW_DAYS` before the first printing.
@@ -24,6 +27,11 @@ struct FaceRow {
     oracle_text: String,
     mana_cost: String,
     type_line: String,
+    power: Option<String>,
+    toughness: Option<String>,
+    loyalty: Option<String>,
+    defense: Option<String>,
+    color_indicator: Vec<String>,
 }
 
 /// A loaded card before its release is assessed.
@@ -140,7 +148,7 @@ async fn load(
     let rows = sqlx::query_as!(
         FaceRow,
         r#"
-        SELECT c.oracle_id, c.name, c.layout, c.keywords,
+        SELECT c.oracle_id, c.name, c.layout, c.keywords, c.color_identity,
                CASE WHEN c.first_printed > current_date
                     THEN to_char(c.first_printed, 'YYYY-MM-DD') END AS upcoming_on,
                -- An uncorrelated subquery is an init plan, run only when a
@@ -149,7 +157,8 @@ async fn load(
                     THEN COALESCE((SELECT to_date(max(cr_version), 'YYYYMMDD') FROM rules)
                                   < c.first_printed - $2::int, true)
                     ELSE false END AS "cr_predates!",
-               f.name AS face_name, f.oracle_text, f.mana_cost, f.type_line
+               f.name AS face_name, f.oracle_text, f.mana_cost, f.type_line,
+               f.power, f.toughness, f.loyalty, f.defense, f.color_indicator
         FROM cards c
         JOIN card_faces f ON f.oracle_id = c.oracle_id
         WHERE c.oracle_id = ANY($1)
@@ -169,6 +178,14 @@ async fn load(
             oracle_text: r.oracle_text.clone(),
             mana_cost: r.mana_cost.clone(),
             type_line: r.type_line.clone(),
+            stats: Stats::from_parts(
+                r.power.clone(),
+                r.toughness.clone(),
+                r.loyalty.clone(),
+                r.defense.clone(),
+            )
+            .map_err(|e| bad_row(format!("card {} face {}: {e}", r.oracle_id, r.face_name)))?,
+            color_indicator: colors(&r.color_indicator, r.oracle_id).unwrap_or_default(),
         };
         by_id
             .entry(r.oracle_id)
@@ -188,6 +205,7 @@ async fn load(
             card: Card {
                 id: CardId::new(*id),
                 layout: parse_layout(&head.layout, *id),
+                color_identity: colors(&head.color_identity, *id),
                 name: head.name,
                 faces,
                 release: Release::Released,
@@ -198,6 +216,18 @@ async fn load(
         });
     }
     Ok(out)
+}
+
+/// Scryfall's color letters → [`Colors`]. Anything else among them is logged
+/// and makes the whole list unknown, never a partial one and never an error: a
+/// card with an odd list must still load, for a question and for the
+/// retirement pass.
+fn colors(letters: &[String], id: Uuid) -> Option<Colors> {
+    let colors: Option<Colors> = letters.iter().map(|l| Color::from_letter(l)).collect();
+    if colors.is_none() {
+        tracing::warn!(%id, ?letters, "a card's color list names something else; leaving it out");
+    }
+    colors
 }
 
 /// The terms the loaded CR never mentions: no rule body, glossary term or

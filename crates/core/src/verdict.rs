@@ -935,6 +935,8 @@ mod tests {
             name: name.into(),
             oracle_text: text.into(),
             mana_cost: "{2}{W}".into(),
+            stats: None,
+            color_indicator: crate::Colors::default(),
             type_line: "Instant".into(),
         };
         Card {
@@ -948,6 +950,7 @@ mod tests {
                 ),
                 vec![face("Back", "Nothing here.")],
             )),
+            color_identity: None,
             release: crate::Release::Released,
         }
     }

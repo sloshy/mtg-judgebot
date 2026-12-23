@@ -13,7 +13,7 @@ use std::time::Duration;
 use judge_core::{
     Ambiguous, Card, CardId, CardRef, Citation, Context, DiscordOperator, EXAMPLE_PREFIX, Earlier,
     Freshness, JudgeError, Locale, ReplyDepth, ReplyRefused, RuleChunk, RuleId, Ruling, Score,
-    SourceOffer, Validated, Verdict, source,
+    SourceOffer, Stats, Validated, Verdict, source,
 };
 use nonempty::NonEmpty;
 
@@ -1068,8 +1068,9 @@ pub struct Lookup {
     pub footer: Option<String>,
 }
 
-/// `/card`: every face's cost, type line and Oracle text, then the rulings,
-/// newest first, as many whole ones as fit.
+/// `/card`: every face's cost, color indicator, type line, Oracle text and
+/// printed stats, then the card's color identity and the rulings, newest first,
+/// as many whole ones as fit.
 #[must_use]
 pub fn card(locale: Locale, card: &Card, rulings: &[Ruling], symbols: &SymbolTable) -> Lookup {
     let m = catalog::messages(locale);
@@ -1089,10 +1090,23 @@ pub fn card(locale: Locale, card: &Card, rulings: &[Ruling], symbols: &SymbolTab
         if !head.is_empty() {
             lines.push(head);
         }
+        if !face.color_indicator.is_empty() {
+            let line = (m.color_indicator)(&face.color_indicator.symbols());
+            lines.push(Rendered::substitute(&line, symbols));
+        }
         lines.push(Rendered::plain(format!("*{}*", face.type_line)));
         if !face.oracle_text.is_empty() {
             lines.push(Rendered::substitute(&face.oracle_text, symbols));
         }
+        if let Some(stats) = &face.stats {
+            lines.push(Rendered::plain(printed_stats(m, stats)));
+        }
+        lines.push(Rendered::default());
+    }
+    if let Some(identity) = &card.color_identity {
+        let shown = (!identity.is_empty()).then(|| identity.symbols());
+        let line = (m.color_identity)(shown.as_deref());
+        lines.push(Rendered::substitute(&line, symbols));
         lines.push(Rendered::default());
     }
     if rulings.is_empty() {
@@ -1111,6 +1125,17 @@ pub fn card(locale: Locale, card: &Card, rulings: &[Ruling], symbols: &SymbolTab
         description: fit_lines(locale, &lines, EMBED_DESCRIPTION_LIMIT),
         footer: None,
     }
+}
+
+/// A face's printed stats as `/card` shows them. The `*` of a size such as
+/// `*/1+*` is escaped, or Discord reads a pair of them as italics.
+fn printed_stats(m: &Messages, stats: &Stats) -> String {
+    match stats {
+        Stats::Size { power, toughness } => format!("{power}/{toughness}"),
+        Stats::Loyalty { loyalty } => (m.loyalty)(loyalty),
+        Stats::Defense { defense } => (m.defense)(defense),
+    }
+    .replace('*', "\\*")
 }
 
 /// `/card` when the name could mean several cards.
@@ -1399,8 +1424,11 @@ mod tests {
                 name: name.into(),
                 oracle_text: String::new(),
                 mana_cost: String::new(),
+                stats: None,
+                color_indicator: judge_core::Colors::default(),
                 type_line: "Land".into(),
             }),
+            color_identity: None,
             release: judge_core::Release::Released,
         }
     }
@@ -1864,7 +1892,10 @@ mod tests {
         assert!(text.contains("…and 2 more."), "{text}");
         assert!(text.ends_with("written as [[Full Card Name]]."), "{text}");
         // error() renders the same text for the variant.
-        assert_eq!(error(Locale::En, &JudgeError::AmbiguousCards(spans)), text);
+        assert_eq!(
+            error(Locale::En, &JudgeError::AmbiguousCards(Box::new(spans))),
+            text
+        );
         let one = NonEmpty::new(ambiguous(
             "bruna",
             &["Bruna, the Fading Light", "Bruna, Light of Alabaster"],
@@ -2499,7 +2530,7 @@ mod info_tests {
 mod lookup_tests {
     use std::num::NonZeroU32;
 
-    use judge_core::{CrVersion, Face, Layout, ruling_key};
+    use judge_core::{Color, CrVersion, Face, Layout, ruling_key};
     use uuid::Uuid;
 
     use super::*;
@@ -2686,15 +2717,20 @@ mod lookup_tests {
                     name: "Fire".into(),
                     oracle_text: "Fire deals 2 damage divided as you choose.".into(),
                     mana_cost: "{1}{R}".into(),
+                    stats: None,
+                    color_indicator: judge_core::Colors::default(),
                     type_line: "Instant".into(),
                 },
                 vec![Face {
                     name: "Ice".into(),
                     oracle_text: "Tap target permanent.\nDraw a card.".into(),
                     mana_cost: "{1}{U}".into(),
+                    stats: None,
+                    color_indicator: judge_core::Colors::default(),
                     type_line: "Instant".into(),
                 }],
             )),
+            color_identity: None,
             release: judge_core::Release::Released,
         }
     }
@@ -2750,6 +2786,41 @@ mod lookup_tests {
                 .description
                 .ends_with("No rulings.")
         );
+    }
+
+    #[test]
+    fn a_card_shows_its_stats_indicator_and_identity() {
+        let mut c = bolt();
+        let shown = |c: &Card| card(Locale::En, c, &[], &SymbolTable::default()).description;
+        assert!(
+            !shown(&c).contains("Color identity"),
+            "unknown is not colorless"
+        );
+        c.color_identity = Some(judge_core::Colors::default());
+        let d = shown(&c);
+        assert!(d.contains("Color identity: colorless"), "{d}");
+        assert!(!d.contains("Color indicator"), "{d}");
+
+        c.color_identity = Some([Color::Red, Color::Blue].into_iter().collect());
+        c.faces.head.stats = Some(Stats::Size {
+            power: "*".into(),
+            toughness: "1+*".into(),
+        });
+        c.faces.head.color_indicator = [Color::Black].into_iter().collect();
+        if let Some(back) = c.faces.tail.first_mut() {
+            back.stats = Some(Stats::Loyalty {
+                loyalty: "5".into(),
+            });
+        }
+        let d = shown(&c);
+        for line in [
+            "Color identity: {U}{R}",
+            "Color indicator: {B}",
+            "\\*/1+\\*",
+            "Loyalty: 5",
+        ] {
+            assert!(d.lines().any(|l| l == line), "{line}: {d}");
+        }
     }
 
     #[test]

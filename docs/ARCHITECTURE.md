@@ -736,7 +736,7 @@ pictures, from one set of names:
 
 | Source | Refresh | Storage |
 |---|---|---|
-| Scryfall bulk `oracle-cards.json` | daily (the scheduled refresh `judgebot --jobs` runs, `judge_bot::jobs`, every `JUDGE_REFRESH_HOURS` — DEPLOYMENT.md §7) | `cards` (oracle_id, name, layout, type_line, first_printed — the earliest printing's date from default-cards, D42 —, …) + `card_faces` (oracle_id, face_idx, name, oracle_text, mana_cost, …) |
+| Scryfall bulk `oracle-cards.json` | daily (the scheduled refresh `judgebot --jobs` runs, `judge_bot::jobs`, every `JUDGE_REFRESH_HOURS` — DEPLOYMENT.md §7) | `cards` (oracle_id, name, layout, type_line, first_printed — the earliest printing's date from default-cards, D42 —, …) + `card_faces` (oracle_id, face_idx, name, oracle_text, mana_cost, type_line, power, toughness, loyalty, defense, color_indicator) |
 | Scryfall bulk `default-cards.json` (names only) | daily | `printed_names` (printed_name, oracle_id) — old names, errata'd names |
 | Scryfall bulk `rulings.json` | daily (bulk-loaded, keyed by oracle_id) | `rulings` (oracle_id, key, published_at, text) — `key` = content hash (`judge_core::ruling_key`), so a reindexed ruling keeps its identity |
 | Comprehensive Rules txt | on CR release — detected daily from the `.txt` link on Wizards' rules page vs `max(cr_version)` | `rules` (id, parent_id, subsection, heading, body, examples, embedding, cr_version) |

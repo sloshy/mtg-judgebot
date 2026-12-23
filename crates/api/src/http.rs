@@ -915,8 +915,11 @@ mod tests {
                 name: name.into(),
                 oracle_text: String::new(),
                 mana_cost: String::new(),
+                stats: None,
+                color_indicator: judge_core::Colors::default(),
                 type_line: "Creature".into(),
             }),
+            color_identity: None,
             release: judge_core::Release::Released,
         }
     }

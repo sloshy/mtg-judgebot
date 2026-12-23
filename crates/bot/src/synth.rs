@@ -1156,8 +1156,11 @@ mod tests {
                 name: name.into(),
                 oracle_text: oracle.into(),
                 mana_cost: "{1}{B}".into(),
+                stats: None,
+                color_indicator: judge_core::Colors::default(),
                 type_line: "Creature — Human Wizard".into(),
             }),
+            color_identity: None,
             release: judge_core::Release::Released,
         }
     }
@@ -1713,8 +1716,11 @@ mod tests {
                     name: "Waylay".into(),
                     oracle_text: "Create three 2/2 white Knight creature tokens. Exile them at the beginning of the next cleanup step.".into(),
                     mana_cost: "{2}{W}".into(),
+                    stats: None,
+                    color_indicator: judge_core::Colors::default(),
                     type_line: "Instant".into(),
                 }),
+                color_identity: None,
                 release: judge_core::Release::Released,
             }],
             ..Context::default()

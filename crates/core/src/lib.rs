@@ -6,6 +6,7 @@
 //! dependency: any I/O here is a build failure by dependency graph.
 
 pub mod category;
+pub mod characteristics;
 pub mod domain;
 pub mod error;
 pub mod feedback;
@@ -28,6 +29,7 @@ pub mod usage;
 pub mod verdict;
 
 pub use category::{Category, UnknownCategory};
+pub use characteristics::{Color, Colors, MixedStats, Stats};
 pub use domain::*;
 pub use error::JudgeError;
 pub use feedback::{

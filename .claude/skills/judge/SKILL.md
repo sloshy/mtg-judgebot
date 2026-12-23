@@ -150,8 +150,8 @@ the JSON only. Do it promptly, because the session clock is running.
   (aliases, printed names, fuzzy). `[[Full Card Name]]` matches that exact name or a listed
   nickname only, with near spellings offered as `ambiguous`. Returns `resolved` with the card (faces, Oracle
   text), or `ambiguous` with `candidates`, or `not_found`. Never guesses.
-- `card_info {card}` / `judge-cli card-info <oracle-uuid>`: faces, all Scryfall rulings,
-  notes for tricky cards.
+- `card_info {card}` / `judge-cli card-info <oracle-uuid>`: faces with printed stats and colors, all Scryfall
+  rulings, notes for tricky cards.
 - `get_rules {ids}` / `judge-cli get-rules <id>...`: CR chunks by id or subsection, at
   most 10 ids.
 - `search_rules {query, limit?}` / `judge-cli search "<query>" [--limit N]`: full text

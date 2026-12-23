@@ -284,6 +284,15 @@ pub struct Messages {
     pub lookup_bad_rule: &'static str,
     /// A lookup the database could not serve.
     pub lookup_failed: &'static str,
+    /// `/card`: a face's color indicator, given the colors as mana symbols.
+    pub color_indicator: fn(&str) -> String,
+    /// `/card`: a planeswalker's printed loyalty.
+    pub loyalty: fn(&str) -> String,
+    /// `/card`: a battle's printed defense.
+    pub defense: fn(&str) -> String,
+    /// `/card`: the card's color identity, given the colors as mana symbols,
+    /// or `None` for a colorless one.
+    pub color_identity: fn(Option<&str>) -> String,
     /// `/card` for a card with no rulings.
     pub no_rulings: &'static str,
     /// `/card`'s rulings heading, given how many.
@@ -689,6 +698,10 @@ the same licence. The source code of this instance is at <{}> ({}).",
     lookup_bad_name: "Give me a card name or nickname (at most 200 characters).",
     lookup_bad_rule: "That doesn't look like a rule number. Try `702.19`, `702.19b`, or `702` for a whole section.",
     lookup_failed: "Sorry, I couldn't look that up just now. Please try again.",
+    color_indicator: |colors| format!("Color indicator: {colors}"),
+    loyalty: |n| format!("Loyalty: {n}"),
+    defense: |n| format!("Defense: {n}"),
+    color_identity: |colors| format!("Color identity: {}", colors.unwrap_or("colorless")),
     no_rulings: "No rulings.",
     rulings_heading: |n| format!("**Rulings ({n})**"),
     card_ambiguous_head: |name| format!("\"{name}\" could be several cards:"),
@@ -881,6 +894,10 @@ pub const STUB: Messages = Messages {
     lookup_bad_name: "⟦lookup_bad_name⟧",
     lookup_bad_rule: "⟦lookup_bad_rule⟧",
     lookup_failed: "⟦lookup_failed⟧",
+    color_indicator: |colors| format!("⟦color_indicator {colors}⟧"),
+    loyalty: |n| format!("⟦loyalty {n}⟧"),
+    defense: |n| format!("⟦defense {n}⟧"),
+    color_identity: |colors| format!("⟦color_identity {colors:?}⟧"),
     no_rulings: "⟦no_rulings⟧",
     rulings_heading: |n| format!("⟦rulings_heading {n}⟧"),
     card_ambiguous_head: |name| format!("⟦card_ambiguous_head {name}⟧"),
@@ -1054,6 +1071,11 @@ mod tests {
                 m.lookup_bad_name.to_owned(),
                 m.lookup_bad_rule.to_owned(),
                 m.lookup_failed.to_owned(),
+                (m.color_indicator)("{B}"),
+                (m.loyalty)("5"),
+                (m.defense)("3"),
+                (m.color_identity)(Some("{B}")),
+                (m.color_identity)(None),
                 m.no_rulings.to_owned(),
                 (m.rulings_heading)(2),
                 (m.card_ambiguous_head)("bob"),

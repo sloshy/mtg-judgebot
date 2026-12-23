@@ -31,8 +31,8 @@ pub const COVER_WINDOW_DAYS: i32 = 21;
 
 /// Whether a card is out yet, on the day a question is answered.
 ///
-/// `Upcoming` is boxed: a `Card` sits inline in `JudgeError`'s ambiguity
-/// variant, and a released card, almost every one, should cost a pointer.
+/// `Upcoming` is boxed: a released card, almost every one, should cost a
+/// pointer.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum Release {
@@ -242,6 +242,8 @@ mod tests {
             name: "X".into(),
             oracle_text: text.into(),
             mana_cost: String::new(),
+            stats: None,
+            color_indicator: crate::Colors::default(),
             type_line: type_line.into(),
         }
     }

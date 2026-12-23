@@ -1,0 +1,199 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT c.oracle_id, c.name, c.layout, c.keywords, c.color_identity,\n               CASE WHEN c.first_printed > current_date\n                    THEN to_char(c.first_printed, 'YYYY-MM-DD') END AS upcoming_on,\n               -- An uncorrelated subquery is an init plan, run only when a\n               -- row reaches it: never for a released card.\n               CASE WHEN c.first_printed > current_date\n                    THEN COALESCE((SELECT to_date(max(cr_version), 'YYYYMMDD') FROM rules)\n                                  < c.first_printed - $2::int, true)\n                    ELSE false END AS \"cr_predates!\",\n               f.name AS face_name, f.oracle_text, f.mana_cost, f.type_line,\n               f.power, f.toughness, f.loyalty, f.defense, f.color_indicator\n        FROM cards c\n        JOIN card_faces f ON f.oracle_id = c.oracle_id\n        WHERE c.oracle_id = ANY($1)\n        ORDER BY c.oracle_id, f.face_idx\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "oracle_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "cards",
+            "name": "oracle_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cards",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "layout",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cards",
+            "name": "layout"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "keywords",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "cards",
+            "name": "keywords"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "color_identity",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "cards",
+            "name": "color_identity"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "upcoming_on",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "cr_predates!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "face_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "card_faces",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "oracle_text",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "card_faces",
+            "name": "oracle_text"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "mana_cost",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "card_faces",
+            "name": "mana_cost"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "type_line",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "card_faces",
+            "name": "type_line"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "power",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "card_faces",
+            "name": "power"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "toughness",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "card_faces",
+            "name": "toughness"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "loyalty",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "card_faces",
+            "name": "loyalty"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "defense",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "card_faces",
+            "name": "defense"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "color_indicator",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "card_faces",
+            "name": "color_indicator"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      null,
+      null,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "741bcb89a7113c1aa02db90bf34da7c666dc2fc451625acd793d7ea0febdd7c5"
+}

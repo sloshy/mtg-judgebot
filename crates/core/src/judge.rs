@@ -314,7 +314,7 @@ pub fn collect_resolved(resolutions: Vec<Resolution>) -> Result<Vec<Card>, Judge
         !dup
     });
     if let Some(a) = NonEmpty::from_vec(ambiguous.into_iter().map(|(a, _)| a).collect()) {
-        return Err(JudgeError::AmbiguousCards(a));
+        return Err(JudgeError::AmbiguousCards(Box::new(a)));
     }
     if let Some(m) = NonEmpty::from_vec(missing) {
         return Err(JudgeError::CardsNotFound(m));
@@ -371,8 +371,11 @@ mod tests {
                 name: name.into(),
                 oracle_text: String::new(),
                 mana_cost: String::new(),
+                stats: None,
+                color_indicator: crate::Colors::default(),
                 type_line: "Creature".into(),
             }),
+            color_identity: None,
             release: crate::Release::Released,
         }
     }
@@ -525,6 +528,8 @@ mod tests {
             name: "Insectile Aberration".into(),
             oracle_text: String::new(),
             mana_cost: String::new(),
+            stats: None,
+            color_indicator: crate::Colors::default(),
             type_line: "Creature".into(),
         });
         let cards = collect_resolved(vec![

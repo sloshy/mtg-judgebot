@@ -39,7 +39,7 @@ use std::io::{BufRead as _, Read as _, Seek as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
-use judge_core::{RulingKey, ruling_key};
+use judge_core::{Color, Colors, RulingKey, Stats, ruling_key};
 use serde::Deserialize;
 use sqlx::{PgPool, Postgres, QueryBuilder};
 use uuid::Uuid;
@@ -54,7 +54,7 @@ const USER_AGENT: &str = concat!(
     env!("CARGO_PKG_VERSION"),
     " (https://github.com/sloshy/mtg-judgebot)"
 );
-/// Rows per multi-row INSERT (500 rows × ≤9 columns stays far below the 65535 bind limit).
+/// Rows per multi-row INSERT (500 rows × ≤11 columns stays far below the 65535 bind limit).
 pub(super) const BATCH: usize = 500;
 
 /// Layouts that never become `cards` rows (see module docs).
@@ -110,6 +110,59 @@ struct ScryfallFace {
     flavor_name: Option<String>,
     #[serde(default)]
     printed_name: Option<String>,
+    #[serde(flatten)]
+    printed: Printed,
+}
+
+/// The characteristics Scryfall lists on each face of a multi-faced card, and
+/// on the card object itself when it has no `card_faces`.
+#[derive(Debug, Clone, Default, Deserialize)]
+struct Printed {
+    #[serde(default)]
+    power: Option<String>,
+    #[serde(default)]
+    toughness: Option<String>,
+    #[serde(default)]
+    loyalty: Option<String>,
+    #[serde(default)]
+    defense: Option<String>,
+    #[serde(default)]
+    color_indicator: Option<Vec<String>>,
+}
+
+impl Printed {
+    /// The face's stats. A mix no face has is logged and left out: the
+    /// material then says nothing rather than something wrong.
+    fn stats(&self, name: &str) -> Option<Stats> {
+        Stats::from_parts(
+            self.power.clone(),
+            self.toughness.clone(),
+            self.loyalty.clone(),
+            self.defense.clone(),
+        )
+        .unwrap_or_else(|e| {
+            tracing::warn!(face = name, printed = ?self, "{e}; storing none");
+            None
+        })
+    }
+
+    /// The face's color indicator, in the rules' order. A letter that is no
+    /// color drops the whole indicator: part of one would be a wrong color.
+    fn color_indicator(&self, name: &str) -> Colors {
+        let letters = self.color_indicator.as_deref().unwrap_or_default();
+        letters
+            .iter()
+            .map(|l| Color::from_letter(l))
+            .collect::<Option<Colors>>()
+            .unwrap_or_else(|| {
+                tracing::warn!(
+                    face = name,
+                    ?letters,
+                    "unknown color in an indicator; storing none"
+                );
+                Colors::default()
+            })
+    }
 }
 
 /// A card object from `oracle_cards` / `default_cards`.
@@ -154,6 +207,8 @@ struct ScryfallCard {
     /// This printing's release date, `YYYY-MM-DD`.
     #[serde(default)]
     released_at: Option<String>,
+    #[serde(flatten)]
+    printed: Printed,
 }
 
 /// One entry of the `rulings` bulk file.
@@ -193,6 +248,20 @@ struct FaceRow {
     oracle_text: String,
     mana_cost: String,
     type_line: String,
+    stats: Option<Stats>,
+    color_indicator: Colors,
+}
+
+impl FaceRow {
+    /// `power`, `toughness`, `loyalty` and `defense`, as their columns hold them.
+    fn stat_columns(&self) -> [Option<&str>; 4] {
+        match &self.stats {
+            None => [None; 4],
+            Some(Stats::Size { power, toughness }) => [Some(power), Some(toughness), None, None],
+            Some(Stats::Loyalty { loyalty }) => [None, None, Some(loyalty), None],
+            Some(Stats::Defense { defense }) => [None, None, None, Some(defense)],
+        }
+    }
 }
 
 /// A `rulings` row.
@@ -253,6 +322,8 @@ impl ScryfallCard {
                 oracle_text: self.oracle_text.clone(),
                 mana_cost: self.mana_cost.clone(),
                 type_line: self.type_line.clone().unwrap_or_default(),
+                stats: self.printed.stats(&self.name),
+                color_indicator: self.printed.color_indicator(&self.name),
             }]
         } else {
             self.card_faces
@@ -265,6 +336,8 @@ impl ScryfallCard {
                     oracle_text: f.oracle_text.clone(),
                     mana_cost: f.mana_cost.clone(),
                     type_line: f.type_line.clone(),
+                    stats: f.printed.stats(&f.name),
+                    color_indicator: f.printed.color_indicator(&f.name),
                 })
                 .collect()
         };
@@ -545,17 +618,24 @@ async fn insert_cards(pool: &PgPool, cards: &[CardRow], faces: &[FaceRow]) -> Re
         .context("clearing card_faces")?;
     for chunk in faces.chunks(BATCH) {
         let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(
-            "INSERT INTO card_faces (oracle_id, face_idx, name, oracle_text, mana_cost, type_line) ",
+            "INSERT INTO card_faces (oracle_id, face_idx, name, oracle_text, mana_cost, type_line, power, toughness, loyalty, defense, color_indicator) ",
         );
         qb.push_values(chunk, |mut b, f| {
+            let [power, toughness, loyalty, defense] = f.stat_columns();
+            let indicator: Vec<&str> = f.color_indicator.iter().map(Color::letter).collect();
             b.push_bind(f.oracle_id)
                 .push_bind(f.face_idx)
                 .push_bind(&f.name)
                 .push_bind(&f.oracle_text)
                 .push_bind(&f.mana_cost)
-                .push_bind(&f.type_line);
+                .push_bind(&f.type_line)
+                .push_bind(power)
+                .push_bind(toughness)
+                .push_bind(loyalty)
+                .push_bind(defense)
+                .push_bind(indicator);
         });
-        qb.push(" ON CONFLICT (oracle_id, face_idx) DO UPDATE SET name = EXCLUDED.name, oracle_text = EXCLUDED.oracle_text, mana_cost = EXCLUDED.mana_cost, type_line = EXCLUDED.type_line");
+        qb.push(" ON CONFLICT (oracle_id, face_idx) DO UPDATE SET name = EXCLUDED.name, oracle_text = EXCLUDED.oracle_text, mana_cost = EXCLUDED.mana_cost, type_line = EXCLUDED.type_line, power = EXCLUDED.power, toughness = EXCLUDED.toughness, loyalty = EXCLUDED.loyalty, defense = EXCLUDED.defense, color_indicator = EXCLUDED.color_indicator");
         qb.build()
             .execute(&mut *tx)
             .await
@@ -906,6 +986,125 @@ mod tests {
                 "insectile aberration"
             ]
         );
+    }
+
+    #[test]
+    fn printed_characteristics_come_from_the_face_or_the_card() {
+        let (_, faces) = parse(
+            r#"{"oracle_id":"33333333-3333-3333-3333-333333333333","name":"Dryad Arbor","layout":"normal",
+            "type_line":"Land Creature — Forest Dryad","power":"1","toughness":"1","color_indicator":["G"]}"#,
+        )
+        .to_rows(true)
+        .expect("kept");
+        assert_eq!(faces[0].stat_columns(), [Some("1"), Some("1"), None, None]);
+        assert_eq!(faces[0].color_indicator.words(), "green");
+
+        let (_, faces) = parse(
+            r#"{"oracle_id":"33333333-3333-3333-3333-333333333333","name":"A // B // C","layout":"transform",
+            "card_faces":[
+              {"name":"A","type_line":"Battle — Siege","defense":"3"},
+              {"name":"B","type_line":"Creature — Lhurgoyf","power":"*","toughness":"1+*","color_indicator":["R","B"]},
+              {"name":"C","type_line":"Legendary Planeswalker","loyalty":"X"},
+              {"name":"D","type_line":"Instant"}
+            ]}"#,
+        )
+        .to_rows(true)
+        .expect("kept");
+        assert_eq!(
+            faces.iter().map(FaceRow::stat_columns).collect::<Vec<_>>(),
+            vec![
+                [None, None, None, Some("3")],
+                [Some("*"), Some("1+*"), None, None],
+                [None, None, Some("X"), None],
+                [None; 4],
+            ]
+        );
+        assert_eq!(faces[1].color_indicator.words(), "black, red");
+        assert!(faces[3].color_indicator.is_empty());
+    }
+
+    /// What the import stores is what a card is loaded with, and a face the
+    /// cards step has not written since the columns came reads as having none.
+    #[sqlx::test(migrations = "../bot/migrations")]
+    async fn printed_characteristics_survive_the_round_trip(pool: PgPool) {
+        let id = "33333333-3333-3333-3333-333333333333";
+        let (card, faces) = parse(&format!(
+            r#"{{"oracle_id":"{id}","name":"A // B","layout":"transform","color_identity":["R","B"],
+            "card_faces":[
+              {{"name":"A","type_line":"Legendary Planeswalker","loyalty":"5"}},
+              {{"name":"B","type_line":"Creature","power":"*","toughness":"1+*","color_indicator":["R","B"]}},
+              {{"name":"C","type_line":"Battle — Siege","defense":"3"}},
+              {{"name":"D","type_line":"Instant"}}
+            ]}}"#
+        ))
+        .to_rows(true)
+        .expect("kept");
+        sqlx::query(
+            "INSERT INTO cards (oracle_id, name, layout) VALUES ($1, 'A // B', 'transform')",
+        )
+        .bind(card.oracle_id)
+        .execute(&pool)
+        .await
+        .expect("card");
+        sqlx::query("INSERT INTO card_faces (oracle_id, face_idx, name) VALUES ($1, 0, 'A')")
+            .bind(card.oracle_id)
+            .execute(&pool)
+            .await
+            .expect("face");
+        let library = crate::db::PgLibrary::new(pool.clone());
+        let load = || async {
+            library
+                .card(judge_core::CardId::new(card.oracle_id))
+                .await
+                .expect("loads")
+                .expect("stored")
+        };
+        let before = load().await;
+        assert_eq!(before.faces.head.stats, None);
+        assert!(before.faces.head.color_indicator.is_empty());
+
+        insert_cards(&pool, std::slice::from_ref(&card), &faces)
+            .await
+            .expect("stored");
+        let after = load().await;
+        let identity = after.color_identity.as_ref().map(Colors::words);
+        assert_eq!(identity.as_deref(), Some("black, red"));
+        assert_eq!(
+            after
+                .faces
+                .iter()
+                .map(|f| (
+                    f.stats.as_ref().map(ToString::to_string),
+                    f.color_indicator.words()
+                ))
+                .collect::<Vec<_>>(),
+            vec![
+                (Some("loyalty 5".to_owned()), String::new()),
+                (Some("*/1+*".to_owned()), "black, red".to_owned()),
+                (Some("defense 3".to_owned()), String::new()),
+                (None, String::new()),
+            ]
+        );
+
+        // An identity with something else in it is unknown; the card still loads.
+        sqlx::query("UPDATE cards SET color_identity = '{R,C}' WHERE oracle_id = $1")
+            .bind(card.oracle_id)
+            .execute(&pool)
+            .await
+            .expect("updated");
+        assert_eq!(load().await.color_identity, None);
+    }
+
+    #[test]
+    fn values_no_face_has_are_left_out_and_the_card_is_kept() {
+        let (_, faces) = parse(
+            r#"{"oracle_id":"33333333-3333-3333-3333-333333333333","name":"Odd","layout":"normal",
+            "power":"1","color_indicator":["G","Q"]}"#,
+        )
+        .to_rows(true)
+        .expect("kept");
+        assert_eq!(faces[0].stats, None);
+        assert!(faces[0].color_indicator.is_empty());
     }
 
     #[test]

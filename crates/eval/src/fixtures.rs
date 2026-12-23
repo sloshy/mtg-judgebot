@@ -101,6 +101,8 @@ async fn card(pool: &PgPool, f: &FixtureCard) -> anyhow::Result<Card> {
         name: f.name.clone(),
         oracle_text: f.oracle_text.clone(),
         mana_cost: f.mana_cost.clone(),
+        stats: None,
+        color_indicator: judge_core::Colors::default(),
         type_line: f.type_line.clone(),
     };
     let release = judge_bot::db::assess_release(
@@ -115,6 +117,7 @@ async fn card(pool: &PgPool, f: &FixtureCard) -> anyhow::Result<Card> {
         name: f.name.clone(),
         layout: Layout::Normal,
         faces: NonEmpty::new(face),
+        color_identity: None,
         release,
     })
 }
@@ -152,8 +155,11 @@ mod tests {
                     name: "Quorbit Adept".into(),
                     oracle_text: "Whenever you quorbit, draw a card.".into(),
                     mana_cost: String::new(),
+                    stats: None,
+                    color_indicator: judge_core::Colors::default(),
                     type_line: "Creature — Human Wizard".into(),
                 }),
+                color_identity: None,
                 release: judge_core::Release::Released,
             }],
         }

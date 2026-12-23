@@ -172,6 +172,11 @@ admin API, the MCP tools and `judge-cli` change. Read **Upgrading** before deplo
   `rule_sections` table and a `categories.unresolved` column). The first refresh after
   the upgrade loads the stored CR again to record its titles, which costs no embedding.
 
+- **Printed stats and colors of cards.** The card data now holds each face's printed
+  power and toughness, a planeswalker's loyalty, a battle's defense and the color
+  indicator. `/card` and the agent tools' `card_info` show them, with the card's color
+  identity. All but the color identity are empty until the next data refresh.
+
 ### Fixed
 
 - **A question survives a failed schema enforcement.** The 5.6 models can stop without an

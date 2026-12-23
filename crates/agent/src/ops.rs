@@ -1493,8 +1493,11 @@ mod tests {
                     name: format!("Card {i}"),
                     oracle_text: String::new(),
                     mana_cost: String::new(),
+                    stats: None,
+                    color_indicator: judge_core::Colors::default(),
                     type_line: String::new(),
                 }),
+                color_identity: None,
                 release: judge_core::Release::Released,
             })
             .collect();
@@ -1531,8 +1534,11 @@ mod tests {
                     name: "Blood Moon".into(),
                     oracle_text: "Nonbasic lands are Mountains.".into(),
                     mana_cost: "{2}{R}".into(),
+                    stats: None,
+                    color_indicator: judge_core::Colors::default(),
                     type_line: "Enchantment".into(),
                 }),
+                color_identity: None,
                 release: judge_core::Release::Released,
             }],
             ..Context::default()

@@ -372,10 +372,6 @@ pub struct OperatorQuery {
 
 /// Why a report could not be made.
 #[derive(Debug, thiserror::Error)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "JudgeError is large everywhere it is returned (see result_large_err)"
-)]
 pub enum StatsError {
     /// The days asked for name no report.
     #[error(transparent)]

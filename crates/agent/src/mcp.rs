@@ -71,7 +71,7 @@ to store it as history for follow-ups in the same `thread` (it is never shown to
 Replying: `judge` and `begin_session` take `reply_to`, the id of a stored call (an answer's `call`, or the call a session persisted). The question is then a reply to that call. The conversation it ends is its context in place of the thread's history, both prompts carry that conversation with what it already cited, and the answer's `citations` are only what the reply adds. It works where the operator has set JUDGE_REPLY_DEPTH above 1, up to that many calls in one conversation. A reply to a private call needs `private` and that call's `thread`.
 
 Lookups that need no session: `resolve_card` (name → card, or candidates), `card_info` (Oracle text, \
-rulings, notes by oracle id), `get_rules` (by id, at most 10), `search_rules` (free text), `glossary`. \
+printed stats, colors, rulings, notes by oracle id), `get_rules` (by id, at most 10), `search_rules` (free text), `glossary`. \
 `about` returns the notice below as data, with the Comprehensive Rules version loaded and when the data \
 was last refreshed.";
 
@@ -349,7 +349,7 @@ impl<A: Access> JudgeMcp<A> {
 
     #[tool(
         name = "card_info",
-        description = "A card by oracle id (from resolve_card): faces with Oracle text, all Scryfall rulings, and any hand-written notes."
+        description = "A card by oracle id (from resolve_card): faces with Oracle text, printed power and toughness, loyalty or defense, and color indicator; its color identity; all Scryfall rulings, and any hand-written notes."
     )]
     async fn card_info(
         &self,

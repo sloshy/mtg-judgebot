@@ -11,7 +11,7 @@ use crate::{
 pub enum JudgeError {
     /// One or more card spans matched several cards; ask "did you mean…?".
     #[error("ambiguous card reference(s): {}", .0.iter().map(|a| a.query.as_str()).collect::<Vec<_>>().join(", "))]
-    AmbiguousCards(NonEmpty<Ambiguous>),
+    AmbiguousCards(Box<NonEmpty<Ambiguous>>),
     /// One or more card spans matched nothing.
     #[error("unknown card(s): {}", .0.iter().map(String::as_str).collect::<Vec<_>>().join(", "))]
     CardsNotFound(NonEmpty<String>),
@@ -92,8 +92,11 @@ mod tests {
                 name: name.into(),
                 oracle_text: String::new(),
                 mana_cost: String::new(),
+                stats: None,
+                color_indicator: crate::Colors::default(),
                 type_line: "Instant".into(),
             }),
+            color_identity: None,
             release: crate::Release::Released,
         }
     }
@@ -103,10 +106,10 @@ mod tests {
     #[test]
     fn only_pipeline_failures_are_operator_failures() -> Result<(), Box<dyn std::error::Error>> {
         let quiet = [
-            JudgeError::AmbiguousCards(NonEmpty::singleton(Ambiguous {
+            JudgeError::AmbiguousCards(Box::new(NonEmpty::singleton(Ambiguous {
                 query: "bob".into(),
                 candidates: NonEmpty::singleton(card("Dark Confidant")),
-            })),
+            }))),
             JudgeError::CardsNotFound(NonEmpty::singleton("Blak Lotus".to_owned())),
             JudgeError::OutOfScope(Source::Tournament),
             JudgeError::OutOfScope(Source::OutOfScope),
