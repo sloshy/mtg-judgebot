@@ -451,6 +451,14 @@ impl Retriever for PgRetriever {
             notes,
             prior,
             legality,
+            show_color_identity: categories.iter().any(|c| {
+                matches!(
+                    c,
+                    Category::Commander
+                        | Category::FormatLegality
+                        | Category::ColorsAndColorIdentity
+                )
+            }),
             ..Context::default()
         };
         let n_map = mapped

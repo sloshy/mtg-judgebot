@@ -8,7 +8,7 @@ Grade three things.
    - `supported`: a quote states it, or it follows directly from what the quotes say.
    - `unsupported`: no quote states it, though it may be true.
    - `contradicted`: a quote or the reference says otherwise.
-   Arithmetic and plain logic applied to the quoted words count as following from them. The bot cannot quote a card's name, mana cost, colors or type line, so take those as given. A rule number is not support. Only the quoted words are. The number of citations does not matter, and citing other rules than the reference does is fine.
+   Arithmetic and plain logic applied to the quoted words count as following from them. The bot cannot quote a card's name, mana cost, colors, type line, or printed power and toughness, loyalty or defense, so take those as given. A rule number is not support. Only the quoted words are. The number of citations does not matter, and citing other rules than the reference does is fine.
 
 2. Grounding. Decide whether the answer's ruling, its conclusion on each point the question asks about, follows from the quoted text alone:
    - `follows`: every step from the quotes to the ruling is in the quoted words. Unsupported side claims do not change this.

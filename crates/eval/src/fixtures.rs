@@ -12,8 +12,11 @@
 
 use std::sync::Arc;
 
+use anyhow::Context as _;
 use async_trait::async_trait;
-use judge_core::{Card, CardId, Face, JudgeError, Layout, MatchedVia, Resolution, Resolver};
+use judge_core::{
+    Card, CardId, Colors, Face, JudgeError, Layout, MatchedVia, Resolution, Resolver, Stats,
+};
 use nonempty::NonEmpty;
 use sqlx::PgPool;
 
@@ -46,7 +49,9 @@ impl Fixtures {
                 anyhow::ensure!(
                     face.oracle_text == f.oracle_text
                         && face.type_line == f.type_line
-                        && face.mana_cost == f.mana_cost,
+                        && face.mana_cost == f.mana_cost
+                        && face.stats == stats(f)?
+                        && seen.color_identity == Some(identity(f)),
                     "fixture card {:?} is defined twice with different text",
                     f.name
                 );
@@ -96,13 +101,30 @@ impl Fixtures {
     }
 }
 
+/// The fixture's printed size. A creature without one is an error: the
+/// material would show a creature no real card is like.
+fn stats(f: &FixtureCard) -> anyhow::Result<Option<Stats>> {
+    let stats = Stats::from_parts(f.power.clone(), f.toughness.clone(), None, None)
+        .with_context(|| format!("fixture card {:?}", f.name))?;
+    anyhow::ensure!(
+        stats.is_some() || !f.type_line.contains("Creature"),
+        "fixture card {:?} is a creature with no power and toughness",
+        f.name
+    );
+    Ok(stats)
+}
+
+fn identity(f: &FixtureCard) -> Colors {
+    f.color_identity.iter().copied().collect()
+}
+
 async fn card(pool: &PgPool, f: &FixtureCard) -> anyhow::Result<Card> {
     let face = Face {
         name: f.name.clone(),
         oracle_text: f.oracle_text.clone(),
         mana_cost: f.mana_cost.clone(),
-        stats: None,
-        color_indicator: judge_core::Colors::default(),
+        stats: stats(f)?,
+        color_indicator: Colors::default(),
         type_line: f.type_line.clone(),
     };
     let release = judge_bot::db::assess_release(
@@ -117,7 +139,7 @@ async fn card(pool: &PgPool, f: &FixtureCard) -> anyhow::Result<Card> {
         name: f.name.clone(),
         layout: Layout::Normal,
         faces: NonEmpty::new(face),
-        color_identity: None,
+        color_identity: Some(identity(f)),
         release,
     })
 }

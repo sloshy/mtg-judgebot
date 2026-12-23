@@ -35,6 +35,15 @@ pub struct FixtureCard {
     /// Mana cost in Scryfall notation.
     #[serde(default)]
     pub mana_cost: String,
+    /// Printed power and toughness, which a creature must have.
+    #[serde(default)]
+    pub power: Option<String>,
+    /// See `power`.
+    #[serde(default)]
+    pub toughness: Option<String>,
+    /// Its color identity, as Scryfall's letters; `[]` for a colorless card.
+    /// Required: a missing one would be shown as colorless.
+    pub color_identity: Vec<judge_core::Color>,
     /// Its Oracle text, reminder text included.
     pub oracle_text: String,
     /// Its keywords, as Scryfall would list them.
@@ -569,7 +578,7 @@ mod tests {
 
     #[test]
     fn a_fixture_card_is_one_of_the_questions_cards_and_always_upcoming() -> anyhow::Result<()> {
-        let card = "  - name: Quorbit Adept\n    type_line: Creature — Human Wizard\n    oracle_text: Draw.\n";
+        let card = "  - name: Quorbit Adept\n    type_line: Creature — Human Wizard\n    color_identity: [U]\n    oracle_text: Draw.\n";
         let q = question(&format!(
             "cards: [Quorbit Adept]\nfixture_cards:\n{card}    first_printed_in_days: 60\n"
         ))?;
@@ -642,7 +651,7 @@ mod tests {
             .iter()
             .map(|q| q.ids(Weight::Supporting).len())
             .sum();
-        assert_eq!((decisive, supporting), (47, 44));
+        assert_eq!((decisive, supporting), (49, 50));
         Ok(())
     }
 }

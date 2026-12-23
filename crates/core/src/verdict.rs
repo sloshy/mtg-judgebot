@@ -668,8 +668,8 @@ pub fn misfiled_oracle_text(c: &Citation, ctx: &Context) -> Option<u32> {
 }
 
 /// The part of a face's label a quote comes from: the material shows the name,
-/// mana cost and type line on the `[oracle <uuid>#<face>]` line itself, and
-/// only the Oracle text under it is citable.
+/// mana cost, type line, printed stats and color indicator on the
+/// `[oracle <uuid>#<face>]` line itself, and only the Oracle text under it is citable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LabelPart {
     /// The face's name.
@@ -678,6 +678,10 @@ pub enum LabelPart {
     ManaCost,
     /// The face's type line.
     TypeLine,
+    /// The face's printed power and toughness, loyalty or defense.
+    Stats,
+    /// The face's color indicator.
+    ColorIndicator,
     /// More than one of them: a quote running across the label line.
     Line,
 }
@@ -690,6 +694,8 @@ impl LabelPart {
             Self::Name => "name",
             Self::ManaCost => "mana cost",
             Self::TypeLine => "type line",
+            Self::Stats => "printed power and toughness, loyalty or defense",
+            Self::ColorIndicator => "color indicator",
             Self::Line => "label text",
         }
     }
@@ -714,11 +720,22 @@ pub fn quotes_face_label(c: &Citation, ctx: &Context) -> Option<LabelPart> {
         return None;
     }
     // The label as the material prints it, less the bold around the name.
-    let line = format!("{} {} — {}", f.name, f.mana_cost, f.type_line);
+    let line = format!("{}{}", f.name, f.label_details());
+    let stats = f
+        .stats
+        .as_ref()
+        .map_or_else(String::new, ToString::to_string);
+    let indicator = if f.color_indicator.is_empty() {
+        String::new()
+    } else {
+        f.indicator_label()
+    };
     [
         (LabelPart::TypeLine, f.type_line.as_str()),
         (LabelPart::ManaCost, f.mana_cost.as_str()),
         (LabelPart::Name, f.name.as_str()),
+        (LabelPart::Stats, stats.as_str()),
+        (LabelPart::ColorIndicator, indicator.as_str()),
         (LabelPart::Line, line.as_str()),
     ]
     .into_iter()
@@ -1967,6 +1984,27 @@ mod tests {
             quotes_face_label(&cite(0, "{2}{W} — Instant")?, &c),
             Some(LabelPart::Line)
         );
+        let mut sized = c.clone();
+        if let Some(face) = sized.cards.first_mut().map(|c| &mut c.faces.head) {
+            face.stats = Some(crate::Stats::Size {
+                power: "9".into(),
+                toughness: "7".into(),
+            });
+            face.color_indicator = std::iter::once(crate::Color::Black).collect();
+        }
+        for (quote, part) in [
+            ("9/7", LabelPart::Stats),
+            ("color indicator: black", LabelPart::ColorIndicator),
+            ("Instant — 9/7 — color indicator: black", LabelPart::Line),
+            ("Instant", LabelPart::TypeLine),
+        ] {
+            assert_eq!(quotes_face_label(&cite(0, quote)?, &sized), Some(part));
+            assert_eq!(
+                quotes_face_label(&cite(1, "9/7")?, &sized),
+                None,
+                "the other face has no stats"
+            );
+        }
         // Real Oracle text, text from nowhere, a face that does not exist, a
         // card not in the material, another kind of citation: none of these.
         assert_eq!(quotes_face_label(&cite(1, "Nothing here.")?, &c), None);

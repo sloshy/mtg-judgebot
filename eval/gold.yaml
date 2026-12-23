@@ -1,9 +1,9 @@
 _meta:
   version: 0
-  count: 29
+  count: 31
   generated: '2026-08-29'
   note: |-
-    Authored and adversarially verified by judge-persona agents against the current Comprehensive Rules and Oracle text, and audited against Oracle text, rulings and CR text on 2026-09-20. No human judge has reviewed it, except tokens-manufactor-shelob-food-copy and tokens-manufactor-vraska-treasure, whose expected answers are a human correction of reported wrong answers. The audit did not cover the questions about unreleased cards and format legality, or stack-swat-mindbreak-trap, which was checked by a judge-persona agent on 2026-12-21. Rule IDs must be re-verified on each CR release. decisive_rule_ids are the rules a correct answer must cite, and recall is scored on them; supporting_rule_ids are background rules a good answer may leave out, reported when cited and never counted as a miss. Both feed the retrieval gate.
+    Authored and adversarially verified by judge-persona agents against the current Comprehensive Rules and Oracle text, and audited against Oracle text, rulings and CR text on 2026-09-20. No human judge has reviewed it, except tokens-manufactor-shelob-food-copy and tokens-manufactor-vraska-treasure, whose expected answers are a human correction of reported wrong answers. The audit did not cover the questions about unreleased cards, format legality and printed stats and colors, or stack-swat-mindbreak-trap, which was checked by a judge-persona agent on 2026-12-21. Rule IDs must be re-verified on each CR release. decisive_rule_ids are the rules a correct answer must cite, and recall is scored on them; supporting_rule_ids are background rules a good answer may leave out, reported when cited and never counted as a miss. Both feed the retrieval gate.
 questions:
 - id: layers-ballista-scales-season-replacement
   question: |-
@@ -609,6 +609,9 @@ questions:
   - name: Quorbit Adept
     type_line: Creature — Human Wizard
     mana_cost: '{1}{U}{B}'
+    power: '2'
+    toughness: '3'
+    color_identity: [U, B]
     oracle_text: |-
       Whenever you quorbit, draw a card. (You quorbit as you choose one or more modes for a spell or ability.)
     keywords:
@@ -641,6 +644,9 @@ questions:
   - name: Zelvane Pathwright
     type_line: Legendary Creature — Elf Scout
     mana_cost: '{1}{G}{G}'
+    power: '*'
+    toughness: '*'
+    color_identity: [G]
     oracle_text: |-
       Zelvane Pathwright's power and toughness are each equal to the number of differently named lands you control.
       You may look at the top card of your library any time.
@@ -683,3 +689,51 @@ questions:
     Legal in Commander, banned in Legacy.
   rationale: |-
     Format legality (D44), the Commander source, and one card with opposite answers in two formats: each needs its own entry cited. A model answering from memory gets this right too, so what the question checks is that the answer is cited from the legality line and not left uncited or backed by a rule that does not say it.
+- id: counters-hydra-earth-crystal-size
+  question: |-
+    i have [[The Earth Crystal]] out and cast [[Voracious Hydra]] for X=6, picking the double the counters mode. how big does the hydra end up?
+  cards:
+  - The Earth Crystal
+  - Voracious Hydra
+  nicknames_used: []
+  categories:
+  - counters
+  - replacement-effects
+  - enters-the-battlefield
+  source: CR
+  decisive_rule_ids:
+  - 701.10e
+  supporting_rule_ids:
+  - 122.1a
+  - '122.6'
+  - 614.1c
+  - 613.4c
+  expected_answer: |-
+    36/37. The Hydra would enter with six +1/+1 counters, and The Earth Crystal makes that twelve (a creature given counters as it enters has counters put on it, 122.6). Its enters trigger then doubles them: doubling the counters means putting as many again as it already has (701.10e), so twelve more would be put on it, and The Earth Crystal makes that twenty-four. Twelve plus twenty-four is thirty-six counters. Each adds +1/+1 (122.1a) to a creature printed as 0/1, so it is 36/37, not 36/36.
+  rationale: |-
+    A reported wrong answer (#92): the bot counted thirty-six counters and called the Hydra a 36/36, because the material did not show its printed 0/1. The final size depends on the printed power and toughness, which the face's label line now carries.
+- id: colors-ormendahl-doom-blade-indicator
+  question: |-
+    opponent flipped [[Westvale Abbey]] into the big demon. it has no mana cost so it's colorless right? can i [[Doom Blade]] it
+  cards:
+  - Westvale Abbey
+  - Doom Blade
+  nicknames_used: []
+  categories:
+  - colors
+  - targeting
+  - double-faced-cards
+  source: CR
+  decisive_rule_ids:
+  - '204.2'
+  supporting_rule_ids:
+  - '105.2'
+  - 115.1a
+  equivalent_rule_ids:
+    '204.2':
+    - 202.2e
+    - '105.2'
+  expected_answer: |-
+    No to both. Ormendahl, Profane Prince has no mana cost, but it has a black color indicator, and an object with a color indicator is each color that indicator shows (204.2). So it is black, and Doom Blade can only target a nonblack creature: Ormendahl is not a legal target. Even without that, it is indestructible, so "destroy" would not remove it.
+  rationale: |-
+    Color indicators (#92). Nothing in the Oracle text or the mana cost of the back face says it is black; the label line's color indicator is the only place the material states it.

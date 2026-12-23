@@ -492,26 +492,33 @@ fn truncate(s: &str, max: usize) -> Cow<'_, str> {
     Cow::Owned(format!("{}…", s.get(..end).unwrap_or_default()))
 }
 
-fn render_cards(s: &mut String, cards: &[Card]) {
+fn render_cards(s: &mut String, cards: &[Card], show_color_identity: bool) {
     if cards.is_empty() {
         return;
     }
-    s.push_str("## Cards (current Oracle text; cite as oracle_text with the card uuid and face index from the face label; only the text under a label is citable, not the name, mana cost or type line on it)\n");
+    s.push_str("## Cards (current Oracle text; cite as oracle_text with the card uuid and face index from the face label; only the text under a label is citable, not the name, mana cost, type line, printed power/toughness, loyalty, defense or color indicator on it)\n");
     for c in cards {
         let _ = writeln!(s, "### {} — card {} — layout {:?}", c.name, c.id, c.layout);
         if let Some(line) = release_line(&c.release) {
             let _ = writeln!(s, "{line}");
         }
-        for (i, f) in c.faces.iter().enumerate() {
-            let cost = if f.mana_cost.is_empty() {
-                String::new()
+        if show_color_identity && let Some(identity) = &c.color_identity {
+            let words = identity.words();
+            let words = if words.is_empty() {
+                "colorless"
             } else {
-                format!(" {}", f.mana_cost)
+                &words
             };
+            let _ = writeln!(s, "Color identity (Scryfall's data, not citable): {words}");
+        }
+        for (i, f) in c.faces.iter().enumerate() {
             let _ = writeln!(
                 s,
-                "[oracle {}#{i}] **{}**{cost} — {}\n{}",
-                c.id, f.name, f.type_line, f.oracle_text
+                "[oracle {}#{i}] **{}**{}\n{}",
+                c.id,
+                f.name,
+                f.label_details(),
+                f.oracle_text
             );
         }
     }
@@ -1037,7 +1044,7 @@ fn render_rejected_answer(s: &mut String, answer: &str) {
 #[must_use]
 pub fn render_material(ctx: &Context, pinned: &[RuleId], budget: &Budget) -> String {
     let mut s = String::from("# Material\n");
-    render_cards(&mut s, &ctx.cards);
+    render_cards(&mut s, &ctx.cards, ctx.show_color_identity);
     render_legality(&mut s, ctx);
     render_rules(&mut s, ctx, pinned, budget);
     render_rulings(&mut s, ctx, budget);
@@ -1400,7 +1407,7 @@ mod tests {
     #[test]
     fn an_upcoming_card_says_what_the_rules_may_lack_and_a_released_one_says_nothing() {
         let mut s = String::new();
-        render_cards(&mut s, &[card(7, "Dark Confidant", "Draw.")]);
+        render_cards(&mut s, &[card(7, "Dark Confidant", "Draw.")], false);
         assert!(!s.contains("Not released yet"), "{s}");
 
         let mut seven = card(
@@ -1414,7 +1421,7 @@ mod tests {
             vec!["Face a dilemma".into(), "Borg".into()],
         );
         let mut s = String::new();
-        render_cards(&mut s, &[seven]);
+        render_cards(&mut s, &[seven], false);
         assert!(
             s.contains(
                 "### Seven of Nine — card 00000000-0000-0000-0000-000000000008 — layout Normal\n\
@@ -1427,11 +1434,46 @@ mod tests {
         let mut pike = card(9, "Captain Pike", "Draw.");
         pike.release = Release::assess(Some("2026-11-13".into()), false, vec![]);
         let mut s = String::new();
-        render_cards(&mut s, &[pike]);
+        render_cards(&mut s, &[pike], false);
         assert!(
             s.contains("(Not released yet: first printed 2026-11-13. The Comprehensive Rules below are the update for its set.)"),
             "{s}"
         );
+    }
+
+    #[test]
+    fn a_face_label_carries_its_stats_and_indicator_and_identity_only_when_asked() {
+        let mut c = card(7, "Ormendahl", "Flying");
+        c.faces.head.mana_cost = String::new();
+        c.faces.head.type_line = "Creature — Demon".into();
+        let shown = |c: &Card, identity| {
+            let mut s = String::new();
+            render_cards(&mut s, std::slice::from_ref(c), identity);
+            s
+        };
+        assert!(shown(&c, false).contains("#0] **Ormendahl** — Creature — Demon\nFlying\n"));
+        assert!(
+            !shown(&c, true).contains("Color identity"),
+            "unknown is not colorless"
+        );
+        c.color_identity = Some(judge_core::Colors::default());
+        assert!(shown(&c, true).contains("not citable): colorless\n[oracle "));
+
+        c.faces.head.stats = Some(judge_core::Stats::Size {
+            power: "9".into(),
+            toughness: "7".into(),
+        });
+        c.faces.head.color_indicator = std::iter::once(judge_core::Color::Black).collect();
+        c.color_identity = Some(c.faces.head.color_indicator.clone());
+        let s = shown(&c, false);
+        assert!(
+            s.contains(
+                "#0] **Ormendahl** — Creature — Demon — 9/7 — color indicator: black\nFlying\n"
+            ),
+            "{s}"
+        );
+        assert!(!s.contains("Color identity"), "{s}");
+        assert!(shown(&c, true).contains("not citable): black\n[oracle "));
     }
 
     #[test]
@@ -1465,7 +1507,7 @@ mod tests {
             quote: judge_core::Quote::try_new("nope")?,
         });
         let s = render_user_turn(&q(), &ctx, Some(&attempt(bad)), &[], &Budget::default());
-        assert!(s.starts_with("# Material\n## Cards (current Oracle text; cite as oracle_text with the card uuid and face index from the face label; only the text under a label is citable, not the name, mana cost or type line on it)\n### Dark Confidant — card 00000000-0000-0000-0000-000000000007"), "{s}");
+        assert!(s.starts_with("# Material\n## Cards (current Oracle text; cite as oracle_text with the card uuid and face index from the face label; only the text under a label is citable, not the name, mana cost, type line, printed power/toughness, loyalty, defense or color indicator on it)\n### Dark Confidant — card 00000000-0000-0000-0000-000000000007"), "{s}");
         assert!(s.contains("[oracle 00000000-0000-0000-0000-000000000007#0] **Dark Confidant** {1}{B} — Creature — Human Wizard\nAt the beginning"), "{s}");
         assert!(s.contains("## Comprehensive Rules (effective 20250801)\n### [702.15] Heading\n702.15. Lifelink\n702.15b"), "{s}");
         let key = ruling_key("2020-01-01", "Bob is sad.");

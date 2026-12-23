@@ -175,7 +175,12 @@ admin API, the MCP tools and `judge-cli` change. Read **Upgrading** before deplo
 - **Printed stats and colors of cards.** The card data now holds each face's printed
   power and toughness, a planeswalker's loyalty, a battle's defense and the color
   indicator. `/card` and the agent tools' `card_info` show them, with the card's color
-  identity. All but the color identity are empty until the next data refresh.
+  identity. The model reads them too: they are on each face's label line in its material,
+  so it no longer has to recall a creature's size or the color of a face with no mana
+  cost. Color identity is in the material of questions about Commander, format
+  legality or color identity only.
+  - All but the color identity are empty until the next data refresh. Run `scripts/refresh-data.sh` after the
+    deploy to have them at once.
 
 ### Fixed
 

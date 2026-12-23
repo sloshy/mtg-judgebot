@@ -34,7 +34,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
   its timestamp (once per streak; a wrong host clock refuses them all). Alerts are written
   in `JUDGE_LOCALE` (`judge_bot::alert::catalog`). `judge-cli stats` reads the ledger and the period and cap the processes record in `budget_setting`. The cap *reserves*
   worst-case cost before sending, so caps under ~$0.36 refuse synthesis outright. Develop
-  against wiremock, not the live API. A full 29-question gold run costs ~$2.15.
+  against wiremock, not the live API. A full 31-question gold run costs ~$2.30.
 - Claude manages commits in this repo: commit completed, verified steps without asking.
   Never commit `.env`, `.cache/`, or `eval/runs/`. A run worth publishing is copied to
   `eval/published/` on purpose, and the README's Results table and the site's Sample
@@ -70,7 +70,7 @@ short versions of the model, web and API material and links to those pages.
 `npm --prefix site run build` runs the sync first. `publish-docs.yml` deploys `site/dist`
 to GitHub Pages on pushes touching the sources.
 
-`docs/` holds five files: `ARCHITECTURE.md` (what exists), `DECISIONS.md` (why, D1–D50),
+`docs/` holds five files: `ARCHITECTURE.md` (what exists), `DECISIONS.md` (why, D1–D51),
 `PROVIDERS.md` (the model-provider reference), `DEPLOYMENT.md`, `EXPLAINER.md`. Retired
 proposals live in git history only.
 
@@ -660,7 +660,7 @@ judge-mcp                                               # the MCP server on stdi
 cargo run -p judge-eval -- recall [--vectors]           # retrieval gate, no API keys (--vectors: the configured
                                                         # embedder, ~$0.001), exit≠0 below 90% retrieved or 75%
                                                         # shown under the synthesis budget
-cargo run -p judge-eval -- answer --label L --limit 29 --max-usd 6.00   # full live gold run (~$2.15)
+cargo run -p judge-eval -- answer --label L --limit 31 --max-usd 6.00   # full live gold run (~$2.30)
                                                         # --config judge.toml runs it on other providers
 cargo run -p judge-eval -- grade eval/runs/<run>.json   # the synthesis model grades each answer: follows from
                                                         # its quotes? agrees with the reference? (~$0.55, D28;
@@ -931,6 +931,16 @@ Key cross-file facts that aren't obvious from any one file:
   body includes all lettered sub-rules + examples, gets an embedding and feeds retrieval.
   They also exist as leaf rows (`702.19b`, `parent_id` set), which are the citation
   targets. Scoring and `lookup_rules` treat leaf↔parent as covering each other.
+- **A face's label line carries its printed characteristics** (D51,
+  `judge_core::characteristics`): `[oracle <uuid>#<face>] **Name** {cost} — Type — 9/7 —
+  color indicator: black`, from `Face::label_details`, the one definition the material
+  and `quotes_face_label` share. None of the line is citable. `Stats` is
+  `Size | Loyalty | Defense`, text as printed (`*`, `1+*`); `card_faces` has a CHECK for
+  the same rule. `Card::color_identity` is shown under the card's heading only when
+  `Context::show_color_identity` (a `commander`, `format_legality` or
+  `colors_and_color_identity` category). Neither
+  is in `oracle_fingerprint`: a corrected size retires nothing. `FixtureCard` needs
+  `color_identity`, and `power`/`toughness` for a creature.
 - **Ratings shape retrieval, nothing else.** The `calls_rated` view is a Bayesian mean
   (prior 2.0, weight 3) with a judge-role override (`effective_score`). Prior calls below
   1.5 are excluded (the crowd's score with ≥5 votes, a judge's at once), as are retired
@@ -1162,10 +1172,10 @@ Key cross-file facts that aren't obvious from any one file:
     leaves only the WARN. `MOST_ALERTS` is 5 for that reason.
   - No test checks the real titles (CI has no CR). After a taxonomy edit, run `judgebot
     ingest rules <file>` against a scratch database and read `categories.unresolved`.
-- **Gold eval set** (`eval/gold.yaml`): 29 questions (23 adversarially verified, two a
+- **Gold eval set** (`eval/gold.yaml`): 31 questions (23 adversarially verified, two a
   human correction of a reported wrong answer, two about invented unreleased cards: `fixture_cards`
   resolved by `eval::fixtures`, never in the database, and `unreleased: [card]`, checked by
-  `UnreleasedCheck`; two about format legality: `legality: ['Format: status']`, the
+  `UnreleasedCheck`; two about printed stats and colors (D51), two about format legality: `legality: ['Format: status']`, the
   entries a correct answer cites, checked by `LegalityCheck`, about real cards, so a
   banned-list change makes one stale) with `decisive_rule_ids` (what a correct
   answer must cite; `answer` scores recall on these), `supporting_rule_ids` (background,

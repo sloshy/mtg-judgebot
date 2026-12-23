@@ -3039,6 +3039,7 @@ async fn legality_is_loaded_for_its_category_and_retires_on_a_change(
         )
         .await?;
     assert!(other.legality.is_empty());
+    assert!(!other.show_color_identity);
 
     // A secondary category is enough.
     let ctx = retriever
@@ -3056,6 +3057,22 @@ async fn legality_is_loaded_for_its_category_and_retires_on_a_change(
         .iter()
         .map(judge_core::FormatStanding::entry)
         .collect();
+    // Color identity follows the categories it decides something in (D51).
+    for category in [
+        Category::Commander,
+        Category::FormatLegality,
+        Category::ColorsAndColorIdentity,
+    ] {
+        let ctx = retriever
+            .retrieve(
+                &q,
+                &card,
+                &extraction(&[Category::Layers, category], &[]),
+                &judge_core::Tally::new(),
+            )
+            .await?;
+        assert!(ctx.show_color_identity, "{category:?}");
+    }
     assert_eq!(entries, ["Standard: banned", "Modern: legal"]);
 
     let cite = judge_core::Citation::Legality {

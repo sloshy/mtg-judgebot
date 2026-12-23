@@ -93,9 +93,9 @@ that did not resolve.
 
 ## `eval/gold.yaml`: the gold set
 
-Rules questions, adversarially verified except six: two whose reference answers are a
-human correction of reported wrong answers, two about unreleased cards and two about
-format legality. Each question has:
+Rules questions, adversarially verified except eight: two whose reference answers are a
+human correction of reported wrong answers, two about unreleased cards, two about format
+legality and two about printed stats and colors. Each question has:
 
 - The cards it mentions and the categories expected.
 - Its `source` (`CR`, `Commander`, `Tournament` or `OutOfScope`), or a list when more
@@ -113,7 +113,7 @@ Rule ids **must be quoted** (`'614.12'`). Unquoted, YAML reads `702.10` as a flo
 drops the zero, so the loader rejects unquoted ids.
 
 - `judge-eval recall` checks retrieval against it for free.
-- `judge-eval answer` runs the full pipeline (about $2.15 for the set).
+- `judge-eval answer` runs the full pipeline (about $2.30 for the set).
 - `judge-eval grade` has a model grade each answer against its quotes and the reference
   answer (about $0.55 for the set). A grade made against a reference since edited is
   made again.

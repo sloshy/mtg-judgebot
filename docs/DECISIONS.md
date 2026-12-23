@@ -351,7 +351,7 @@ rate limiter are per process (see D16).
 The build order was chosen so retrieval was measured before any synthesis existed:
 
 1. A gold set of adversarially verified questions with expected rule ids
-   (`eval/gold.yaml`, 29 today, two of them a human correction). Per-question
+   (`eval/gold.yaml`, 31 today, two of them a human correction). Per-question
    *equivalence lists* make the metric track correctness rather than one author's
    citation taste.
 2. Ingest.
@@ -2843,3 +2843,41 @@ middle verdict had the wrong effect in both cases.
   way to move a call's standing.
 - *Keeping the comment in `what_wrong` and the old fields as aliases.* The names would
   have described 2.x for the life of the major.
+
+## D51. Printed stats and colors
+
+*Decided 2026-12-22.*
+
+The material showed a face's name, mana cost, type line and Oracle text. When an answer
+depended on a creature's printed size, the model had to recall it: asked how big Voracious
+Hydra (0/1) gets with thirty-six counters, the judge said 36/36. Nothing said what color a
+face with a color indicator and no mana cost is, either. The cards step now stores each
+face's printed power and toughness, loyalty, defense and color indicator, and the material
+prints those a face has.
+
+- **On the label line.** `[oracle <uuid>#<face>] **Name** {cost} — Type — 9/7 — color
+  indicator: black` (`Face::label_details`). A face without one of them has nothing in its
+  place. The line stays uncitable as a whole, as the type line and mana cost already were,
+  and the retry notice names the part a rejected citation quoted (`LabelPart`).
+- **One kind of stats per face** (`judge_core::Stats`): a size, a loyalty or a defense,
+  never half a size. The table has the same rule as a constraint. The values are text,
+  because `*`, `1+*` and `X` are printed. A Scryfall object that broke the rule would be
+  logged and stored without stats.
+- **Color identity by category.** It decides something in deck construction and in a
+  question about identity itself, so the material shows it for a question filed under
+  `commander`, `format_legality` or `colors_and_color_identity`, and every other question
+  reads the same without it. `/card` and `card_info` always show it.
+- **Retirement does not watch them.** `oracle_fingerprint` still covers Oracle text alone.
+- **No backfill.** The columns are empty until the next cards step, which writes every row
+  whether or not Scryfall's file changed. Until then the material says what it said before.
+
+**Rejected:**
+
+- *A citation kind for the label line.* The answer states a printed size as it states a
+  type line. A kind of its own would add to the output schema of every question for a
+  number the reader can see on the card.
+- *Adding the stats to `oracle_fingerprint`.* Every stored call about a creature would be
+  retired at the first refresh. The cost of leaving them out is that a corrected size does
+  not retire an old answer that used the wrong one.
+- *Showing color identity for every question.* One more line per card that decides nothing
+  in most of them.

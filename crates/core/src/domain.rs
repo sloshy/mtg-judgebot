@@ -869,6 +869,38 @@ impl Face {
     }
 }
 
+impl Face {
+    /// What the material prints after the name on the face's label line: the
+    /// mana cost, type line, printed stats and color indicator it has. One
+    /// definition, because [`crate::quotes_face_label`] recognises a quote of
+    /// the line by it.
+    #[must_use]
+    pub fn label_details(&self) -> String {
+        let mut out = String::new();
+        if !self.mana_cost.is_empty() {
+            out.push(' ');
+            out.push_str(&self.mana_cost);
+        }
+        out.push_str(" — ");
+        out.push_str(&self.type_line);
+        if let Some(stats) = &self.stats {
+            out.push_str(" — ");
+            out.push_str(&stats.to_string());
+        }
+        if !self.color_indicator.is_empty() {
+            out.push_str(" — ");
+            out.push_str(&self.indicator_label());
+        }
+        out
+    }
+
+    /// The color indicator as the label prints it: `color indicator: black`.
+    #[must_use]
+    pub fn indicator_label(&self) -> String {
+        format!("color indicator: {}", self.color_indicator.words())
+    }
+}
+
 impl Card {
     /// Face `idx` (0-based, in Scryfall face order), if it exists.
     #[must_use]
@@ -1338,6 +1370,11 @@ pub struct Context {
     pub prior: Vec<PriorCall>,
     /// Nightmare-card notes.
     pub notes: Vec<CardNote>,
+    /// Whether the material shows each card's color identity: only for a
+    /// question classified as about Commander, format legality or colors and
+    /// color identity, which are the ones it decides anything in.
+    #[serde(default)]
+    pub show_color_identity: bool,
     /// The cards' format legality, loaded only for a question classified as
     /// about it, so every other question's material is unchanged.
     #[serde(default)]
