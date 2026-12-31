@@ -141,7 +141,8 @@ enough for Discord over its gateway connection, which dials out. To publish the 
 3. `scripts/deploy.sh`. It starts the bundled Caddy (`edge`), which gets a Let's Encrypt
    certificate and serves `https://judge.example.com`.
 
-A reverse proxy of your own, or a Cloudflare Tunnel with no open port, works instead.
-The [deployment runbook](../deployment/#3-exposure) has all three. `API_CLIENT_IP` must
+A reverse proxy of your own works instead, as does a Cloudflare Tunnel or Tailscale
+Funnel with no open port.
+The [deployment runbook](../deployment/#3-exposure) covers each route. `API_CLIENT_IP` must
 match the route, or the rate limit counts the wrong address; the
 [security page](../../reference/security/) gives the reason.

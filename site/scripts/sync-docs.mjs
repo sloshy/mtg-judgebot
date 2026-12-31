@@ -104,7 +104,7 @@ const manifest = [
     title: "Production deployment",
     order: 6,
     description:
-      "The runbook: public HTTPS, your own proxy or a Cloudflare Tunnel, backups to S3-compatible storage, the scheduled data refresh, redeploying and rolling back.",
+      "The runbook: public HTTPS, your own proxy, a Cloudflare Tunnel or Tailscale, backups to S3-compatible storage, the scheduled data refresh, redeploying and rolling back.",
   },
   // Contributing
   {

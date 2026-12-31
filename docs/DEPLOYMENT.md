@@ -5,7 +5,7 @@ process and a small Caddy proxy in front of it. By default it answers only on
 `127.0.0.1:8787` on that machine, which is enough for a trial or a Discord bot over its
 gateway connection. To put the web app, the API or Discord's interactions endpoint on the
 internet, choose a public route (§3): the bundled HTTPS site, a reverse proxy of your own,
-or a Cloudflare Tunnel.
+a Cloudflare Tunnel or Tailscale Funnel.
 
 ```
 Browser ──https──> host :443 ──> edge (Caddy, Let's Encrypt) ──> judgebot:8787 ──> db:5432
@@ -197,6 +197,7 @@ Compose publishes nothing beyond the host's loopback until a profile in
 | [Public HTTPS](#public-https) | a host that can take ports 80 and 443 | `COMPOSE_PROFILES=public`, `JUDGE_DOMAIN`, `API_CLIENT_IP=proxy` |
 | [Own reverse proxy](#own-reverse-proxy) | a host that already runs one | `API_CLIENT_IP=proxy` |
 | [Cloudflare Tunnel](#cloudflare-tunnel) | no inbound port or public IP, or Cloudflare's rules in front | `COMPOSE_PROFILES=tunnel`, `API_CLIENT_IP=cloudflare` |
+| [Tailscale](#tailscale) | private access from your own devices (Serve), or a public address without a domain or an open port (Funnel) | `API_CLIENT_IP=peer` (the default), or `proxy` with a proxy behind Funnel |
 
 Whichever it is, the process's own limits guard the model bill (§5). The tunnel adds
 Cloudflare's rules in front of them.
@@ -383,6 +384,68 @@ API_CLIENT_IP=cloudflare    # rate-limit on CF-Connecting-IP
 ```
 
 Cloudflare's rules in front of the origin are in §5.
+
+### Tailscale
+
+Tailscale on the host can forward HTTPS to `127.0.0.1:8787`, the `proxy` service, which
+a deploy does not restart. The address is the host's name on the tailnet,
+`https://<host>.<tailnet>.ts.net`, and Tailscale manages its certificate. Both commands
+need MagicDNS and HTTPS certificates enabled for the tailnet, and Funnel also needs the
+`funnel` node attribute in the tailnet policy. Nothing in compose changes, and `--bg`
+keeps the setting across restarts.
+
+**[Serve](https://tailscale.com/kb/1312/serve)** answers devices on the tailnet only:
+
+```sh
+tailscale serve --bg --https=443 8787
+tailscale serve --https=443 off       # stop
+```
+
+Discord and hosted MCP clients are not on the tailnet, so `DISCORD_INTERACTIONS=http`
+and a hosted connector to `/mcp` need a public route. Serve can run beside one. A
+tailnet device can then choose its own rate-limit bucket by sending the header that
+route trusts: `CF-Connecting-IP` under `API_CLIENT_IP=cloudflare`,
+`X-Judgebot-Client-IP` under `proxy`.
+
+**[Funnel](https://tailscale.com/kb/1223/funnel)** answers the public internet:
+
+```sh
+tailscale funnel --bg --https=443 8787
+tailscale funnel --https=443 off      # stop
+```
+
+- It serves `ts.net` names only, on ports 443, 8443 and 10000, under bandwidth limits
+  that Tailscale does not publish. A port is either Serve's or Funnel's.
+- Never funnel the admin interface's port (8789, or `ADMIN_PORT`).
+- Pointed straight at 8787, it needs `API_CLIENT_IP=peer`, and all visitors share one
+  rate-limit bucket. Under `proxy` or `cloudflare` a caller could send the header
+  itself and get a fresh allowance on every request.
+- With `DISCORD_INTERACTIONS=http`, the Interactions Endpoint URL is
+  `https://<host>.<tailnet>.ts.net/discord/interactions` (§4, Discord over HTTP).
+
+For a limit per visitor, put a reverse proxy on the host between Funnel and 8787.
+Tailscale sets `X-Forwarded-For` to the visitor's address, replacing any copy the
+caller sent, and the proxy copies it into `X-Judgebot-Client-IP`:
+
+```caddyfile
+http://:8786 {
+    bind 127.0.0.1
+    reverse_proxy 127.0.0.1:8787 {
+        header_up X-Judgebot-Client-IP {http.request.header.X-Forwarded-For}
+        header_up -CF-Connecting-IP
+    }
+}
+```
+
+1. Start that proxy.
+2. `tailscale funnel --bg --https=443 8786`, which replaces a Funnel to 8787.
+3. Set `API_CLIENT_IP=proxy` and run `scripts/deploy.sh`.
+
+Keep the order: under `proxy`, a Funnel still pointed at 8787 lets a caller choose its
+bucket. Keep port 8786 on loopback, so that only Tailscale reaches it from outside the
+host.
+
+With `--mcp`, add the `ts.net` name to `MCP_ALLOWED_HOSTS` for either command.
 
 ### Client address
 
@@ -626,8 +689,8 @@ MCP_ALLOWED_HOSTS=judge.example.com,localhost   # Host values accepted: the publ
                                                    # replaces the default
 ```
 
-Behind the public site, a reverse proxy or the tunnel, `MCP_ALLOWED_HOSTS` must name the
-public hostname. The MCP transport accepts only the `Host` values on its list, which
+Behind the public site, a reverse proxy, the tunnel or Tailscale, `MCP_ALLOWED_HOSTS`
+must name the hostname clients use. The MCP transport accepts only the `Host` values on its list, which
 defaults to loopback (a guard against DNS rebinding), and each of them forwards the
 hostname the client used. Without it, every `/mcp` request gets a 403
 while `/api/judge` keeps working. Then run `scripts/deploy.sh` and, from a workstation:
@@ -733,7 +796,12 @@ LAN address in place of `127.0.0.1`.
   `"8789:8789"`. This works on any Compose version, unlike replacing the list with
   `ports: !override`, which needs Compose 2.24 (newer than some NAS packages). It
   listens on every interface, so the host must not face the internet directly.
-- On a Tailscale (or other VPN) network, name the host's address on it instead
+- On a Tailscale network, Serve needs no override and adds HTTPS:
+  `tailscale serve --bg --https=8444 8789` (or the `ADMIN_PORT` you set), then open the
+  address `judge-cli admin-url` prints with `https://<host>.<tailnet>.ts.net:8444` in
+  place of its `http://` host and port. Never use `tailscale funnel` for this port: it
+  would publish the page to the internet.
+- On another VPN (or on Tailscale without Serve), name the host's address on it instead
   (`"100.x.y.z:8789:8789"`). Only the network's own devices reach it, and the VPN
   encrypts the token in transit.
 - Docker writes its own firewall rules for published ports, ahead of ufw and firewalld,
@@ -813,8 +881,8 @@ Threads*, *Embed Links* and *Read Message History*. It answers a message only wh
 holds all five, and says in the channel what is missing where it can still send.
 
 It needs a public HTTPS address that reaches the container (§3): `https://<JUDGE_DOMAIN>`
-with the bundled site, or your proxy's or the tunnel's hostname, the one that already
-serves the web app. Discord's requests come from its servers, not a browser, so they
+with the bundled site, or your proxy's, the tunnel's or Funnel's hostname, the one that
+already serves the web app. Discord's requests come from its servers, not a browser, so they
 cannot pass a challenge. Behind Cloudflare, an Access policy or a WAF challenge on that
 hostname must leave `/discord/interactions` alone, and Bot Fight Mode, which covers the
 whole zone and cannot skip a path, must be off. A deployment without `--api`, `--web` or

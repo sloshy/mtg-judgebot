@@ -180,7 +180,7 @@ This step is optional. By default the bot receives commands and button clicks ov
 gateway connection, and Discord is quiet for a few seconds while a deploy hands it to
 the new container. Receiving them over HTTP instead keeps them answered during a deploy, but
 needs a public HTTPS address for the bot: `https://<JUDGE_DOMAIN>` with the bundled
-public site, or your own proxy's or the tunnel's hostname
+public site, or your own proxy's, the tunnel's or Tailscale Funnel's hostname
 ([Exposure](../deployment/#3-exposure); [Deployment](../deployment/#discord-over-http)
 has the steps).
 
